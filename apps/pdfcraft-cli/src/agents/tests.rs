@@ -68,7 +68,7 @@ fn publish(dir: &Path, port: u16, token: &str) {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(&token_file).unwrap().write_all(token.as_bytes()).unwrap();
-    write_connection(dir, &Connection::new(port, token_file, "PdfCraft test")).unwrap();
+    write_connection(dir, &Connection::new(port, token_file, "Trilogy PDF test")).unwrap();
 }
 
 fn sessions(dir: &Path, allowed: fn(bool) -> bool, folder: &Path) -> LiveSessions {
@@ -127,7 +127,7 @@ fn not_allowed_means_no_window_tools_and_an_unconfined_session() {
     let mut s = sessions(&dir, |_| false, &folder);
 
     let refused = tool(&mut s, "ui_state", json!({})).unwrap_err();
-    assert!(refused.contains("needs the open PdfCraft window"), "{refused}");
+    assert!(refused.contains("needs the open Trilogy PDF window"), "{refused}");
     let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
     assert_eq!(folders["confined"], false);
     assert!(!folder.exists(), "no agent folder is made for an agent the person didn't let in");

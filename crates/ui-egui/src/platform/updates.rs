@@ -12,8 +12,8 @@ use craft::update::updater::{Action, Status};
 
 use crate::PdfCraftApp;
 
-/// Where every PdfCraft release is listed.
-pub const RELEASES_PAGE: &str = "https://github.com/storytold/pdfcraft/releases";
+/// Where every Trilogy PDF release is listed.
+pub const RELEASES_PAGE: &str = "https://github.com/jxwolstenholme/Trilogy-PDF/releases";
 
 impl PdfCraftApp {
     /// Whether the app asks for a newer release on its first frame (off until the desktop app turns it on).

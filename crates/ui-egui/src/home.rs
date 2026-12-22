@@ -8,12 +8,11 @@ use craft::behavior::{DisplayOrder, ItemSource, SizeHint};
 use craft::keymap::CommandRef;
 use craft::theme::TypeRole;
 use craft::theme::variant::{Tone, Variant};
-use craft::ui::buttons::{Button, IconButton};
+use craft::ui::buttons::Button;
 use craft::ui::contract::Gap;
-use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, clicked};
-use craft::ui::display::{PictureSize, Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::{HeaderStrength, Section};
@@ -22,11 +21,11 @@ use craft::ui::style::{DataColor, SurfaceKind};
 use craft::ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
 use pdfcraft_engine::catalog::{self, ToolGroup};
 
-use crate::{PdfCraftApp, brand, panels::human_size};
+use crate::{PdfCraftApp, panels::human_size};
 
 pub mod folders_ui;
 
-const RECOMMENDED: [&str; 5] = ["organize", "comment", "form", "edit", "protect"];
+const RECOMMENDED: [&str; 5] = ["markup", "measure", "compare", "organize", "edit"];
 
 /// What a section of the page asked for; the page runs it once the screen has been shown.
 enum Asked {
@@ -34,12 +33,10 @@ enum Asked {
     Open,
     Unpin(&'static str),
     PinTools,
-    CloseCommunityCard,
-    Link(&'static str),
 }
 
 /// Recommended actions use the compact cards, followed by the file picker.
-fn recommended_grid(ui: &mut egui::Ui, groups: &[&'static ToolGroup], asked: &RefCell<Vec<Asked>>) {
+fn recommended_grid(ui: &mut egui::Ui, groups: &[&'static ToolGroup], markups: &str, asked: &RefCell<Vec<Asked>>) {
     let out = TileGrid::<usize>::new(tl!("Recommended tools").to_string())
         .activate(ActivateOn::Click)
         .natural_height(true)
@@ -49,8 +46,12 @@ fn recommended_grid(ui: &mut egui::Ui, groups: &[&'static ToolGroup], asked: &Re
         .zoom(GridZoom::Fixed(1.05))
         .show_items(ui, &Tools(groups.len() + 1), &mut |key, _| {
             if let Some(g) = groups.get(*key) {
-                let description =
-                    g.sections.first().map(|s| s.items.iter().take(3).map(|i| tl!(i.label)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+                // The markup tools are the person's own set, so the card names those.
+                let description = if g.id == "markup" {
+                    markups.to_owned()
+                } else {
+                    g.sections.first().map(|s| s.items.iter().take(3).map(|i| tl!(i.label)).collect::<Vec<_>>().join(" · ")).unwrap_or_default()
+                };
                 tool_tile(g, false).accessible_name(tl!(g.label).to_string()).detail(description).summary_action(tl!("Use now").to_string())
             } else {
                 Tile::new(tl!("Open file").to_string()).icon(IconId::new("folder_open")).summary_action("")
@@ -123,7 +124,7 @@ fn tool_grid(ui: &mut egui::Ui, name: &str, groups: &[&'static ToolGroup], unpin
     }
 }
 
-/// Draw the Home page: the welcome text, community card, tools, recent files and pinned folders.
+/// Draw the Home page: the welcome text, tools, recent files and pinned folders.
 pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -144,8 +145,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let pinned_tools: Vec<&'static ToolGroup> = app.pinned_tools.iter().filter_map(|id| catalog::group(id)).collect();
     let recommended: Vec<&'static ToolGroup> = RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id)).filter_map(|id| catalog::group(id)).collect();
-    // Embedded mode (#2490) leaves the community card out, as closing it does.
-    let community_card = !app.community_card_closed && !app.embedded;
+    let markups = app.markup.tools.iter().take(3).map(|t| t.name.as_str()).collect::<Vec<_>>().join(" · ");
     let asked = RefCell::new(Vec::new());
 
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
@@ -155,7 +155,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if files.is_empty() && app.recent_limit > 0 {
         screen = screen.max_recent(0).section(StartPlace::AfterSections, |ui, _| {
             Section::fixed(tl!("Recent").to_string()).strength(HeaderStrength::Heading).quiet_header().show(ui, |ui, _| {
-                Text::new(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
+                Text::new(tl!("Files you open in Trilogy PDF appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
             });
         });
     }
@@ -169,39 +169,14 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .offers_open(false)
         .pinned_title(tl!("Folders").to_string())
         .section(StartPlace::BeforeRecent, |ui, _| {
-            let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
-            let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
+            let _ = Text::new(tl!("Welcome to Trilogy PDF").to_string()).role(TypeRole::Display).show(ui);
+            let _ = Text::new(tl!("Mark up, measure and compare drawings. Everything stays on this computer.").to_string()).show(ui);
         });
-    if community_card {
-        screen = screen.section(StartPlace::BeforeRecent, |ui, _| {
-            Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
-                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
-                        let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
-                    });
-                    if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
-                        asked.borrow_mut().push(Asked::CloseCommunityCard);
-                    }
-                });
-                let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
-                        let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
-                        let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
-                        if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
-                            asked.borrow_mut().push(Asked::Link(link.command));
-                        }
-                    }
-                });
-            });
-        });
-    }
     screen = screen
         .section(StartPlace::BeforeRecent, |ui, _| {
             Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
                 let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);
-                recommended_grid(ui, &recommended, &asked);
+                recommended_grid(ui, &recommended, &markups, &asked);
             });
         })
         .section(StartPlace::BeforeRecent, |ui, _| {
@@ -233,7 +208,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .section(StartPlace::AfterSections, |ui, _| {
             let _ = Text::new(tl!("Privacy").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
             let _ =
-                Text::new(tl!("PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.").to_string())
+                Text::new(tl!("Trilogy PDF works offline. No telemetry, no account, and no cloud processing unless you add a provider.").to_string())
                     .show(ui);
         });
     #[cfg(not(target_arch = "wasm32"))]
@@ -295,10 +270,6 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Asked::Unpin(id) => app.unpin_tool(id),
             // PLAN: assumed `PdfCraftApp::open_pin_tools(&mut self)` (pdf-dialogs-w9).
             Asked::PinTools => app.open_pin_tools(),
-            Asked::CloseCommunityCard => app.community_card_closed = true,
-            Asked::Link(id) => {
-                app.execute(ui.ctx(), id);
-            }
         }
     }
 }
@@ -314,7 +285,7 @@ mod tests {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 1200.0)).build_eframe(|cc| {
             crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
             {
-                let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+                let info = craft::host::AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" };
                 let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
                 let host = craft::host::Host::builder(info).jobs(jobs).build();
                 let mut app = PdfCraftApp::for_unit_tests_on(std::sync::Arc::new(host));

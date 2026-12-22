@@ -106,7 +106,7 @@ fn rig(docs: &[usize], files: ScriptedFiles) -> Rig {
 
 fn rig_with_file_service(docs: &[usize], files: Arc<ScriptedFiles>, file_service: Arc<dyn craft::host::Files>) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
-    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).files(file_service).build());
+    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).jobs(jobs.clone()).files(file_service).build());
 
     let (intake, sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(
@@ -728,7 +728,7 @@ fn a_late_startup_url_preserves_home_even_after_all_other_tabs_are_closed() {
         h.deliver("late.pdf", fixture(1));
         h.steps(2);
         assert_eq!(h.state().active, None, "Home stays selected (closed tabs: {close})");
-        h.get_by_label_contains("Welcome to PdfCraft");
+        h.get_by_label_contains("Welcome to Trilogy PDF");
         h.get_by_label("late.pdf").click();
         h.steps(2);
         assert!(h.state().active.is_some());

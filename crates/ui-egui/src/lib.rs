@@ -9,17 +9,19 @@
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
-/// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+/// Trilogy PDF as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png")),
-    accent: Some([0xb7, 0x02, 0x28]),
-    ..craft::update::suite::PDFCRAFT
+    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/uk.trilogy.pdf.png")),
+    accent: Some([0x14, 0x50, 0x5c]),
+    developer: "Trilogy",
+    bundle_id_override: Some("uk.trilogy.pdf"),
+    ..craft::update::app::App::new("trilogy-pdf", "Trilogy PDF", "Marking up, measuring and comparing drawings", "jxwolstenholme/Trilogy-PDF")
 };
 
-/// PdfCraft as the framework's services know it (the host, About, recovery).
-pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+/// Trilogy PDF as the framework's services know it (the host, About, recovery).
+pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "trilogy-pdf", name: "Trilogy PDF", version: env!("CARGO_PKG_VERSION") };
 
 /// Translate an English UI string into the current language (see [`i18n`]).
 macro_rules! tl {
@@ -95,7 +97,6 @@ mod agent_settings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 mod app;
-pub(crate) mod brand;
 pub(crate) mod colour_picker;
 pub mod confined_files;
 pub(crate) mod credits_data;
@@ -861,8 +862,6 @@ pub struct PdfCraftApp {
     /// host's file), held while a prompt, dialog or open is under way so that they don't take its
     /// place.
     pub(crate) startup_files: Vec<(String, std::sync::Arc<[u8]>)>,
-    /// The home screen's community card was closed; it comes back next launch (not remembered).
-    pub community_card_closed: bool,
     /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).
     pub embedded: bool,
     /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host

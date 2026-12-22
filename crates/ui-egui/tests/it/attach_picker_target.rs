@@ -41,7 +41,7 @@ fn fixture() -> Vec<u8> {
 fn harness() -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>) {
     let files = Arc::new(ScriptedFiles::held());
     let jobs = Arc::new(ManualJobs::new());
-    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).files(files.clone()).build());
+    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).jobs(jobs.clone()).files(files.clone()).build());
 
     let (intake, _sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(

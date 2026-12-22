@@ -138,7 +138,7 @@ fn attachment_rows_turn_their_events_into_attachment_actions() {
     let mut h = harness_answering(attachments_pdf(), files.clone());
     assert_eq!(h.state().views.len(), 1);
     double_click(&mut h, "notes.txt");
-    assert_eq!(files.file(saved).as_deref(), Some(&b"hello notes"[..]), "PdfCraft opens only PDFs, so it saves the rest");
+    assert_eq!(files.file(saved).as_deref(), Some(&b"hello notes"[..]), "Trilogy PDF opens only PDFs, so it saves the rest");
     assert_eq!(h.state().views.len(), 1, "nothing opens");
     double_click(&mut h, "inner.pdf");
     assert_eq!(h.state().views.len(), 2, "the attached PDF opens in a tab of its own");

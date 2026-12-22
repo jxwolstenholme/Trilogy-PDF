@@ -191,7 +191,7 @@ fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
 }
 
 /// The notice that `exportDataObject` ignored a path or authentication option.
-pub(crate) const IGNORED_OPTIONS: &str = "PdfCraft ignores cDIPath and bAllowAuth in exportDataObject().";
+pub(crate) const IGNORED_OPTIONS: &str = "Trilogy PDF ignores cDIPath and bAllowAuth in exportDataObject().";
 
 /// The attached file, whether to open it and whether options were ignored: from an object
 /// (`{cName, nLaunch}`) or from the arguments (`cName, cDIPath, bAllowAuth, nLaunch`). `nLaunch`

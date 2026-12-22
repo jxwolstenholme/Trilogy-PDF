@@ -179,7 +179,7 @@ fn open(pdf: Vec<u8>, zoom: &'static str, left_open: bool) -> Harness<'static, P
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).build();
+            let host = Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "test" }).build();
             let mut app = PdfCraftApp::with_host(Arc::new(host), services());
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "test.pdf", None, pdf).unwrap();

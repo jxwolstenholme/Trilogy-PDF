@@ -830,7 +830,7 @@ mod tests {
 
         let out = PathBuf::from("/scripted/out");
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).files(files.clone()).build();
         let (intake, _) = FileIntake::new(Wake::none());
         let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
         let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
@@ -1168,7 +1168,7 @@ mod tests {
         let saved = create_in(&dir).unwrap();
         let out_pdf = dir.join("signed.pdf");
         let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![out_pdf.clone()])]));
-        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).files(files).build();
         let (intake, _) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
         let watch = craft::platform::watch::FileWatch::new(craft::host::Wake::none()).inline();
@@ -1207,7 +1207,7 @@ mod tests {
         let id_file = create_in(&dir).unwrap();
         let out_pdf = dir.join("signed.pdf");
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out_pdf.clone()])]));
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).files(files).build();
         let (intake, _) = FileIntake::new(Wake::none());
         let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
         let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());

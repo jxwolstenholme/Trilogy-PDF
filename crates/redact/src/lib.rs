@@ -91,11 +91,11 @@ pub enum RedactError {
     #[error("{0}")]
     Undrawable(String),
     #[error(
-        "page {0} has vertical-writing text, and PdfCraft cannot tell whether that text lies under a redaction mark or off the page yet, so the operation was refused"
+        "page {0} has vertical-writing text, and Trilogy PDF cannot tell whether that text lies under a redaction mark or off the page yet, so the operation was refused"
     )]
     VerticalText(usize),
     #[error(
-        "page {0} shows text in a font whose CMap has codespace ranges PdfCraft could not read, so it cannot tell which text a string holds while a redaction mark is pending; nothing was changed"
+        "page {0} shows text in a font whose CMap has codespace ranges Trilogy PDF could not read, so it cannot tell which text a string holds while a redaction mark is pending; nothing was changed"
     )]
     DroppedCodespace(usize),
     #[error(

@@ -196,7 +196,7 @@ fn a_failed_update_says_why_at_the_next_start() {
     // end stay, and the end of a failed put-back says where the previous files are. (Past 4096
     // bytes `take_failure` itself keeps only the start.)
     let long = format!(
-        "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\PdfCraft\\update-recovery-1",
+        "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\Trilogy PDF\\update-recovery-1",
         "é".repeat(1_000)
     );
     std::fs::write(paths.logs().join("self-update-error.txt"), long).unwrap();
@@ -205,7 +205,7 @@ fn a_failed_update_says_why_at_the_next_start() {
     let notice = shown(app).join("\n");
     assert!(notice.chars().count() < 700, "{} chars", notice.chars().count());
     assert!(notice.contains("couldn't replace pdfcraft.exe (éé") && notice.contains("é … é"), "{notice}");
-    assert!(notice.ends_with("The previous files are in C:\\PdfCraft\\update-recovery-1"), "{notice}");
+    assert!(notice.ends_with("The previous files are in C:\\Trilogy PDF\\update-recovery-1"), "{notice}");
     // An earlier start-up notice is shown too, not replaced by the reason.
     std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
     let mut app = crate::startup::test_app();
@@ -598,7 +598,7 @@ fn linux_display_gpus_reads_connected_connectors() -> std::io::Result<()> {
 /// so it has to be the class the window carries: the app id, on Wayland and X11 alike.
 #[test]
 fn the_desktop_entry_names_the_window_class() {
-    let entry = include_str!("../../../packaging/linux/ai.storyteller.pdfcraft.desktop");
+    let entry = include_str!("../../../packaging/linux/uk.trilogy.pdf.desktop");
     let class = entry.lines().find_map(|line| line.strip_prefix("StartupWMClass="));
     assert_eq!(class, Some(super::APP_ID));
 }
@@ -612,7 +612,7 @@ fn the_flatpak_manifests_pin_the_craft_i18n_rev() {
     let rev = std::fs::read_to_string(root.join("craft-i18n.rev")).unwrap();
     let rev = rev.trim();
     assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "craft-i18n.rev holds one full SHA: {rev:?}");
-    for manifest in ["ai.storyteller.pdfcraft.yml", "ai.storyteller.pdfcraft.bundle.yml"] {
+    for manifest in ["uk.trilogy.pdf.yml", "uk.trilogy.pdf.bundle.yml"] {
         let text = std::fs::read_to_string(root.join("packaging/linux/flatpak").join(manifest)).unwrap();
         let source =
             text.split("url: https://github.com/storytold/craft-i18n").nth(1).unwrap_or_else(|| panic!("{manifest}: a craft-i18n git source"));

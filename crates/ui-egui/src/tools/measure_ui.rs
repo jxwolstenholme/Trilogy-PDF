@@ -164,8 +164,7 @@ pub struct MeasureView {
     pub(crate) calibration: Option<String>,
     /// The page and the two points, in display points, clicked with [`Tool::Align`].
     pub(crate) aligned: Option<(usize, [Point; 2])>,
-    /// The panel's folded groups that are open.
-    pub(crate) advanced: bool,
+    /// The totals by layer, as last worked out.
     pub(crate) totals: Vec<measure::Total>,
     seeded_page: Option<usize>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
@@ -217,7 +216,6 @@ impl Default for MeasureView {
             reduction: 1.0,
             calibration: None,
             aligned: None,
-            advanced: false,
             totals: Vec::new(),
             seeded_page: None,
             paths: None,

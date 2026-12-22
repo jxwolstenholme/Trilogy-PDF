@@ -272,7 +272,7 @@ fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
     Some(match engine {
         EngineChoice::Tesseract => crate::i18n::t(&why).to_string(),
         _ => tl!(
-            "Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them."
+            "Text recognition isn't installed: its model files are missing. Reinstall Trilogy PDF, or set PDFCRAFT_MODELS to the folder that holds them."
         )
         .to_string(),
     })
@@ -1234,7 +1234,7 @@ mod tests {
     /// The app on a host whose jobs run only when the test runs them, with the scan open and Edit on.
     fn app_on_manual_jobs() -> (PdfCraftApp, Arc<ManualJobs>) {
         let jobs = Arc::new(ManualJobs::new());
-        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "Trilogy PDF", version: "0" }).jobs(jobs.clone()).build();
         let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
         app.open_bytes(&egui::Context::default(), "doc.pdf", None, scan()).unwrap();
         app.quick_tool = QuickTool::EditText;

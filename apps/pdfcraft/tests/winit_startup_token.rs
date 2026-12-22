@@ -33,6 +33,6 @@ fn winit_hands_the_launchers_activation_token_back() {
     assert!(policy.contains("fn a_later_window_does_not_reuse_the_spent_token"));
     assert!(policy.contains("fn a_window_that_fails_before_handing_the_token_back_releases_it"));
     // The token reaches the app only when the launcher asks for startup notification.
-    let desktop = std::fs::read_to_string(root.join("packaging/linux/ai.storyteller.pdfcraft.desktop")).unwrap();
+    let desktop = std::fs::read_to_string(root.join("packaging/linux/uk.trilogy.pdf.desktop")).unwrap();
     assert!(desktop.contains("StartupNotify=true"));
 }

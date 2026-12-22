@@ -348,13 +348,13 @@ pub fn groups(doc: &Document) -> Groups {
 pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     let mut record = read(doc);
     if record.newer {
-        return Err(invalid("the measurement groups were saved by a newer version of PdfCraft and can't be changed here"));
+        return Err(invalid("the measurement groups were saved by a newer version of Trilogy PDF and can't be changed here"));
     }
     if record.capped || on_pages(doc).truncated {
-        return Err(invalid("the document has more measurement groups or annotations than PdfCraft can change"));
+        return Err(invalid("the document has more measurement groups or annotations than Trilogy PDF can change"));
     }
     if record.damaged {
-        return Err(invalid("the measurement groups are damaged, so PdfCraft can't change them without losing what it can't read"));
+        return Err(invalid("the measurement groups are damaged, so Trilogy PDF can't change them without losing what it can't read"));
     }
     let id = match edit {
         GroupEdit::Add { name } => add_group(&mut record, name)?,
@@ -554,7 +554,7 @@ fn private_object(doc: &Document, record: &Record) -> Result<Object> {
     let groups: Vec<Object> = record.groups.iter().map(|g| Object::Dict(group_dict(doc, record, g))).collect();
     let (dimensions, area) = dimension_dicts(doc, record)?;
     if groups.len() > MAX_GROUPS || dimensions.len() > MAX_ANNOTATIONS {
-        return Err(invalid("the document would have more measurement groups or measurements than PdfCraft can read back"));
+        return Err(invalid("the document would have more measurement groups or measurements than Trilogy PDF can read back"));
     }
     let floor = if area { AREA_VERSION } else { BASE_VERSION };
     let mut d = record.extra.clone();

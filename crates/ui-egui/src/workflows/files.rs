@@ -957,7 +957,7 @@ mod tests {
     use crate::PdfCraftApp;
 
     fn app_with(files: Arc<ScriptedFiles>, jobs: Arc<ManualJobs>) -> PdfCraftApp {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).jobs(jobs).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).files(files).jobs(jobs).build();
         let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app

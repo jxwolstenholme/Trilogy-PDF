@@ -53,10 +53,8 @@ pub(crate) fn open_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
             ("true".to_owned(), tl!("The top left corner, at the size drawn").into()),
             ("points".to_owned(), tl!("Two points I click on each drawing").into()),
         ];
-        let pages = vec![
-            ("all".to_owned(), tl!("Every page, in order").into()),
-            ("shown".to_owned(), tl!("Only the page each file is showing").into()),
-        ];
+        let pages =
+            vec![("all".to_owned(), tl!("Every page, in order").into()), ("shown".to_owned(), tl!("Only the page each file is showing").into())];
         let colours = COLOURS.iter().map(|(key, name, ..)| ((*key).to_owned(), tl!(name).into())).collect();
         let params = vec![
             Param::new("old", tl!("Old drawing:").to_string(), ParamKind::choice(options, chosen.clone())),

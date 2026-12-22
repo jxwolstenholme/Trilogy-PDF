@@ -119,7 +119,7 @@ fn with_hwnd(window: &winit::window::Window, mut action: impl FnMut(&HWND) -> wi
     let handle = match window.window_handle() {
         Ok(handle) => handle,
         Err(error) => {
-            log::warn!("could not get the PdfCraft window handle: {error}");
+            log::warn!("could not get the Trilogy PDF window handle: {error}");
             return;
         }
     };
@@ -129,11 +129,11 @@ fn with_hwnd(window: &winit::window::Window, mut action: impl FnMut(&HWND) -> wi
         if hwnd.ptr() as isize == raw.hwnd.get()
             && let Err(error) = action(&hwnd)
         {
-            log::warn!("could not apply the PdfCraft window placement: {error}");
+            log::warn!("could not apply the Trilogy PDF window placement: {error}");
         }
         true
     }) {
-        log::warn!("could not read the PdfCraft window placement: {error}");
+        log::warn!("could not read the Trilogy PDF window placement: {error}");
     }
 }
 

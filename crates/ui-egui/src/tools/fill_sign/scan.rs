@@ -301,7 +301,7 @@ impl ScanTabState {
         self.collect(draft);
 
         Text::new(tl!(
-            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper."
+            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: Trilogy PDF finds the signature and removes the paper."
         ))
         .shade(Shade::Muted)
         .show(ui);
@@ -452,7 +452,7 @@ mod tests {
     /// The Scan tab over a queue of `lanes` lanes on `jobs`, which run only when the test says, and whose wakes `wakes`
     /// counts; the tab runs the waiting scan itself or not.
     fn scan_tab(jobs: Arc<ManualJobs>, lanes: usize, run_inline: bool, wakes: Arc<AtomicUsize>) -> ScanTabState {
-        let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build());
+        let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" }).jobs(jobs.clone()).build());
         let wake = Wake::new(move || {
             wakes.fetch_add(1, Ordering::Relaxed);
         });

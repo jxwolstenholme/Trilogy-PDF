@@ -24,7 +24,7 @@ pub(crate) type Reply = Result<Value, String>;
 
 /// The app's identity for a test host.
 pub(crate) fn info() -> AppInfo {
-    AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }
+    AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "test" }
 }
 
 /// The services a test gives the app: no wake-ups, no autosave folder, the real GitHub check source,
@@ -1083,7 +1083,7 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     // the label.
     let (menu, preferences) = if h.ctx.os() == egui::os::OperatingSystem::Mac {
         let ja = pdfcraft_ui_egui::i18n::Lang::from_code("ja").unwrap();
-        ("PdfCraft", pdfcraft_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
+        ("Trilogy PDF", pdfcraft_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
     } else {
         ("編集", "環境設定")
     };

@@ -155,7 +155,7 @@ mod tests {
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
         let watch = craft::platform::watch::FileWatch::new(wake.clone());
         let services = crate::AppServices::new(wake, clipboard, dir.map(std::path::Path::to_path_buf), None, intake, watch);
-        let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+        let info = craft::host::AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" };
         PdfCraftApp::with_host(std::sync::Arc::new(craft::host::Host::builder(info).build()), services)
     }
 

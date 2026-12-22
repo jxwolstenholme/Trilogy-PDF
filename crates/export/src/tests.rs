@@ -1603,7 +1603,7 @@ fn rtf_headings_have_heading_styles() {
 fn rtf_names_the_title_and_pdfcraft() {
     let r = crate::rtf_with_title(&[page()], "Annual Report");
     assert_eq!(craft_rtf::doc::import(r.as_bytes()).unwrap().core.title, "Annual Report", "{r}");
-    assert!(r.contains(r"{\*\generator PdfCraft;}") && !r.contains("WordCraft"), "{r}");
+    assert!(r.contains(r"{\*\generator Trilogy PDF;}") && !r.contains("WordCraft"), "{r}");
 }
 
 /// Two tables one under the other stay two tables: in RTF, rows that follow each other are one
@@ -1660,7 +1660,7 @@ fn rtf_keeps_hard_line_breaks_in_paragraphs_and_cells() {
 #[test]
 fn word_names_pdfcraft_and_its_fonts() {
     let zip = docx(&[page()], "Report");
-    assert!(part(&zip, "docProps/app.xml").contains("<Application>PdfCraft</Application>"));
+    assert!(part(&zip, "docProps/app.xml").contains("<Application>Trilogy PDF</Application>"));
     let fonts = part(&zip, "word/fontTable.xml");
     assert!(fonts.contains(r#"<w:font w:name="Arial"><w:family w:val="swiss"/>"#), "{fonts}");
     assert_eq!(craft_docx::read(&zip).unwrap().styles.default_chr.font.as_deref(), Some("Arial"));
