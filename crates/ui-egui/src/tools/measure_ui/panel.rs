@@ -1,0 +1,694 @@
+//! The Measure panel: the tools, the drawing scale, the layer and look of new measurements, and the take-off so far.
+
+use super::{
+    DEFAULT_LAYER, MeasureView, RATIOS, Tool, format_ratio, page_unit_of, parse_ratio, ratio_of_fields, scale_fields, set_ratio, sync_ratio_text,
+};
+use crate::{LeftPanel, PdfCraftApp, QuickTool};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
+use craft::host::{PickRequest, Picked, WriteIntent};
+use craft::theme::variant::Tone;
+use craft::ui::{
+    buttons::{Button, ToggleButton},
+    choice::{Checkbox, Segmented},
+    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
+    controls::disclosure::Disclosure,
+    form::{Field, SliderField},
+    layout_components::Row,
+    list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart},
+    notices::Notice,
+    pickers::{ComboBox, Select, UnitSelect},
+    primitives::IconSpec,
+    runtime::env::UnitKind,
+    runtime::requests::ColorRequest,
+    sections::Section,
+    text::{NumberField, TextField},
+};
+use pdfcraft_engine::{
+    Document, Edit,
+    measure::{self, Kind, PageUnit, Scale, Total},
+};
+
+/// The part of a layer's row that shows or hides it.
+const EYE: TrailingPart = TrailingPart::new(0);
+
+/// How much smaller than drawn a sheet can be, as (label, how many times): paper sizes step by the square root of two.
+const REDUCTIONS: [(&str, f64); 5] = [
+    ("Full size", 1.0),
+    ("One size down (A1 on A2)", std::f64::consts::SQRT_2),
+    ("Two sizes down (A1 on A3)", 2.0),
+    ("Three sizes down (A0 on A3)", 2.0 * std::f64::consts::SQRT_2),
+    ("Four sizes down (A0 on A4)", 4.0),
+];
+
+/// The unit select's entry for a page unit.
+fn unit_kind(unit: PageUnit) -> UnitKind {
+    match unit {
+        PageUnit::Pt => UnitKind::Points,
+        PageUnit::In => UnitKind::Inches,
+        PageUnit::Mm => UnitKind::Millimetres,
+        PageUnit::Cm => UnitKind::Centimetres,
+    }
+}
+
+/// The page unit a unit select entry stands for.
+fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
+    PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
+}
+
+/// What the panel was asked to do this pass, done once it has let go of the document.
+#[derive(Default)]
+struct Asked {
+    tool: Option<Tool>,
+    /// A 1:N typed or picked, applied at once.
+    ratio: Option<f64>,
+    /// Apply the scale fields as they are.
+    apply: bool,
+    /// Show the page and select the measurement there: (page, index).
+    select: Option<(usize, usize)>,
+    /// Turn this layer of the document on or off.
+    layer: Option<(usize, bool)>,
+    /// Move the selected comments and measurements to the panel's layer.
+    assign: bool,
+    colour: Option<ColorRequest>,
+    export: bool,
+    export_totals: bool,
+}
+
+/// Draw the measurement panel.
+pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let Some((index, id)) = app.active_ids() else {
+        Notice::new(Tone::Info, tl!("Open a PDF to measure it.")).show(ui);
+        return;
+    };
+    let current = match app.quick_tool {
+        QuickTool::Measure(t) => Some(t),
+        _ => None,
+    };
+    let mut asked = Asked { tool: tool_picker(ui, current), ..Asked::default() };
+    let Some(doc) = app.session.get(id) else { return };
+    let units = app.units;
+    let page = app.views[index].current();
+    let selected = app.views[index].session.comments.selection().len();
+    let state = &mut app.views[index].session.measure;
+    refresh(state, doc, page, units);
+    match current {
+        Some(tool) => reading(ui, state, tool),
+        None => {
+            Notice::new(Tone::Neutral, tl!("Choose a tool, then click on the drawing.")).show(ui);
+        }
+    }
+    if let Some(error) = &state.error {
+        Notice::new(Tone::Bad, error.clone()).show(ui);
+    }
+    Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
+    Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, doc, current, &app.recent_colours, selected, &mut asked));
+    Section::new(tl!("Snapping")).show(ui, |ui, _| snap_section(ui, state));
+    Section::new(tl!("Totals by layer")).show(ui, |ui, _| totals_section(ui, state, doc, &mut asked));
+    Section::new(tl!("Measurements in this file")).show(ui, |ui, _| listing_section(ui, state, &mut asked));
+    if let Some(n) = asked.ratio
+        && set_ratio(state, n)
+    {
+        state.error = None;
+    }
+    let mut edit = None;
+    if (asked.apply || asked.ratio.is_some()) && doc.allows_annotation() {
+        match scale_edit(state, doc, page, units) {
+            Ok(made) => {
+                edit = Some(made);
+                state.calibration = None;
+                state.error = None;
+            }
+            Err(e) => state.error = Some(e),
+        }
+        // The line just calibrated from has done its work: the next click measures.
+        if current == Some(Tool::Calibrate) {
+            asked.tool = Some(Tool::Distance);
+        }
+    }
+    if asked.assign {
+        let layer = Some(state.layer.trim().to_owned()).filter(|l| !l.is_empty());
+        edit = Some(Edit::SetLayer { items: app.views[index].session.comments.selection(), layer });
+    }
+    if edit.is_some() {
+        app.views[index].session.pending_edit = edit;
+    }
+    if let Some((layer, visible)) = asked.layer
+        && app.session.set_layer_visible(id, layer, visible)
+    {
+        app.views[index].invalidate_content();
+    }
+    if let Some((page, annotation)) = asked.select {
+        app.views[index].go_to_page(page);
+        app.views[index].session.comments.select_only((page, annotation));
+        app.quick_tool = QuickTool::Select;
+    }
+    if let Some(tool) = asked.tool {
+        start(app, index, tool);
+    }
+    if let Some(request) = asked.colour {
+        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
+            if let Some(view) = app.views.get_mut(index) {
+                view.session.measure.color = crate::comments::colours::to_rgb(colour);
+            }
+        });
+    }
+    if asked.export {
+        export_csv(app, false);
+    }
+    if asked.export_totals {
+        export_csv(app, true);
+    }
+}
+
+/// Take up `tool` with nothing measured yet.
+fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
+    let state = &mut app.views[index].session.measure;
+    state.cancel();
+    state.error = None;
+    if tool == Tool::Calibrate {
+        state.calibration = None;
+    }
+    app.quick_tool = QuickTool::Measure(tool);
+}
+
+/// Bring what the panel shows of the document up to date: the saved measurements and their totals after an edit, the
+/// scale fields on a page not shown before.
+fn refresh(state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit) {
+    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
+        let listing = doc.measurements();
+        state.totals = listing.as_ref().map(|l| measure::totals(&l.measurements)).unwrap_or_default();
+        state.listing = Some((doc.edit_generation(), listing));
+    }
+    if state.seeded_page != Some(page) {
+        state.seeded_page = Some(page);
+        // One page unit (the one the scale's unit gives) and what it measures.
+        if let Ok(a) = doc.measurement_to_user(page, [0.0, 0.0])
+            && let Ok(scale) = doc.measurement_scale_or(page, a, units.per_point(), units.label())
+            && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
+            && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
+        {
+            state.drawing_points = 1.0;
+            state.real_distance = reading.value;
+            state.unit = scale.unit;
+            state.page_unit = None;
+            state.precision = scale.precision;
+        }
+        sync_ratio_text(state, units);
+    }
+}
+
+/// The tools as toggles, the one in hand on. The tool picked, if another one was.
+fn tool_picker(ui: &mut egui::Ui, current: Option<Tool>) -> Option<Tool> {
+    let mut picked = None;
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for tool in Tool::ALL {
+            let mut on = current == Some(tool);
+            let was = on;
+            ToggleButton::new(tool_label(tool), Bind::bound(&mut on)).tooltip(tool.hint()).show(ui);
+            if on && !was {
+                picked = Some(tool);
+            }
+        }
+    });
+    picked
+}
+
+fn tool_label(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Distance => tl!("Distance"),
+        Tool::Perimeter => tl!("Perimeter"),
+        Tool::Area => tl!("Area"),
+        Tool::Rectangle => tl!("Rectangle"),
+        Tool::Volume => tl!("Volume"),
+        Tool::Count => tl!("Count"),
+        Tool::Angle => tl!("Angle"),
+        Tool::Radius => tl!("Radius"),
+        Tool::Diameter => tl!("Diameter"),
+        Tool::Calibrate => tl!("Calibrate"),
+        Tool::Align => tl!("Line up"),
+    }
+}
+
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Distance => tl!("Distance"),
+        Kind::Perimeter => tl!("Perimeter"),
+        Kind::Area => tl!("Area"),
+        Kind::Volume => tl!("Volume"),
+        Kind::Count => tl!("Count"),
+        Kind::Angle => tl!("Angle"),
+        Kind::Radius => tl!("Radius"),
+        Kind::Diameter => tl!("Diameter"),
+    }
+}
+
+/// How the tool in hand works, or what it reads so far.
+fn reading(ui: &mut egui::Ui, state: &MeasureView, tool: Tool) {
+    let Some(reading) = &state.reading else {
+        Notice::new(Tone::Neutral, tool.hint())
+            .lines([tl!("Hold Shift for 45° steps. Backspace removes the last point. Escape starts again.")])
+            .show(ui);
+        return;
+    };
+    let mut lines = Vec::new();
+    if matches!(tool, Tool::Distance | Tool::Calibrate) {
+        lines.push(format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y));
+        lines.push(format!("{}: {:.2}°", tl!("Angle"), reading.angle));
+    }
+    if let Some(scale) = state.scale.as_ref().filter(|_| tool != Tool::Count) {
+        lines.push(scale.ratio.clone());
+    }
+    Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
+}
+
+/// Whether the scale set on `page` is a plain drawing scale, its N; and how it is worded.
+fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Option<String> {
+    let at = doc.info.pages.get(page).map(|p| p.view_to_user(p.width / 2.0, p.height / 2.0))?;
+    let scale = doc.measurement_scale_set(page, [f64::from(at[0]), f64::from(at[1])]).ok()??;
+    let a = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
+    let b = doc.measurement_to_user(page, [PageUnit::Mm.points(), 0.0]).ok()?;
+    let mut read = MeasureView { drawing_points: 1.0, page_unit: Some(PageUnit::Mm), unit: scale.unit.clone(), ..MeasureView::default() };
+    read.real_distance = measure::reading(Kind::Distance, &[a, b], &scale).ok()?.value;
+    Some(ratio_of_fields(&read, units).map_or(scale.ratio, format_ratio))
+}
+
+fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit, asked: &mut Asked) {
+    let paper = doc.info.pages.get(page).map(|p| {
+        let mm = |points: f32| format!("{:.0}", f64::from(points) / PageUnit::Mm.points());
+        crate::i18n::fmt(tl!("This page is {w} × {h} mm."), &[("w", &mm(p.width)), ("h", &mm(p.height))])
+    });
+    match scale_status(doc, page, units) {
+        Some(scale) => Notice::new(Tone::Good, crate::i18n::fmt(tl!("This page is set to {scale}."), &[("scale", &scale)])).lines(paper).show(ui),
+        None => Notice::new(Tone::Warn, tl!("No scale is set on this page, so lengths are read as true size on paper.")).lines(paper).show(ui),
+    };
+    if let Some(typed) = state.calibration.as_mut() {
+        Notice::new(Tone::Info, tl!("Now enter the real length of the line you drew, such as 5400 mm, 5.4 m or 17' 8\".")).show(ui);
+        let field = Field::new(tl!("Real length"))
+            .id_salt("measure-calibrated")
+            .show(ui, |ui, _| TextField::new(tl!("Real length"), Bind::bound(typed)).submits().show(ui));
+        let entered = field.inner.as_ref().is_some_and(|t| t.submitted);
+        if Button::new(tl!("Set scale from this line")).enabled(!typed.trim().is_empty()).show(ui).clicked() || entered {
+            let typed = typed.clone();
+            match real_length(&typed, &state.unit) {
+                Ok((length, unit)) => {
+                    state.real_distance = length;
+                    state.unit = unit;
+                    asked.apply = true;
+                    sync_ratio_text(state, units);
+                }
+                Err(e) => state.error = Some(e),
+            }
+        }
+    }
+    // "1:N" fills the fields below and applies at once, as does picking a common scale.
+    let fields = scale_fields(state);
+    let before = state.ratio_text.clone();
+    let ratio_text = &mut state.ratio_text;
+    let typed = Field::new(tl!("Drawing scale"))
+        .id_salt("measure-ratio")
+        .show(ui, |ui, _| TextField::new(tl!("Scale"), Bind::bound(ratio_text)).submits().show(ui));
+    state.ratio_dirty |= state.ratio_text != before;
+    if typed.inner.as_ref().is_some_and(|t| t.submitted || t.response.lost_focus()) && std::mem::take(&mut state.ratio_dirty) {
+        match parse_ratio(&state.ratio_text) {
+            Some(n) => asked.ratio = Some(n * state.reduction),
+            None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
+        }
+    }
+    let ratios: Vec<Entry<String>> = RATIOS.iter().map(|&n| Entry::new(format_ratio(n), format_ratio(n))).collect();
+    let common = Field::new(tl!("Common scales"))
+        .id_salt("measure-common")
+        .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(state.ratio_text.clone()), &ratios).show(ui));
+    if let Some(text) = common.inner.as_ref().and_then(|c| c.value())
+        && let Some(n) = parse_ratio(text)
+        && *text != state.ratio_text
+    {
+        asked.ratio = Some(n * state.reduction);
+    }
+    let sizes: Vec<Entry<usize>> = REDUCTIONS.iter().enumerate().map(|(i, (name, _))| Entry::new(i, tl!(name))).collect();
+    let at = REDUCTIONS.iter().position(|(_, by)| (by - state.reduction).abs() < 1e-9).unwrap_or(0);
+    let size = Field::new(tl!("Sheet printed at"))
+        .id_salt("measure-reduction")
+        .show(ui, |ui, _| Select::new(tl!("Sheet printed at"), Bind::given(at), &sizes).show(ui));
+    if let Some((_, by)) = size.inner.as_ref().and_then(|c| c.value()).and_then(|i| REDUCTIONS.get(*i))
+        && (by - state.reduction).abs() > 1e-9
+    {
+        // The scale already chosen is the drawing's own: only what the paper makes of it changes.
+        if let Some(n) = ratio_of_fields(state, units) {
+            asked.ratio = Some(n / state.reduction * by);
+        }
+        state.reduction = *by;
+    }
+    if doc.info.pages.len() > 1 {
+        let scopes = [Entry::new(false, tl!("This page")), Entry::new(true, tl!("All pages"))];
+        Segmented::new(tl!("Set the scale on"), Bind::bound(&mut state.every_page), &scopes).show(ui);
+    }
+    Checkbox::new(Bind::bound(&mut state.update_existing)).label(tl!("Correct existing measurements too")).show(ui);
+    Row::new().wrap(true).show(ui, |ui, _| {
+        if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
+            asked.tool = Some(Tool::Calibrate);
+        }
+        asked.apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
+    });
+    Disclosure::new(Bind::bound(&mut state.advanced)).label(tl!("More scale options")).show(ui);
+    if state.advanced {
+        advanced_scale(ui, state, units);
+    }
+    // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
+    if scale_fields(state) != fields {
+        sync_ratio_text(state, units);
+    }
+}
+
+/// The scale as "this much paper is this much building", its decimals and the part of the page it covers.
+fn advanced_scale(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit) {
+    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+    let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
+    let mut drawing = Some(state.drawing_points);
+    let mut picked_unit = unit_kind(page_unit);
+    Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
+        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui);
+    });
+    state.drawing_points = drawing.unwrap_or(state.drawing_points);
+    if picked_unit != unit_kind(page_unit) {
+        state.page_unit = page_unit_of_kind(picked_unit);
+    }
+    let mut real = Some(state.real_distance);
+    Field::new(tl!("Real distance")).id_salt("measure-real").show(ui, |ui, _| {
+        NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui);
+    });
+    state.real_distance = real.unwrap_or(state.real_distance);
+    Field::new(tl!("Unit")).id_salt("measure-unit").show(ui, |ui, _| {
+        TextField::new(tl!("Unit"), Bind::bound(&mut state.unit)).show(ui);
+    });
+    let mut precision = Some(f64::from(state.precision));
+    Field::new(tl!("Decimals")).id_salt("measure-decimals").show(ui, |ui, _| {
+        NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui);
+    });
+    state.precision = precision.map_or(state.precision, |p| p.round().clamp(0.0, 6.0) as u8);
+    Checkbox::new(Bind::bound(&mut state.whole_page)).label(tl!("Entire page")).show(ui);
+    if !state.whole_page {
+        Notice::new(Tone::Neutral, tl!("Viewport rectangle in page points (x, y, width, height)")).show(ui);
+        for (i, name) in [tl!("X"), tl!("Y"), tl!("Width"), tl!("Height")].into_iter().enumerate() {
+            if let Some(v) = state.rect.get_mut(i) {
+                let mut value = Some(*v);
+                NumberField::new(name, Bind::bound(&mut value)).range(0.0..=1e9).show(ui);
+                *v = value.unwrap_or(*v);
+            }
+        }
+    }
+    Field::new(tl!("Viewport")).id_salt("measure-viewport").show(ui, |ui, _| {
+        TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).show(ui);
+    });
+}
+
+/// A typed length and its unit; a bare number is in `unit`.
+fn real_length(typed: &str, unit: &str) -> Result<(f64, String), String> {
+    let length = measure::length::parse_length(typed).map_err(|e| e.to_string())?;
+    Ok((length.value, length.unit.map_or_else(|| unit.to_owned(), |u| u.label().to_owned())))
+}
+
+/// The edit that puts the panel's scale on the page, or on every page, and corrects the measurements there.
+fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::units::Unit) -> Result<Edit, String> {
+    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+    let set = |page: usize| -> Result<Edit, String> {
+        let info = doc.info.pages.get(page).ok_or("the page is not in the document")?;
+        let (a, b) = (doc.measurement_to_user(page, [0.0, 0.0])?, doc.measurement_to_user(page, [1.0, 0.0])?);
+        let scale =
+            Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())?;
+        let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
+        let a = info.view_to_user(x as f32, y as f32);
+        let b = info.view_to_user((x + w) as f32, (y + h) as f32);
+        Ok(Edit::SetMeasurementScale {
+            page,
+            bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
+            name: state.name.clone(),
+            scale,
+        })
+    };
+    let measured = |on: Option<usize>| {
+        let listing = state.listing.as_ref().and_then(|(_, l)| l.as_ref().ok());
+        state.update_existing && listing.is_some_and(|l| l.measurements.iter().any(|m| on.is_none_or(|page| m.page == page)))
+    };
+    let on = (!state.every_page).then_some(page);
+    let mut edits: Vec<Edit> = match on {
+        Some(page) => vec![set(page)?],
+        None => (0..doc.info.pages.len()).map(set).collect::<Result<_, _>>()?,
+    };
+    if measured(on) {
+        edits.push(Edit::RescaleMeasurements { page: on });
+    }
+    Ok(match <[Edit; 1]>::try_from(edits) {
+        Ok([edit]) => edit,
+        Err(edits) => Edit::Batch { label: "Set drawing scale".into(), edits },
+    })
+}
+
+/// The layer, look and extras the next measurements take.
+fn new_section(
+    ui: &mut egui::Ui,
+    state: &mut MeasureView,
+    doc: &Document,
+    current: Option<Tool>,
+    recent: &crate::comments::RecentColours,
+    selected: usize,
+    asked: &mut Asked,
+) {
+    layer_field(ui, doc, &mut state.layer, DEFAULT_LAYER, "measure-layer");
+    if selected > 0 && Button::new(tl!("Move selection to this layer")).enabled(doc.allows_annotation()).show(ui).clicked() {
+        asked.assign = true;
+    }
+    Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
+        TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
+    });
+    let pick = crate::comments::colours::palette(ui, tl!("Colour"), Some(state.color), "measure.colour", recent);
+    if let Some(colour) = pick.picked {
+        state.color = colour;
+    }
+    asked.colour = pick.request;
+    SliderField::new(tl!("Line thickness"), Bind::bound(&mut state.width), 0.25..=8.0).show(ui);
+    if current.is_none_or(|t| t.kind().is_polygon()) {
+        Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.deduct)).label(tl!("Deduct from the total (openings, voids)")).show(ui);
+    }
+    if current == Some(Tool::Volume) {
+        let mut depth = Some(state.depth);
+        let name = crate::i18n::fmt(tl!("Depth ({unit})"), &[("unit", &state.unit)]);
+        Field::new(name.clone()).id_salt("measure-depth").show(ui, |ui, _| {
+            NumberField::new(name.clone(), Bind::bound(&mut depth)).range(0.000001..=1e6).show(ui);
+        });
+        state.depth = depth.unwrap_or(state.depth);
+    }
+}
+
+/// A layer to pick or name, offering the document's own and `usual`. Empty is no layer.
+pub(crate) fn layer_field(ui: &mut egui::Ui, doc: &Document, layer: &mut String, usual: &str, salt: &str) {
+    let mut names: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
+    if !names.contains(&usual) {
+        names.insert(0, usual);
+    }
+    let entries: Vec<Entry<String>> = names.into_iter().map(|n| Entry::new(n.to_owned(), n.to_owned())).collect();
+    Field::new(tl!("Layer")).id_salt(salt).show(ui, |ui, _| {
+        ComboBox::new(tl!("Layer"), Bind::bound(layer), &entries).placeholder(tl!("No layer")).show(ui);
+    });
+}
+
+fn snap_section(ui: &mut egui::Ui, state: &mut MeasureView) {
+    Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
+    if state.snap_enabled {
+        Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
+        Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
+        SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
+    }
+}
+
+/// A line of the totals: a layer, then what is measured on it.
+enum TotalLine<'a> {
+    Layer(Option<&'a str>),
+    Total(&'a Total),
+}
+
+/// A total as it is read out: "96.00 m² (1033.34 ft²)", or how many for a count.
+fn total_text(total: &Total) -> String {
+    if total.kind == Kind::Count {
+        return format!("{}", total.value);
+    }
+    let unit = |u: &str| u.replace("^2", "²").replace("^3", "³");
+    let main = format!("{:.2} {}", total.value, unit(&total.unit));
+    match (&total.converted, &total.converted_unit) {
+        (Some(value), Some(other)) => format!("{main} ({value:.2} {})", unit(other)),
+        _ => main,
+    }
+}
+
+fn totals_section(ui: &mut egui::Ui, state: &MeasureView, doc: &Document, asked: &mut Asked) {
+    if state.totals.is_empty() {
+        Notice::new(Tone::Neutral, tl!("Nothing measured yet.")).show(ui);
+        return;
+    }
+    let mut lines = Vec::new();
+    let mut last = None;
+    for total in &state.totals {
+        let layer = total.layer.as_deref();
+        if last != Some(layer) {
+            lines.push(TotalLine::Layer(layer));
+            last = Some(layer);
+        }
+        lines.push(TotalLine::Total(total));
+    }
+    let layer_at = |name: &str| doc.info.layers.iter().position(|l| l.name == name);
+    let out = List::<usize>::new(tl!("Totals by layer"))
+        .sizing(Sizing::Content)
+        .natural_height(true)
+        .selection(Bind::given(Selection::default()))
+        .show_items(ui, &PanelRows(lines.len()), &mut |&at, _| match lines.get(at) {
+            Some(TotalLine::Layer(name)) => {
+                let row = ListRow::new(name.map_or_else(|| tl!("No layer").to_owned(), str::to_owned)).section_heading();
+                match name.and_then(layer_at).and_then(|i| doc.info.layers.get(i)) {
+                    Some(l) => {
+                        let (icon, tip) = if l.visible { ("eye", tl!("Hide layer")) } else { ("eye_off", tl!("Show layer")) };
+                        let row = row.trailing_part(EYE, TrailingFace::Icon(IconSpec::svg(IconId::new(icon))), tip);
+                        if l.visible { row } else { row.ink(RowInk::Dimmed) }
+                    }
+                    None => row,
+                }
+            }
+            Some(TotalLine::Total(t)) => ListRow::new(kind_label(t.kind)).depth(1).trailing(total_text(t)),
+            None => ListRow::spacer(),
+        });
+    for event in out.events {
+        if let CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) = event
+            && part == EYE
+            && let Some(TotalLine::Layer(Some(name))) = lines.get(at)
+            && let Some(layer) = layer_at(name)
+        {
+            asked.layer = doc.info.layers.get(layer).map(|l| (layer, !l.visible));
+        }
+    }
+    asked.export_totals = Button::new(tl!("Export totals as CSV")).show(ui).clicked();
+}
+
+fn listing_section(ui: &mut egui::Ui, state: &MeasureView, asked: &mut Asked) {
+    match state.listing.as_ref().map(|(_, l)| l) {
+        None => {}
+        Some(Ok(listing)) => {
+            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
+            if !listing.unsupported.is_empty() {
+                let reasons: Vec<String> = listing
+                    .unsupported
+                    .iter()
+                    .map(|u| {
+                        crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)])
+                    })
+                    .collect();
+                Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
+                    .lines(reasons)
+                    .show(ui);
+            }
+            if !listing.measurements.is_empty() {
+                let source = PanelRows(listing.measurements.len());
+                let mut selection = Selection::default();
+                // Let the list take its rows' height so the containing panel can scroll all the controls.
+                let out = List::new(tl!("Saved measurements"))
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::Content)
+                    .natural_height(true)
+                    .selection(Bind::bound(&mut selection))
+                    .show_items(ui, &source, &mut |&at, icx| {
+                        let text = listing
+                            .measurements
+                            .get(at)
+                            .map(|m| {
+                                crate::i18n::fmt(
+                                    tl!("Page {page}: {reading} {label}"),
+                                    &[("page", &m.page.saturating_add(1).to_string()), ("reading", &m.reading.label), ("label", &m.label)],
+                                )
+                            })
+                            .unwrap_or_default();
+                        ListRow::new(text).striped(icx.at % 2 == 1)
+                    });
+                // Only the pass's own pick selects; a drained event list is empty on a second pass.
+                if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
+                    && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
+                {
+                    asked.select = Some((m.page, m.index));
+                }
+            }
+        }
+        Some(Err(e)) => {
+            Notice::new(Tone::Bad, e.clone()).show(ui);
+        }
+    }
+    asked.export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
+}
+
+/// Rows of the panel's lists as an item source, keyed by position.
+struct PanelRows(usize);
+
+impl DisplayOrder<usize> for PanelRows {
+    fn len(&self) -> usize {
+        self.0
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+}
+
+impl ItemSource<usize> for PanelRows {}
+
+pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
+    app.left = LeftPanel::Tool("measure");
+    app.set_left_open(true);
+    if let Some((index, _)) = app.active_ids() {
+        if let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name) {
+            start(app, index, tool);
+        }
+        if id == "measure.rescale" {
+            app.views[index].session.pending_edit = Some(Edit::RescaleMeasurements { page: None });
+        }
+    }
+    if id == "measure.export" {
+        export_csv(app, false);
+    }
+}
+
+/// Ask where to, then write the measurements there, or what they add up to with `totals`.
+fn export_csv(app: &mut PdfCraftApp, totals: bool) {
+    let Some((_, id)) = app.active_ids() else { return };
+    let result = app.session.get(id).ok_or_else(|| "no such document".to_string()).and_then(|d| d.measurements());
+    match result {
+        Err(e) => app.notify(&e),
+        Ok(listing) => {
+            let csv = if totals { measure::totals_csv(&listing.measurements) } else { measure::csv(&listing.measurements) };
+            if !listing.unsupported.is_empty() {
+                app.notify(crate::i18n::fmt(
+                    tl!("{n} measurements use an unsupported format and are left out."),
+                    &[("n", &listing.unsupported.len().to_string())],
+                ));
+            }
+            let request = PickRequest::save("measurements").file_name(if totals { "totals.csv" } else { "measurements.csv" }).filter("CSV", &["csv"]);
+            app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
+                let Some(path) = picked.first_path() else { return };
+                // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
+                let written = match picked {
+                    Picked::Saved { .. } => {
+                        craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
+                    }
+                    _ => app
+                        .host
+                        .files()
+                        .write(&path, csv.as_bytes(), WriteIntent::SaveAs)
+                        .map(|_| tl!("Downloaded measurements."))
+                        .map_err(|e| e.to_string()),
+                };
+                match written {
+                    Ok(done) => app.notify(done),
+                    Err(e) => app.notify(e),
+                }
+            });
+        }
+    }
+}
+

@@ -164,6 +164,7 @@ pub use tools::field_table_ui;
 pub use tools::fill_sign;
 pub use tools::forms_ui;
 use tools::link_ui;
+use tools::markup_ui;
 use tools::measure_ui;
 use tools::object_ui;
 pub use tools::prepare;
@@ -189,6 +190,7 @@ use workflows::ocr_verify;
 #[cfg(target_arch = "wasm32")]
 use workflows::ocr_web;
 use workflows::optimize_ui;
+use workflows::overlay_ui;
 use workflows::print_paper;
 use workflows::print_ui;
 use workflows::scan_clean_ui;
@@ -358,6 +360,8 @@ pub struct PdfCraftApp {
     full_screen_tool: Option<QuickTool>,
     /// Comment author, per-tool colours and widths, pin.
     pub comment_prefs: comments::CommentPrefs,
+    /// The Mark up drawings panel: its tools and the layer they draw on.
+    pub(crate) markup: markup_ui::Markup,
     /// The colours picked last in the comment tools' colour pickers.
     pub(crate) recent_colours: comments::RecentColours,
     /// The continuations of the colour pickers open on the dialog host.
@@ -663,6 +667,8 @@ pub struct PdfCraftApp {
     pub pdfa: standards_ui::PdfaState,
     /// Compare files: the chosen older document and the last result.
     pub compare_old: Option<DocId>,
+    /// Overlay drawings: the two being lined up by points.
+    pub(crate) aligning: Option<overlay_ui::Aligning>,
     /// The Compare Files dialog's Pages field: the new file's pages to compare, empty for all.
     pub compare_pages: String,
     pub compare: Option<compare_ui::CompareState>,

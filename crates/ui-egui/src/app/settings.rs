@@ -147,6 +147,10 @@ pub struct Comment {
     pub comment_styles: Option<String>,
     /// JSON text: one entry per tool.
     pub comment_font_sizes: Option<String>,
+    /// JSON text: the tools of the Mark up drawings panel.
+    pub markup_tools: Option<String>,
+    /// The layer new markups go on; empty for none.
+    pub markup_layer: Option<String>,
 }
 
 impl Comment {
@@ -727,7 +731,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let comment = {
         let r = Reader::new(&root, Comment::KEY, &mut errors);
-        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes") }
+        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes"), ..Comment::default() }
     };
 
     let signature = {

@@ -19,7 +19,7 @@ pub(super) mod properties_panel;
 mod right;
 pub(super) mod search_ui;
 pub mod side_panels;
-mod tools;
+pub(crate) mod tools;
 
 pub use bookmarks::BmAction;
 pub use tools::left_panel;
