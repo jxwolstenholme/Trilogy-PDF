@@ -120,4 +120,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Trilogy PDF ${TAG#v}" --generate-notes dist/*
+          # A release made on the website already exists and made the tag: add the files to it.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Trilogy PDF ${TAG#v}" --generate-notes dist/*
+          fi

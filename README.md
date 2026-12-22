@@ -34,9 +34,9 @@ To roll it out without prompts: `msiexec /i "trilogy-pdf-<version>-windows-x64.m
 ## Release a new version
 
 1. Run `cargo xtask version set 1.0.1` (with the new number) and commit the result to `main`.
-2. Push a tag with the same number, such as `v1.0.1`.
+2. On GitHub, choose **Releases › Draft a new release**, create a tag with the same number, such as `v1.0.1`, on `main`, and publish. Pushing the tag with git works too.
 
-The *Trilogy PDF* workflow checks the code, builds the installers and publishes the release. **Help › Check for updates** in the app looks there.
+The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour and a half. **Help › Check for updates** in the app looks there.
 
 The app also looks once a day when it starts. The update library it shares with PdfCraft first reads a public list of releases at `getartcraft.com`, which does not include Trilogy PDF, and then this repository's releases. Nothing about you or your files is sent. Turn it off in **Preferences** if you prefer. The check needs this repository to stay public.
 
