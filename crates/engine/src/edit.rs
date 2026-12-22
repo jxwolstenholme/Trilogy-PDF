@@ -175,6 +175,23 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Recalculate the saved measurements on `page`, or on every page, with the drawing scale now
+    /// in force where each starts.
+    RescaleMeasurements {
+        page: Option<usize>,
+    },
+    /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
+    /// `layer` (made when the document has none of that name).
+    OnLayer {
+        layer: String,
+        edit: Box<Edit>,
+    },
+    /// Move comments and measurements, as (page, index), to the layer called `layer`, or off
+    /// their layers with `None`.
+    SetLayer {
+        items: Vec<(usize, usize)>,
+        layer: Option<String>,
+    },
     /// Add, rename or delete a measurement group, or move measurements into one.
     MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).

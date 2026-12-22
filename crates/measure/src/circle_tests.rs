@@ -153,6 +153,7 @@ fn new(kind: Kind, points: Vec<Point>) -> NewMeasurement {
         style: Style::default(),
         label: String::new(),
         author: "A".into(),
+        extras: Default::default(),
     }
 }
 

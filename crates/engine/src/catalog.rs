@@ -73,6 +73,70 @@ const TEAL: [u8; 3] = [0x14, 0x9C, 0xA8];
 const PINK: [u8; 3] = [0xD6, 0x3B, 0x8F];
 
 pub static TOOL_GROUPS: &[ToolGroup] = &[
+    // The drawing tools lead: marking up, measuring and comparing plans is what this app is opened for most.
+    ToolGroup {
+        id: "markup",
+        label: "Mark up drawings",
+        icon: "pen-line",
+        hue: RED,
+        badge: None,
+        availability: Ready,
+        sections: &[ToolSection {
+            title: "Saved markup tools",
+            items: &[
+                item("Markup tool 1", "pen-line", "markup.tool.1", Ready),
+                item("Markup tool 2", "pen-line", "markup.tool.2", Ready),
+                item("Markup tool 3", "pen-line", "markup.tool.3", Ready),
+                item("Markup tool 4", "pen-line", "markup.tool.4", Ready),
+                item("Markup tool 5", "pen-line", "markup.tool.5", Ready),
+                item("Markup tool 6", "pen-line", "markup.tool.6", Ready),
+                item("Markup tool 7", "pen-line", "markup.tool.7", Ready),
+                item("Markup tool 8", "pen-line", "markup.tool.8", Ready),
+                item("Markup tool 9", "pen-line", "markup.tool.9", Ready),
+            ],
+        }],
+    },
+    ToolGroup {
+        id: "measure",
+        label: "Measure objects",
+        icon: "ruler",
+        hue: PINK,
+        badge: None,
+        availability: Ready,
+        sections: &[ToolSection {
+            title: "Measure",
+            items: &[
+                item("Distance", "ruler", "measure.distance", Ready),
+                item("Perimeter", "ruler", "measure.perimeter", Ready),
+                item("Area", "ruler", "measure.area", Ready),
+                item("Rectangular area", "ruler", "measure.rectangle", Ready),
+                item("Volume", "ruler", "measure.volume", Ready),
+                item("Count", "ruler", "measure.count", Ready),
+                item("Angle", "ruler", "measure.angle", Ready),
+                item("Radius", "ruler", "measure.radius", Ready),
+                item("Diameter", "ruler", "measure.diameter", Ready),
+                item("Calibrate", "ruler", "measure.calibrate", Ready),
+                item("Recalculate measurements", "ruler", "measure.rescale", Ready),
+                item("Drawing scale", "ruler", "measure.scale", Ready),
+                item("Measurement information", "ruler", "measure.info", Ready),
+                item("Snapping", "ruler", "measure.snap", Ready),
+                item("Export measurements", "file-output", "measure.export", Ready),
+                item("Geospatial location", "compass", "measure.geo", Planned("M12")),
+            ],
+        }],
+    },
+    ToolGroup {
+        id: "compare",
+        label: "Compare files",
+        icon: "git-compare",
+        hue: PINK,
+        badge: None,
+        availability: Ready,
+        sections: &[ToolSection {
+            title: "Compare",
+            items: &[item("Select files to compare", "git-compare", "doc.compare", Ready), item("Overlay drawings", "layers", "doc.overlay", Ready)],
+        }],
+    },
     ToolGroup {
         id: "export",
         label: "Export a PDF",
@@ -419,36 +483,6 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         }],
     },
     ToolGroup {
-        id: "measure",
-        label: "Measure objects",
-        icon: "ruler",
-        hue: PINK,
-        badge: None,
-        availability: Ready,
-        sections: &[ToolSection {
-            title: "Measure",
-            items: &[
-                item("Distance", "ruler", "measure.distance", Ready),
-                item("Perimeter", "ruler", "measure.perimeter", Ready),
-                item("Area", "ruler", "measure.area", Ready),
-                item("Drawing scale", "ruler", "measure.scale", Ready),
-                item("Measurement information", "ruler", "measure.info", Ready),
-                item("Snapping", "ruler", "measure.snap", Ready),
-                item("Export measurements", "file-output", "measure.export", Ready),
-                item("Geospatial location", "compass", "measure.geo", Planned("M12")),
-            ],
-        }],
-    },
-    ToolGroup {
-        id: "compare",
-        label: "Compare files",
-        icon: "git-compare",
-        hue: PINK,
-        badge: None,
-        availability: Ready,
-        sections: &[ToolSection { title: "Compare", items: &[item("Select files to compare", "git-compare", "doc.compare", Ready)] }],
-    },
-    ToolGroup {
         id: "actions",
         label: "Use guided actions",
         icon: "list-checks",
@@ -563,7 +597,7 @@ pub struct ToolCategory {
 
 pub static TOOL_CATEGORIES: &[ToolCategory] = &[
     ToolCategory { label: "Create & Edit", groups: &["create", "edit", "export", "combine", "organize", "scan", "compress"] },
-    ToolCategory { label: "Review & Compare", groups: &["comment", "stamp", "compare", "measure"] },
+    ToolCategory { label: "Review & Compare", groups: &["markup", "measure", "compare", "comment", "stamp"] },
     ToolCategory { label: "Forms & Signatures", groups: &["fill_sign", "form", "certificate"] },
     ToolCategory { label: "Protect & Standardize", groups: &["protect", "redact", "accessibility", "standards", "print_production"] },
     ToolCategory { label: "Customize & Automate", groups: &["actions", "javascript", "search_index", "ai"] },

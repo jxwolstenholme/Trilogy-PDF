@@ -323,6 +323,9 @@ fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Re
     let Built { mut stream, missing, rect, markup_rect, callout_rd } = built;
     // A text box's Thai glyphs are streams of their own.
     pdfcraft_fonts::shaped_text::store_streams(doc, &mut stream.dict);
+    if let Some(layer) = d.reference(b"OC") {
+        stream.dict.set(b"OC".to_vec(), Object::Ref(layer));
+    }
     let ap = doc.add(Object::Stream(stream));
     // A copy (a shared /AP is left alone) that keeps unknown entries; the old down and rollover
     // appearances would show the previous look on press or hover, so they go with the old /N.
@@ -442,6 +445,11 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
             }
             let has_normal = d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N")));
             if has_normal {
+                // Drawn by its appearance alone, a comment another program put on a layer would
+                // stay shown with the layer hidden.
+                if crate::layers::appearance_off_layer(doc, &d) {
+                    crate::layers::layer_appearance(copy.get_or_insert_with(|| doc.clone()), r).ok();
+                }
                 continue;
             }
             let crop = is_drawn_from_points(doc, &d)

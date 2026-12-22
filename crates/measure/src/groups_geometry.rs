@@ -45,9 +45,11 @@ pub(super) fn geometry(doc: &Document, r: ObjRef, fitting: &mut Fitting) -> Opti
     };
     match (kind, fitted) {
         (_, Some((kind, c))) => Some(circular(kind, &c)),
+        // The shared layout names no counted set, so a count is listed without a shape.
+        (Kind::Count, None) => None,
         (Kind::Angle, _) => angular(&numbers(b"Vertices")),
         (Kind::Distance | Kind::Radius | Kind::Diameter, None) => linear(&numbers(b"L")),
-        (Kind::Perimeter | Kind::Area, None) => {
+        (Kind::Perimeter | Kind::Area | Kind::Volume, None) => {
             let subtype = a.get(b"Subtype").map(|s| doc.resolve(s));
             perimeter(numbers(b"Vertices"), subtype.as_deref().and_then(Object::as_name) == Some(&b"Polygon"[..]))
         }

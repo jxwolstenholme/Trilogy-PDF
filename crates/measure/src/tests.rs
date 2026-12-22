@@ -26,6 +26,7 @@ fn new(kind: Kind, points: Vec<Point>) -> NewMeasurement {
         style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
         label: "Room 1".into(),
         author: "A".into(),
+        extras: Default::default(),
     }
 }
 #[test]

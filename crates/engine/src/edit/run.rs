@@ -75,6 +75,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::BorderShapeAnnotation { .. }
         | Edit::SetAnnotationInfo { .. }
         | Edit::SetMeasurementScale { .. }
+        | Edit::RescaleMeasurements { .. }
+        | Edit::SetLayer { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
                 Ok(())
@@ -204,6 +206,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
             }
         }
         Edit::Batch { edits, .. } => edits.iter().try_for_each(|e| check_permission(e, p)),
+        Edit::OnLayer { edit, .. } => check_permission(edit, p),
     }
 }
 
@@ -673,6 +676,17 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// `edit`, then what it added to the pages put on `layer`.
+fn run_on_layer(doc: &mut pdfcraft_cos::Document, layer: &str, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+    let before = page_comments(doc);
+    run_edit(doc, edit, cx)?;
+    let layer = pdfcraft_annot::ensure_layer(doc, layer)?;
+    for r in page_comments(doc).difference(&before) {
+        pdfcraft_annot::put_on(doc, *r, Some(layer))?;
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -770,6 +784,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             measure::add(doc, m, &cx.meta())?;
         }
         Edit::SetMeasurementScale { page, bbox, name, scale } => measure::set_scale(doc, *page, *bbox, name, scale)?,
+        Edit::RescaleMeasurements { page } => {
+            measure::rescale(doc, *page, &cx.meta())?;
+        }
+        Edit::OnLayer { layer, edit } => run_on_layer(doc, layer, edit, cx)?,
+        Edit::SetLayer { items, layer } => items.iter().try_for_each(|(page, at)| pdfcraft_annot::set_layer(doc, *page, *at, layer.as_deref()))?,
         Edit::MeasurementGroup(g) => {
             measure::groups::apply(doc, g, &cx.meta())?;
         }

@@ -59,10 +59,26 @@ fn measure_points() -> Value {
     json!({"type":"array","items":point(),"minItems":1,"maxItems":2048})
 }
 fn measure_schema() -> Value {
-    schema(
-        json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"label":{"type":"string","maxLength":512},"author":{"type":"string","maxLength":512}}),
-        &["doc", "page", "points"],
-    )
+    measure_schema_with(json!({}), &["doc", "page", "points"])
+}
+
+/// [`measure_schema`] with more properties.
+fn measure_schema_with(extra: Value, required: &[&str]) -> Value {
+    let mut all = json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"label":{"type":"string","maxLength":512},"author":{"type":"string","maxLength":512},"layer":layer_name(),"color":color(),"width":{"type":"number","minimum":0.1,"maximum":100,"description":"Line width in points; a count's dots are this wide."}});
+    if let (Some(all), Value::Object(extra)) = (all.as_object_mut(), extra) {
+        all.extend(extra);
+    }
+    schema(all, required)
+}
+
+/// Whether an area or volume is taken away from its layer's total.
+fn deduct() -> Value {
+    json!({"type":"boolean","description":"Take it away from its layer's total, as an opening is: its value is below zero."})
+}
+
+/// The layer to put a comment or measurement on.
+fn layer_name() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":256,"description":"Put it on the layer of this name (made when there is none), which the Layers panel shows and hides."})
 }
 
 fn color() -> Value {
@@ -978,7 +994,17 @@ pub fn tools() -> Vec<ToolDef> {
         t("measure_perimeter", "Measure perimeter", "Add an undoable connected-line length annotation. To include a closing edge, repeat the first point at the end.")
             .cmd("measure.perimeter").with(measure_schema()),
         t("measure_area", "Measure area", "Add an undoable area annotation from a simple polygon. The last edge closes automatically.")
-            .cmd("measure.area").with(measure_schema()),
+            .cmd("measure.area").with(measure_schema_with(json!({"deduct":deduct()}), &["doc", "page", "points"])),
+        t("measure_volume", "Measure volume", "Add an undoable volume annotation: an area, from a simple polygon, through a depth.")
+            .cmd("measure.volume").with(measure_schema_with(json!({"depth":{"type":"number","exclusiveMinimum":0,"description":"In the scale's distance unit."},"deduct":deduct()}), &["doc", "page", "points", "depth"])),
+        t("measure_count", "Count items", "Add an undoable count annotation: a dot at each point, and how many there are.")
+            .cmd("measure.count").with(measure_schema()),
+        t("measure_totals", "Total the measurements", "What the saved lengths, areas, volumes and counts add up to, by layer and kind, with deducted areas taken away. Each total is also given in the other system (ft^2 for m^2).")
+            .ro().with(schema(json!({"doc":doc()}), &["doc"])),
+        t("measure_rescale", "Recalculate measurements", "Recalculate the saved measurements on a page (default: every page) with the drawing scale now in force where each starts, and redraw their values. Locked measurements stay as they are. Undoable.")
+            .cmd("measure.rescale").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc"])),
+        t("layer_assign", "Move comments to a layer", "Put comments and measurements (page and index, as comment_list and measure_list number them) on the layer of this name, made when there is none; without layer, take them off theirs. Undoable.")
+            .with(schema(json!({"doc":doc(),"layer":layer_name(),"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1}},"required":["page","index"]}}}), &["doc","items"])),
         t("measure_angle", "Measure angle", "Add an undoable angle annotation: points are an arm end, the apex and the other arm end, plus an optional fourth point whose distance from the apex sets the arc radius (the arc stays in the smaller wedge, so it passes through that point only when the point lies inside it; default: half the shorter arm, at least 20 user units). The value is in degrees and ignores the scale; an angle under 0.05°, which would be labelled 0.0°, is refused. The saved polyline draws both arms and the arc.")
             .with(measure_schema()),
         t("measure_radius", "Measure radius", "Add an undoable radius annotation for the circle that best fits three or more points picked on it (Taubin fit, refined). The line runs from the centre to the rim; the scale's X and Y must agree.")
@@ -986,7 +1012,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("measure_diameter", "Measure diameter", "Add an undoable diameter annotation for the circle that best fits three or more points picked on it (Taubin fit, refined). The line runs rim to rim through the centre; the scale's X and Y must agree.")
             .with(measure_schema()),
         t("measure_info", "Read a measurement", "Calculate a live distance, perimeter, area, angle between two arms, radius or diameter, deltas, angle and scale without adding an annotation. Incomplete paths are allowed; a radius or diameter needs three points on the circle and also reports the fitted circle (centre, radius and residual) in the same page coordinates as the points.")
-            .ro().cmd("measure.info").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"type":{"type":"string","enum":["distance","perimeter","area","angle","radius","diameter"]}}), &["doc","page","points"])),
+            .ro().cmd("measure.info").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"type":{"type":"string","enum":["distance","perimeter","area","volume","count","angle","radius","diameter"]},"depth":{"type":"number","exclusiveMinimum":0,"description":"A volume's, in the scale's distance unit."},"deduct":deduct()}), &["doc","page","points"])),
         t("measure_list", "List measurements", "Saved measurement annotations with calculated values, scale and vertices in display coordinates. Measurements with unsupported imported formats (compound or fractional units, non-rectilinear scales) or invalid geometry are listed under unsupported with a reason.")
             .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc"])),
         t("measure_scale", "Set or read a measurement scale", "Read the scale at a point, or add a rectangular viewport using a ratio (page_distance in page_unit on the page = distance in unit, e.g. 1 mm = 50 mm for a 1:50 plan; page_unit defaults to unit), units_per_point or two calibration points and their real-world distance. Existing measurements retain their original scales. Undoable.")
@@ -994,7 +1020,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("measure_snap", "Snap a measurement vertex", "Snap a point to vector paths, endpoints, midpoints or intersections. Coordinates and tolerance are in display points. Bounded extraction reports truncated geometry.")
             .ro().cmd("measure.snap").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"tolerance":{"type":"number","minimum":0,"maximum":10000},"endpoints":{"type":"boolean"},"midpoints":{"type":"boolean"},"intersections":{"type":"boolean"},"paths":{"type":"boolean"}}), &["doc","page","at"])),
         t("measure_export", "Export measurements as CSV", "Atomically write saved measurement values, labels, authors and scale ratios as spreadsheet-safe CSV. Returns how many unsupported measurements were left out.")
-            .cmd("measure.export").with(schema(json!({"doc":doc(),"out":path_arg()}), &["doc","out"])),
+            .cmd("measure.export").with(schema(json!({"doc":doc(),"out":path_arg(),"totals":{"type":"boolean","description":"Write the totals by layer instead of each measurement."}}), &["doc","out"])),
         t("measure_groups", "List measurement groups", "Every measurement group (id, name) with the measurements in it (page and index as measure_list numbers them). Group 0 is the default: a measurement nobody moved is in it. read_only is true when the groups were saved by a newer version, hold more groups or entries than this version reads, or are damaged (a stored list or entry this version can't read, or one listed twice), and can't be changed.")
             .ro()
             .with(schema(json!({"doc":doc()}), &["doc"])),
@@ -1049,6 +1075,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "endings": { "type": "array", "items": { "type": "string", "enum": ["None", "Square", "Circle", "Diamond", "OpenArrow", "ClosedArrow", "Butt", "ROpenArrow", "RClosedArrow", "Slash"] }, "minItems": 1, "maxItems": 2, "description": "Line endings. Two names (start, end) for a line, arrow or polyline; one name for a callout." },
                 "ortho": { "type": "boolean", "description": "line/arrow/polygon/cloud/polyline: hold each end or corner level or plumb with the one before, whichever is nearer (Shift while drawing)." },
                 "font_size": { "type": "number", "exclusiveMinimum": 0 },
+                "layer": layer_name(),
             }),
             &["doc", "page", "type"],
         )),
@@ -1635,6 +1662,9 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_compare_mark", "Mark differences as comments", "Add the differences from other (older) to doc (newer) as comments in doc: highlights over replaced (blue) and inserted (green) text, notes where text was deleted (red), authored Compare. Undoable, one undo step per page marked.")
             .cmd("doc.compare")
             .with(schema(json!({ "doc": doc(), "other": { "type": "integer" }, "pages": pages("to compare (default: all)") }), &["doc", "other"])),
+        t("doc_overlay", "Overlay drawings", "Lay the pages of doc (the newer revision) over those of other (the older) in a new, unsaved document, returned like doc_open: each revision in one colour, so what both draw turns dark and what stays coloured changed. Each is a layer of its own. Line them up with align (one pair of points moves the newer; two also scale and turn it), or offset, scale and rotation. Comments are not copied.")
+            .cmd("doc.overlay")
+            .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." }, "page_pairs": { "type": "array", "minItems": 1, "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "description": "[older page, newer page] pairs. Default: page n on page n." }, "old_color": color(), "new_color": color(), "fit": { "type": "boolean", "description": "First scale each newer page to the older page's width, for one drawing on two sheet sizes (default true)." }, "align": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "type": "object", "properties": { "old": point(), "new": point() }, "required": ["old", "new"] }, "description": "The same points on both, in each page's own display points; with it, fit is off." }, "offset": point(), "scale": { "type": "number", "minimum": 0.01, "maximum": 100 }, "rotation": { "type": "number", "description": "Clockwise, in degrees." }, "name": { "type": "string" } }), &["doc", "other"])),
         t("form_detect_fields", "Detect form fields", "Prepare a form ▸ automatic field detection: find the blanks a printed form asks to be filled (underscore runs, lines, empty boxes, rows of comb boxes, small squares for check boxes; on scanned pages read from the pixels) and name each field from its label. With add (default true) the fields are created as one undoable step; otherwise they are only proposed. Returns page (1-based), kind, name and rect (points, origin bottom-left); a row of comb boxes is one text field with comb set to its number of cells, created with the comb flag and that character limit.")
             .cmd("form.detect")
             .with(schema(json!({ "doc": doc(), "pages": pages("to look at (default: all)"), "add": { "type": "boolean" } }), &["doc"])),

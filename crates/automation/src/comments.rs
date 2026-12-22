@@ -551,7 +551,8 @@ impl Automation {
             _ => None,
         };
         let before: Vec<Option<String>> = self.doc(a)?.info.annotations.iter().map(|c| c.name.clone()).collect();
-        let mut out = self.apply(a, Edit::AddAnnotation(NewAnnotation { page, shape, style, contents, author }))?;
+        let edit = crate::measure::on_layer(a, Edit::AddAnnotation(NewAnnotation { page, shape, style, contents, author }))?;
+        let mut out = self.apply(a, edit)?;
         let added = self.doc(a)?.info.annotations.iter().find(|c| c.page == page && c.subtype != "Popup" && !before.contains(&c.name));
         out["comment"] = json!({ "id": added.and_then(|c| c.name.clone()), "page": page + 1, "index": added.map(|c| c.index + 1) });
         if let Some(n) = marked {

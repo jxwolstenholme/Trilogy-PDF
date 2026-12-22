@@ -67,6 +67,25 @@ impl LengthUnit {
             Self::Mile => "mi",
         }
     }
+    /// The unit a scale's label names: the reverse of [`Self::label`].
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Self::Millimeter, Self::Centimeter, Self::Meter, Self::Kilometer, Self::Inch, Self::Foot, Self::Yard, Self::Mile]
+            .into_iter()
+            .find(|u| u.label() == label.trim())
+    }
+    /// Metres in one of this unit.
+    pub fn metres(self) -> f64 {
+        match self {
+            Self::Millimeter => 0.001,
+            Self::Centimeter => 0.01,
+            Self::Meter => 1.0,
+            Self::Kilometer => 1000.0,
+            Self::Inch => 0.0254,
+            Self::Foot | Self::FeetInches => 0.3048,
+            Self::Yard => 0.9144,
+            Self::Mile => 1609.344,
+        }
+    }
 }
 
 /// A typed length: its value in `unit` (feet for [`LengthUnit::FeetInches`]), and the unit the

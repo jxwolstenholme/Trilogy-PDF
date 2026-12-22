@@ -441,7 +441,8 @@ impl Session {
         // it out again, even if a later script then failed: as with text growth below, its
         // pages, widgets and fields were replaced, whether or not the page count changed. The
         // view and undo/redo rebuild them instead of refreshing only field values.
-        if cx.xfa_relaid {
+        // A layer made for a comment is new to the layer list, which only a full refresh reads.
+        if cx.xfa_relaid || (scope == Scope::Comments && layer_ids(&next).iter().ne(doc.info.layers.iter().map(|l| &l.id))) {
             scope = Scope::Full;
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
