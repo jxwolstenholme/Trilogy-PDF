@@ -18,15 +18,22 @@ fn drawing(size: (u32, u32), content: &str) -> Arc<Vec<u8>> {
 }
 
 /// The colour drawn at a display point (origin top left).
-fn at(s: &Session, id: DocId, [x, y]: [usize; 2]) -> [u8; 3] {
+fn at(s: &Session, id: DocId, point: [usize; 2]) -> [u8; 3] {
+    drawn(s, id)(point)
+}
+
+/// The page as drawn: the colour at each display point.
+fn drawn(s: &Session, id: DocId) -> impl Fn([usize; 2]) -> [u8; 3] {
     let doc = s.get(id).unwrap();
     let layers = Arc::new(doc.info.layers.iter().map(|l| (l.id.0 as i32, i32::from(l.id.1), l.visible)).collect());
     let config = pdfcraft_render::RenderConfig { layers, ..Default::default() };
     let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
     let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
     assert!(out.error.is_none(), "{:?}", out.error);
-    let i = (y * out.width as usize + x) * 4;
-    [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+    move |[x, y]| {
+        let i = (y * out.width as usize + x) * 4;
+        [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+    }
 }
 
 fn overlaid(old: &str, new: ((u32, u32), &str), options: &OverlayOptions) -> (Session, DocId) {
@@ -64,6 +71,14 @@ fn an_overlay_colours_what_changed_and_darkens_what_did_not() {
 }
 
 #[test]
+fn a_drawing_that_names_no_colour_is_drawn_from_black() {
+    let (s, id) = overlaid("10 10 20 180 re f 80 10 20 180 re f", ((200, 200), "10 10 20 180 re f"), &OverlayOptions::default());
+    assert!(is_dark(at(&s, id, [20, 100])));
+    let removed = at(&s, id, [90, 100]);
+    assert!(removed[0] > 150 && removed[2] < 100, "red: {removed:?}");
+}
+
+#[test]
 fn the_same_drawing_on_a_smaller_sheet_or_moved_can_be_lined_up() {
     let bars = "0 g 10 10 20 180 re f";
     let (s, id) = overlaid(bars, ((100, 100), "0 g 5 5 10 90 re f"), &OverlayOptions::default());
@@ -89,7 +104,11 @@ fn two_point_pairs_scale_turn_and_move_a_drawing_onto_the_old_one() {
 }
 
 fn area(points: &[[f64; 2]]) -> Edit {
-    Edit::AddMeasurement(NewMeasurement {
+    Edit::AddMeasurement(new_area(points))
+}
+
+fn new_area(points: &[[f64; 2]]) -> NewMeasurement {
+    NewMeasurement {
         page: 0,
         kind: Kind::Area,
         points: points.to_vec(),
@@ -98,7 +117,20 @@ fn area(points: &[[f64; 2]]) -> Edit {
         label: String::new(),
         author: "T".into(),
         extras: Extras::default(),
-    })
+    }
+}
+
+#[test]
+fn a_faintly_tinted_area_still_has_a_readable_value() {
+    let mut s = Session::new();
+    let id = s.open_new("Plan.pdf", drawing((200, 200), "")).unwrap();
+    let mut new = new_area(&[[20.0, 40.0], [180.0, 40.0], [180.0, 160.0], [20.0, 160.0]]);
+    new.style = Style { color: [0.0, 0.0, 0.0], fill_opacity: Some(0.1), ..new.style };
+    s.apply(id, Edit::AddMeasurement(new)).unwrap();
+    // The value stands above the area, clear of its outline.
+    let colour = drawn(&s, id);
+    let darkest = (60..140).flat_map(|x| (20..37).map(move |y| [x, y])).map(|p| colour(p)[0]).min().unwrap();
+    assert!(darkest < 110, "{darkest}");
 }
 
 #[test]

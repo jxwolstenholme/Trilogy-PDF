@@ -55,14 +55,14 @@ fn take_offs_land_on_their_layer_and_total_up() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     let doc = h.state().session.get(id).unwrap();
-    let found: Vec<_> = doc.measurements().unwrap().measurements.into_iter().map(|m| (m.kind, m.layer, m.reading.value)).collect();
+    let found: Vec<_> = doc.measurements().unwrap().measurements.into_iter().map(|m| (m.reading.kind, m.layer, m.reading.value)).collect();
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!((found[0].0, found[0].1.as_deref()), (Kind::Area, Some("Floor areas")));
     assert_eq!((found[1].0, found[1].1.as_deref(), found[1].2), (Kind::Count, Some("Doors"), 3.0));
     let layers: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
     assert!(layers.contains(&"Floor areas") && layers.contains(&"Doors"), "{layers:?}");
-    h.get_by_label("Totals by layer");
-    h.get_by_label_contains("Doors");
+    assert!(h.query_all_by_label("Totals by layer").count() > 0);
+    assert!(h.query_all_by_label_contains("Doors").count() > 0);
 }
 
 #[test]
@@ -102,9 +102,11 @@ fn a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer() {
     assert!(h.execute("markup.tool.4"));
     h.run_steps(3);
     let layer = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Layer");
-    layer.click();
+    layer.focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Layer").type_text("Markups");
     h.run_steps(2);
-    h.get_by_label("Markups").click_accesskit();
+    h.key_press(egui::Key::Enter);
     h.run_steps(3);
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let (a, b) = (r.lerp_inside(egui::vec2(0.2, 0.3)), r.lerp_inside(egui::vec2(0.6, 0.6)));
@@ -118,7 +120,7 @@ fn a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer() {
     h.run_steps(3);
     let id = h.state().active_ids().unwrap().1;
     let doc = h.state().session.get(id).unwrap();
-    assert_eq!(doc.info.pages[0].annotations.len(), 1);
+    assert_eq!(doc.info.annotations.len(), 1);
     assert_eq!(doc.info.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Markups"]);
 }
 
@@ -142,7 +144,7 @@ fn drawings_line_up_by_two_points_clicked_on_each() {
     let mut h = harness(&["rev-a.pdf", "rev-b.pdf"]);
     assert!(h.execute("doc.overlay"));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Line up by:").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Line up by").click();
     h.run_steps(2);
     h.get_by_label("Two points I click on each drawing").click_accesskit();
     h.run_steps(2);

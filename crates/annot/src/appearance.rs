@@ -965,6 +965,16 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
             let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
             let y = context.rect[3] - 12.0;
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
+            // The value is as strong as the line, however faint the fill.
+            if context.parts.fill != context.parts.line {
+                let mut gs = Dict::new();
+                gs.set(b"Type".to_vec(), Object::name("ExtGState"));
+                gs.set(b"ca".to_vec(), Object::Real(context.parts.line));
+                let mut states = drawing.resources.get(b"ExtGState").and_then(Object::as_dict).cloned().unwrap_or_default();
+                states.set(b"GSValue".to_vec(), Object::Dict(gs));
+                drawing.resources.set(b"ExtGState".to_vec(), Object::Dict(states));
+                out.extend_from_slice(b"/GSValue gs ");
+            }
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
             // WinAnsi bytes (e.g. 0xB2 for "²") go into the stream as-is, not through UTF-8.
             out.extend(literal(&win_ansi(&value)));

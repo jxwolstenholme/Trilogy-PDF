@@ -11,7 +11,6 @@ use craft::ui::{
     buttons::{Button, ToggleButton},
     choice::{Checkbox, Segmented},
     contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
-    controls::disclosure::Disclosure,
     form::{Field, SliderField},
     layout_components::Row,
     list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart},
@@ -100,11 +99,16 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
+    // What changes from one take-off to the next stays by the tools; the results come before the settings
+    // that are chosen once.
+    next_measurement(ui, state, doc, current, selected, &mut asked);
     Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
-    Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, doc, current, &app.recent_colours, selected, &mut asked));
-    Section::new(tl!("Snapping")).show(ui, |ui, _| snap_section(ui, state));
     Section::new(tl!("Totals by layer")).show(ui, |ui, _| totals_section(ui, state, doc, &mut asked));
     Section::new(tl!("Measurements in this file")).show(ui, |ui, _| listing_section(ui, state, &mut asked));
+    Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
+    if state.snap_enabled {
+        Section::new(tl!("Snapping")).initially_open(false).show(ui, |ui, _| snap_section(ui, state));
+    }
     if let Some(n) = asked.ratio
         && set_ratio(state, n)
     {
@@ -349,10 +353,7 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         }
         asked.apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
     });
-    Disclosure::new(Bind::bound(&mut state.advanced)).label(tl!("More scale options")).show(ui);
-    if state.advanced {
-        advanced_scale(ui, state, units);
-    }
+    Section::new(tl!("More scale options")).initially_open(false).show(ui, |ui, _| advanced_scale(ui, state, units));
     // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
     if scale_fields(state) != fields {
         sync_ratio_text(state, units);
@@ -443,20 +444,28 @@ fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::un
     })
 }
 
-/// The layer, look and extras the next measurements take.
-fn new_section(
-    ui: &mut egui::Ui,
-    state: &mut MeasureView,
-    doc: &Document,
-    current: Option<Tool>,
-    recent: &crate::comments::RecentColours,
-    selected: usize,
-    asked: &mut Asked,
-) {
+/// The layer the next measurement goes on, and what its tool needs to know first.
+fn next_measurement(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, current: Option<Tool>, selected: usize, asked: &mut Asked) {
     layer_field(ui, doc, &mut state.layer, DEFAULT_LAYER, "measure-layer");
     if selected > 0 && Button::new(tl!("Move selection to this layer")).enabled(doc.allows_annotation()).show(ui).clicked() {
         asked.assign = true;
     }
+    if current == Some(Tool::Volume) {
+        let mut depth = Some(state.depth);
+        let name = crate::i18n::fmt(tl!("Depth ({unit})"), &[("unit", &state.unit)]);
+        Field::new(name.clone()).id_salt("measure-depth").show(ui, |ui, _| {
+            NumberField::new(name.clone(), Bind::bound(&mut depth)).range(0.000001..=1e6).show(ui);
+        });
+        state.depth = depth.unwrap_or(state.depth);
+    }
+    if current.is_some_and(|t| t.kind().is_polygon()) {
+        Checkbox::new(Bind::bound(&mut state.deduct)).label(tl!("Deduct from the total (openings, voids)")).show(ui);
+    }
+    Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
+}
+
+/// The label and look the next measurements take.
+fn new_section(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>, recent: &crate::comments::RecentColours, asked: &mut Asked) {
     Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
         TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
     });
@@ -468,15 +477,6 @@ fn new_section(
     SliderField::new(tl!("Line thickness"), Bind::bound(&mut state.width), 0.25..=8.0).show(ui);
     if current.is_none_or(|t| t.kind().is_polygon()) {
         Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.deduct)).label(tl!("Deduct from the total (openings, voids)")).show(ui);
-    }
-    if current == Some(Tool::Volume) {
-        let mut depth = Some(state.depth);
-        let name = crate::i18n::fmt(tl!("Depth ({unit})"), &[("unit", &state.unit)]);
-        Field::new(name.clone()).id_salt("measure-depth").show(ui, |ui, _| {
-            NumberField::new(name.clone(), Bind::bound(&mut depth)).range(0.000001..=1e6).show(ui);
-        });
-        state.depth = depth.unwrap_or(state.depth);
     }
 }
 
@@ -492,15 +492,13 @@ pub(crate) fn layer_field(ui: &mut egui::Ui, doc: &Document, layer: &mut String,
     });
 }
 
+/// What a point snaps to, and from how far.
 fn snap_section(ui: &mut egui::Ui, state: &mut MeasureView) {
-    Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
-    if state.snap_enabled {
-        Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
-        SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
-    }
+    Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
+    Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
+    Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
+    Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
+    SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
 }
 
 /// A line of the totals: a layer, then what is measured on it.
@@ -542,9 +540,12 @@ fn totals_section(ui: &mut egui::Ui, state: &MeasureView, doc: &Document, asked:
         .sizing(Sizing::Content)
         .natural_height(true)
         .selection(Bind::given(Selection::default()))
-        .show_items(ui, &PanelRows(lines.len()), &mut |&at, _| match lines.get(at) {
+        .show_items(ui, &PanelRows(lines.len()), &mut |&at, icx| match lines.get(at) {
             Some(TotalLine::Layer(name)) => {
-                let row = ListRow::new(name.map_or_else(|| tl!("No layer").to_owned(), str::to_owned)).section_heading();
+                let row = ListRow::new(name.map_or_else(|| tl!("No layer").to_owned(), str::to_owned))
+                    .section_heading()
+                    .cells(icx.cells())
+                    .state(icx.row.clone());
                 match name.and_then(layer_at).and_then(|i| doc.info.layers.get(i)) {
                     Some(l) => {
                         let (icon, tip) = if l.visible { ("eye", tl!("Hide layer")) } else { ("eye_off", tl!("Show layer")) };
@@ -554,7 +555,7 @@ fn totals_section(ui: &mut egui::Ui, state: &MeasureView, doc: &Document, asked:
                     None => row,
                 }
             }
-            Some(TotalLine::Total(t)) => ListRow::new(kind_label(t.kind)).depth(1).trailing(total_text(t)),
+            Some(TotalLine::Total(t)) => ListRow::new(kind_label(t.kind)).depth(1).cells(icx.cells()).state(icx.row.clone()).trailing(total_text(t)),
             None => ListRow::spacer(),
         });
     for event in out.events {
@@ -691,4 +692,3 @@ fn export_csv(app: &mut PdfCraftApp, totals: bool) {
         }
     }
 }
-

@@ -115,10 +115,11 @@ fn tinted(out: &mut Document, sheet: &Sheet, page: (f64, f64), colour: Rgb, matr
     let [a, b, c, d, e, f] = matrix;
     let (w, h) = page;
     let [red, green, blue] = colour;
-    // White paper; the drawing; its colours taken out; then black raised to `colour`, which leaves
+    // White paper, in a `q … Q` of its own: a form starts with its caller's graphics state, and a
+    // page that names no colour counts on black. Then the drawing; its colours taken out; then black raised to `colour`, which leaves
     // white white.
     let content = format!(
-        "1 1 1 rg 0 0 {w:.4} {h:.4} re f\nq {:.8} {:.8} {:.8} {:.8} {e:.4} {f:.4} cm /Page Do Q\n\
+        "q 1 1 1 rg 0 0 {w:.4} {h:.4} re f Q\nq {:.8} {:.8} {:.8} {:.8} {e:.4} {f:.4} cm /Page Do Q\n\
          /Grey gs 0.5 0.5 0.5 rg 0 0 {w:.4} {h:.4} re f\n/Tint gs {red:.4} {green:.4} {blue:.4} rg 0 0 {w:.4} {h:.4} re f\n",
         a * unit,
         b * unit,

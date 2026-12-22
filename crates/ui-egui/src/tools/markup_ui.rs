@@ -77,7 +77,7 @@ fn starters() -> Vec<MarkupTool> {
         make(tl!("Arrow"), CommentTool::Arrow, RED, 2.0, None),
         make(tl!("Freehand pen"), CommentTool::Ink, RED, 2.0, None),
         make(tl!("Highlighter"), CommentTool::FreehandHighlight, YELLOW, prefs.style(CommentTool::FreehandHighlight).width, None),
-        make(tl!("To be removed"), CommentTool::Polygon, RED, 1.5, Some((RED, 0.25))),
+        make(tl!("Demolition"), CommentTool::Polygon, RED, 1.5, Some((RED, 0.25))),
         make(tl!("New work"), CommentTool::Polygon, GREEN, 1.5, Some((GREEN, 0.25))),
         make(tl!("Query"), CommentTool::Cloud, BLUE, 2.0, Some((BLUE, 0.1))),
         make(tl!("Box"), CommentTool::Rectangle, RED, 2.0, None),
@@ -200,10 +200,12 @@ fn tool_list(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .sizing(Sizing::Content)
         .natural_height(true)
         .selection(Bind::given(Selection::new(current.into_iter().collect(), current, current)))
-        .show_items(ui, &Rows(tools.len()), &mut |&at, _| {
+        .show_items(ui, &Rows(tools.len()), &mut |&at, icx| {
             let Some(t) = tools.get(at) else { return ListRow::spacer() };
             let icon = |name: &'static str| TrailingFace::Icon(IconSpec::svg(IconId::new(name)));
             let mut row = ListRow::new(t.name.clone())
+                .cells(icx.cells())
+                .state(icx.row.clone())
                 .icon(IconSpec::svg(IconId::new(t.tool.icon())))
                 .hue(DataColor::new(comments::color32(t.style.color)), HueTarget::Icon)
                 .tooltip(tl!(t.tool.label()));
@@ -244,9 +246,9 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, tool: CommentTool) {
         });
     }
     if tool.has_fill() {
-        let fill = Field::new(tl!("Fill")).id_salt("markup-fill").show(ui, |ui, _| {
-            comments::fill_choice(ui, style.fill, "markup.fill", &app.recent_colours)
-        });
+        let fill = Field::new(tl!("Fill"))
+            .id_salt("markup-fill")
+            .show(ui, |ui, _| comments::fill_choice(ui, style.fill, "markup.fill", &app.recent_colours));
         if let Some(fill) = fill.inner {
             if let Some(c) = fill.choice {
                 app.comment_prefs.set_fill(tool, c);

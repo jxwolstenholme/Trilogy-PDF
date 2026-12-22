@@ -129,9 +129,9 @@ fn cases() -> Vec<Case> {
             name: "units",
             page: "Documents and view",
             edit: |h| {
-                choose(h, "Units", Unit::Millimetres.label());
+                choose(h, "Units", Unit::Centimetres.label());
             },
-            applied: |a| a.units == Unit::Millimetres,
+            applied: |a| a.units == Unit::Centimetres,
         },
         Case {
             name: "tools side and rail side",
