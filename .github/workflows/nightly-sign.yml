@@ -3,6 +3,8 @@ name: PdfCraft release-ref nightly signer
 # Enabled for supervised manual dispatch on the dedicated nightly-signer branch, which only ever
 # fast-forwards to reviewed main commits (never the stable release branch).
 # A reusable callee does not change context; this must be a real top-level signer-branch dispatch.
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
   workflow_dispatch:
     inputs:

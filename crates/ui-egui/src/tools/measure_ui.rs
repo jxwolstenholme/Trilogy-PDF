@@ -1,63 +1,121 @@
 //! Measure objects: page-space clicks, live readings and persistent drawing scales.
-use crate::{LeftPanel, PdfCraftApp, QuickTool, comments::PageMap};
-use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, geometry::turn_to_45, kurbo};
+use crate::comments::PageMap;
+use craft::behavior::{CancelReason, Cursor, CursorIcon, geometry::turn_to_45, kurbo};
 use craft::host::{
-    Host, PickRequest, Picked, Wake, WriteIntent,
+    Host, Wake,
     queue::{JobQueue, Priority, QueueOptions},
 };
-use craft::theme::variant::Tone;
 use craft::ui::{
-    buttons::Button,
     canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer},
-    choice::{Checkbox, Segmented},
-    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
-    form::{Field, SliderField},
-    list::{List, ListRow},
-    notices::Notice,
-    pickers::{Select, UnitSelect},
     primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
-    runtime::env::UnitKind,
-    text::{NumberField, TextField},
 };
 use pdfcraft_engine::{
     Document, Edit, Style,
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
-// PLAN: assumed `pdfcraft_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
+
+mod panel;
+pub(crate) use panel::{command, layer_field, panel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Distance,
     Perimeter,
     Area,
+    /// An area given by two opposite corners.
+    Rectangle,
+    Volume,
+    Count,
+    Angle,
+    Radius,
+    Diameter,
     Calibrate,
+    /// Two points to line one drawing up with another by ([`crate::overlay_ui`]); not offered in the panel.
+    Align,
 }
 impl Tool {
+    /// Every tool, in the order the panel shows them.
+    pub const ALL: [Self; 10] = [
+        Self::Distance,
+        Self::Perimeter,
+        Self::Area,
+        Self::Rectangle,
+        Self::Volume,
+        Self::Count,
+        Self::Angle,
+        Self::Radius,
+        Self::Diameter,
+        Self::Calibrate,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Rectangle => "rectangle",
+            Self::Volume => "volume",
+            Self::Count => "count",
+            Self::Angle => "angle",
+            Self::Radius => "radius",
+            Self::Diameter => "diameter",
             Self::Calibrate => "calibrate",
+            Self::Align => "align",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
-        match s {
-            "distance" => Some(Self::Distance),
-            "perimeter" => Some(Self::Perimeter),
-            "area" => Some(Self::Area),
-            "calibrate" => Some(Self::Calibrate),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|t| t.name() == s)
     }
     fn kind(self) -> Kind {
         match self {
-            Self::Area => Kind::Area,
+            Self::Distance | Self::Calibrate | Self::Align => Kind::Distance,
             Self::Perimeter => Kind::Perimeter,
-            _ => Kind::Distance,
+            Self::Area | Self::Rectangle => Kind::Area,
+            Self::Volume => Kind::Volume,
+            Self::Count => Kind::Count,
+            Self::Angle => Kind::Angle,
+            Self::Radius => Kind::Radius,
+            Self::Diameter => Kind::Diameter,
+        }
+    }
+    /// How many clicks complete the measurement by themselves; `None` when Enter or a double click does.
+    fn completes_at(self) -> Option<usize> {
+        match self {
+            Self::Distance | Self::Rectangle | Self::Calibrate | Self::Align => Some(2),
+            Self::Angle => Some(3),
+            _ => None,
+        }
+    }
+    /// The fewest clicks it can be read from.
+    fn minimum(self) -> usize {
+        match self {
+            Self::Count => 1,
+            Self::Distance | Self::Perimeter | Self::Rectangle | Self::Calibrate | Self::Align => 2,
+            Self::Area | Self::Volume | Self::Angle | Self::Radius | Self::Diameter => 3,
+        }
+    }
+    /// Whether a click on the first point closes the outline.
+    fn closes(self) -> bool {
+        matches!(self, Self::Area | Self::Volume)
+    }
+    /// What to do with it, for the panel.
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Distance => tl!("Click the two ends of the length."),
+            Self::Perimeter => tl!("Click along the route. Enter or a double click finishes."),
+            Self::Area => tl!("Click each corner. Click the first corner, press Enter or double-click to finish."),
+            Self::Rectangle => tl!("Click two opposite corners."),
+            Self::Volume => tl!("Enter the depth, then click each corner of the area. Enter finishes."),
+            Self::Count => tl!("Click each item. Enter finishes the count."),
+            Self::Angle => tl!("Click a point on one side, the corner, then a point on the other side."),
+            Self::Radius | Self::Diameter => tl!("Click three or more points on the curve. Enter finishes."),
+            Self::Align => tl!("Click two points that are on both drawings, such as grid crossings."),
+            Self::Calibrate => tl!("Click both ends of a dimension you know, then enter its real length."),
         }
     }
 }
+/// The layer new measurements go on until another is chosen.
+pub(crate) const DEFAULT_LAYER: &str = "Measurements";
+
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
@@ -86,6 +144,28 @@ pub struct MeasureView {
     pub whole_page: bool,
     pub rect: [f64; 4],
     pub label: String,
+    /// The layer new measurements go on, by name; empty for none.
+    pub layer: String,
+    pub color: [f64; 3],
+    pub width: f64,
+    /// Tint what an area or a volume covers.
+    pub fill: bool,
+    /// The depth of the next volume, in the scale's unit.
+    pub depth: f64,
+    /// The next area or volume is taken away from its layer's total.
+    pub deduct: bool,
+    /// Set the scale on every page, not only the one shown.
+    pub every_page: bool,
+    /// A new scale also corrects the measurements already there.
+    pub update_existing: bool,
+    /// How many times smaller than drawn the sheet is: 2 for an A1 drawing on A3.
+    pub reduction: f64,
+    /// A calibration line has been drawn: its real length, as typed so far.
+    pub(crate) calibration: Option<String>,
+    /// The page and the two points, in display points, clicked with [`Tool::Align`].
+    pub(crate) aligned: Option<(usize, [Point; 2])>,
+    /// The totals by layer, as last worked out.
+    pub(crate) totals: Vec<measure::Total>,
     seeded_page: Option<usize>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
@@ -125,6 +205,18 @@ impl Default for MeasureView {
             whole_page: true,
             rect: [0.0, 0.0, 100.0, 100.0],
             label: String::new(),
+            layer: DEFAULT_LAYER.into(),
+            color: [0.0, 0.47, 0.84],
+            width: 1.5,
+            fill: true,
+            depth: 1.0,
+            deduct: false,
+            every_page: false,
+            update_existing: true,
+            reduction: 1.0,
+            calibration: None,
+            aligned: None,
+            totals: Vec::new(),
             seeded_page: None,
             paths: None,
             reads: None,
@@ -140,7 +232,7 @@ pub(crate) fn page_unit_of(picked: Option<PageUnit>, unit: &str, display: crate:
     picked.or_else(|| PageUnit::from_label(unit)).or_else(|| PageUnit::from_label(display.label())).unwrap_or(PageUnit::Pt)
 }
 /// Drawing scales an architect's rule offers, as the N of 1:N.
-pub(crate) const RATIOS: [f64; 10] = [1.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
+pub(crate) const RATIOS: [f64; 15] = [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 75.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 1250.0, 2500.0];
 /// "1:200", "1/200", "1 : 200" or a bare "200" (a comma works as the decimal mark), as the N of 1:N.
 /// `None` for anything else, for zero, negative or absurd values.
 pub(crate) fn parse_ratio(text: &str) -> Option<f64> {
@@ -173,8 +265,14 @@ fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f
 }
 /// Make the "1:N" field and the common scale picked in its list say what the scale fields now hold: the ratio, or nothing.
 fn sync_ratio_text(state: &mut MeasureView, display: crate::units::Unit) {
-    state.ratio_text = ratio_of_fields(state, display).map(format_ratio).unwrap_or_default();
+    state.ratio_text = ratio_of_fields(state, display).map(|n| format_ratio(drawn_ratio(state, n))).unwrap_or_default();
     state.ratio_dirty = false;
+}
+/// The scale the drawing itself states, given the 1:`n` its paper measures at: twice the detail on a sheet half the size.
+fn drawn_ratio(state: &MeasureView, n: f64) -> f64 {
+    let drawn = n / state.reduction;
+    let clean = (drawn * 1e6).round() / 1e6;
+    if (clean - drawn).abs() <= 1e-9 * drawn { clean } else { drawn }
 }
 /// What the scale fields hold, to notice a hand edit.
 fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
@@ -189,7 +287,7 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     state.page_unit = Some(PageUnit::Mm);
     state.drawing_points = 1.0;
     state.real_distance = n / 1000.0;
-    state.ratio_text = format_ratio(n);
+    state.ratio_text = format_ratio(drawn_ratio(state, n));
     true
 }
 impl MeasureView {
@@ -392,14 +490,28 @@ impl<'a> MeasureTool<'a> {
         points
     }
 
+    /// What `points` measure: themselves, or the four corners a rectangle's two stand for, square to the page as shown.
+    fn outline(&self, points: Vec<Point>) -> Vec<Point> {
+        match (self.tool, self.view.page) {
+            (Tool::Rectangle, Some(page)) => rectangle(self.doc, page, &points).unwrap_or(points),
+            _ => points,
+        }
+    }
+
     /// The live reading of the vertices with the pointer's point as the next one.
     fn refresh_reading(&mut self) {
         if self.view.page.is_none() || self.view.points.is_empty() {
             return;
         }
-        let points = self.vertices(true);
+        let points = self.outline(self.vertices(true));
+        // An angle or a circle reads nothing until it has its three points.
+        if points.len() < self.tool.minimum() && !self.tool.closes() {
+            self.view.reading = None;
+            return;
+        }
+        let kind = if points.len() < self.tool.minimum() { Kind::Perimeter } else { self.tool.kind() };
         if let Some(scale) = &self.view.scale {
-            match measure::reading(self.tool.kind(), &points, scale) {
+            match measure::reading_with(kind, &points, scale, &extras(self.view, kind)) {
                 Ok(reading) => self.view.reading = Some(reading),
                 Err(e) => self.view.error = Some(e.to_string()),
             }
@@ -438,7 +550,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
         }
         // A press within the click distance of the first vertex closes an area.
-        let closes = self.tool == Tool::Area
+        let closes = self.tool.closes()
             && self.view.points.len() >= 3
             && self
                 .view
@@ -450,8 +562,8 @@ impl CanvasTool for MeasureTool<'_> {
         if !closes && !repeats && self.view.points.len() < measure::MAX_POINTS {
             self.view.points.push(point);
         }
-        let finishes = closes || matches!(self.tool, Tool::Distance | Tool::Calibrate) && self.view.points.len() == 2;
-        if finishes || pointer.clicks == 2 && matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() {
+        let finishes = closes || self.tool.completes_at() == Some(self.view.points.len());
+        if finishes || pointer.clicks == 2 && self.tool.completes_at().is_none() && !self.view.points.is_empty() {
             self.finish(page);
         }
         self.refresh_reading();
@@ -480,7 +592,7 @@ impl CanvasTool for MeasureTool<'_> {
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Submit => match self.view.page {
-                Some(page) if matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() => {
+                Some(page) if self.tool.completes_at().is_none() && !self.view.points.is_empty() => {
                     self.finish(page);
                     true
                 }
@@ -508,9 +620,13 @@ impl CanvasTool for MeasureTool<'_> {
         if let Some(page) = self.view.page
             && !self.view.points.is_empty()
         {
-            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
-            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
-            if self.tool == Tool::Area
+            let vertices = self.outline(self.vertices(cx.pointer.is_some()));
+            let positions: Vec<egui::Pos2> = vertices.iter().filter_map(|&p| screen(page, p)).collect();
+            // A count is its dots alone.
+            if self.tool != Tool::Count {
+                draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+            }
+            if (self.tool.closes() || self.tool == Tool::Rectangle && positions.len() == 4)
                 && let (Some(a), Some(b)) = (positions.first(), positions.last())
             {
                 draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
@@ -555,352 +671,75 @@ impl CanvasTool for MeasureTool<'_> {
     }
 }
 
+/// The four corners of the rectangle with `points` at opposite corners, its sides along the page's as it is shown;
+/// `None` unless there are two.
+fn rectangle(doc: &Document, page: usize, points: &[Point]) -> Option<Vec<Point>> {
+    let [a, b] = points else { return None };
+    let ([ax, ay], [bx, by]) = (doc.measurement_to_view(page, *a).ok()?, doc.measurement_to_view(page, *b).ok()?);
+    [[ax, ay], [bx, ay], [bx, by], [ax, by]].into_iter().map(|corner| doc.measurement_to_user(page, corner).ok()).collect()
+}
+
+/// The depth and deduction the panel holds, as far as `kind` takes them.
+fn extras(state: &MeasureView, kind: Kind) -> measure::Extras {
+    measure::Extras { depth: (kind == Kind::Volume).then_some(state.depth), deduct: kind.is_polygon() && state.deduct }
+}
+
 fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
+    if tool == Tool::Align {
+        if let [a, b] = state.points.as_slice()
+            && let (Ok(a), Ok(b)) = (doc.measurement_to_view(page, *a), doc.measurement_to_view(page, *b))
+        {
+            state.aligned = Some((page, [a, b]));
+        }
+        state.cancel();
+        return;
+    }
     if tool == Tool::Calibrate {
         if let [a, b] = state.points.as_slice() {
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
                 state.drawing_points = measure::distance(a, b) / page_unit_of(state.page_unit, &state.unit, units).points();
+                state.calibration = Some(String::new());
             }
         }
         state.cancel();
         return;
     }
-    let minimum = if tool == Tool::Area { 3 } else { 2 };
-    if state.points.len() < minimum {
-        state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &minimum.to_string())]));
+    if state.points.len() < tool.minimum() {
+        state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &tool.minimum().to_string())]));
         return;
     }
     if let Some(scale) = state.scale.clone() {
+        let kind = tool.kind();
+        let points = match tool {
+            Tool::Rectangle => rectangle(doc, page, &state.points).unwrap_or_default(),
+            _ => state.points.clone(),
+        };
+        let mut style = Style { color: state.color, width: state.width, ..Style::default() };
+        if kind == Kind::Count {
+            style.width = measure::COUNT_DOT;
+        }
+        if kind.is_polygon() && state.fill {
+            style.fill = Some(state.color);
+            style.fill_opacity = Some(FILL_OPACITY);
+        }
         *pending = Some(Edit::AddMeasurement(NewMeasurement {
             page,
-            kind: tool.kind(),
-            points: state.points.clone(),
+            kind,
+            points,
             scale,
-            style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
+            style,
             label: state.label.clone(),
             author: author.into(),
+            extras: extras(state, kind),
         }));
         state.cancel();
     }
 }
 
-/// The unit select's entry for a page unit.
-fn unit_kind(unit: PageUnit) -> UnitKind {
-    match unit {
-        PageUnit::Pt => UnitKind::Points,
-        PageUnit::In => UnitKind::Inches,
-        PageUnit::Mm => UnitKind::Millimetres,
-        PageUnit::Cm => UnitKind::Centimetres,
-    }
-}
-
-/// The page unit a unit select entry stands for.
-fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
-    PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
-}
-
-/// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
-pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let Some((index, id)) = app.active_ids() else {
-        Notice::new(Tone::Info, tl!("Open a PDF to measure it.")).show(ui);
-        return;
-    };
-    let current = match app.quick_tool {
-        QuickTool::Measure(t) => Some(t),
-        _ => None,
-    };
-    let mut tool = None;
-    let tools = [Entry::new(Tool::Distance, tl!("Distance")), Entry::new(Tool::Perimeter, tl!("Perimeter")), Entry::new(Tool::Area, tl!("Area"))];
-    let picked = Segmented::new(tl!("Measure"), Bind::given(current.unwrap_or(Tool::Distance)), &tools).show(ui);
-    if let Some(t) = picked.value().copied()
-        && Some(t) != current
-    {
-        tool = Some(t);
-    }
-    let Some(doc) = app.session.get(id) else { return };
-    let units = app.units;
-    let page = app.views[index].current();
-    let info = doc.info.pages.get(page).cloned();
-    let state = &mut app.views[index].session.measure;
-    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
-        state.listing = Some((doc.edit_generation(), doc.measurements()));
-    }
-    if state.seeded_page != Some(page) {
-        state.seeded_page = Some(page);
-        // One page unit (the one the scale's unit gives) and what it measures.
-        if let Ok(a) = doc.measurement_to_user(page, [0.0, 0.0])
-            && let Ok(scale) = doc.measurement_scale_or(page, a, units.per_point(), units.label())
-            && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
-            && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
-        {
-            state.drawing_points = 1.0;
-            state.real_distance = reading.value;
-            state.unit = scale.unit;
-            state.page_unit = None;
-            state.precision = scale.precision;
-        }
-        sync_ratio_text(state, units);
-    }
-    Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
-        .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
-        .show(ui);
-    if let Some(reading) = &state.reading {
-        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
-        if let Some(scale) = &state.scale {
-            lines.push(scale.ratio.clone());
-        }
-        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
-    } else {
-        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
-    }
-    Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
-        TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
-    });
-    Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
-    if state.snap_enabled {
-        Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.midpoints)).label(tl!("Midpoints")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.intersections)).label(tl!("Intersections")).show(ui);
-        Checkbox::new(Bind::bound(&mut state.snaps.paths)).label(tl!("Paths")).show(ui);
-        SliderField::new(tl!("Sensitivity"), Bind::bound(&mut state.sensitivity), 1.0..=20.0).show(ui);
-    }
-    // "1:N" fills the fields below and applies at once, as does picking a common scale.
-    let mut chosen = None;
-    let fields = scale_fields(state);
-    let before = state.ratio_text.clone();
-    let ratio_text = &mut state.ratio_text;
-    let typed = Field::new(tl!("Drawing scale"))
-        .id_salt("measure-ratio")
-        .show(ui, |ui, _| TextField::new(tl!("Scale"), Bind::bound(ratio_text)).submits().show(ui));
-    state.ratio_dirty |= state.ratio_text != before;
-    if typed.inner.as_ref().is_some_and(|t| t.submitted || t.response.lost_focus()) && std::mem::take(&mut state.ratio_dirty) {
-        match parse_ratio(&state.ratio_text) {
-            Some(n) => chosen = Some(n),
-            None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
-        }
-    }
-    let ratios: Vec<Entry<String>> = RATIOS.iter().map(|&n| Entry::new(format_ratio(n), format_ratio(n))).collect();
-    let common = Field::new(tl!("Common scales"))
-        .id_salt("measure-common")
-        .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(state.ratio_text.clone()), &ratios).show(ui));
-    if let Some(text) = common.inner.as_ref().and_then(|c| c.value())
-        && let Some(n) = parse_ratio(text)
-        && *text != state.ratio_text
-    {
-        chosen = Some(n);
-    }
-    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
-    let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
-    let mut drawing = Some(state.drawing_points);
-    let mut picked_unit = unit_kind(page_unit);
-    Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
-        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui);
-    });
-    state.drawing_points = drawing.unwrap_or(state.drawing_points);
-    if picked_unit != unit_kind(page_unit) {
-        state.page_unit = page_unit_of_kind(picked_unit);
-    }
-    let mut real = Some(state.real_distance);
-    Field::new(tl!("Real distance")).id_salt("measure-real").show(ui, |ui, _| {
-        NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui);
-    });
-    state.real_distance = real.unwrap_or(state.real_distance);
-    Field::new(tl!("Unit")).id_salt("measure-unit").show(ui, |ui, _| {
-        TextField::new(tl!("Unit"), Bind::bound(&mut state.unit)).show(ui);
-    });
-    let mut precision = Some(f64::from(state.precision));
-    Field::new(tl!("Decimals")).id_salt("measure-decimals").show(ui, |ui, _| {
-        NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui);
-    });
-    state.precision = precision.map_or(state.precision, |p| p.round().clamp(0.0, 6.0) as u8);
-    // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
-    if scale_fields(state) != fields {
-        sync_ratio_text(state, units);
-    }
-    if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
-        tool = Some(Tool::Calibrate);
-    }
-    Checkbox::new(Bind::bound(&mut state.whole_page)).label(tl!("Entire page")).show(ui);
-    if !state.whole_page {
-        Notice::new(Tone::Neutral, tl!("Viewport rectangle in page points (x, y, width, height)")).show(ui);
-        for (i, name) in [tl!("X"), tl!("Y"), tl!("Width"), tl!("Height")].into_iter().enumerate() {
-            if let Some(v) = state.rect.get_mut(i) {
-                let mut value = Some(*v);
-                NumberField::new(name, Bind::bound(&mut value)).range(0.0..=1e9).show(ui);
-                *v = value.unwrap_or(*v);
-            }
-        }
-    }
-    Field::new(tl!("Viewport")).id_salt("measure-viewport").show(ui, |ui, _| {
-        TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).show(ui);
-    });
-    let apply = Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
-    if let Some(error) = &state.error {
-        Notice::new(Tone::Bad, error.clone()).show(ui);
-    }
-    let mut select = None;
-    match state.listing.as_ref().map(|(_, l)| l) {
-        None => {}
-        Some(Ok(listing)) => {
-            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
-            if !listing.unsupported.is_empty() {
-                let reasons: Vec<String> = listing
-                    .unsupported
-                    .iter()
-                    .map(|u| {
-                        crate::i18n::fmt(tl!("Page {page}: {reason}"), &[("page", &u.page.saturating_add(1).to_string()), ("reason", &u.reason)])
-                    })
-                    .collect();
-                Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unsupported measurements: {n}"), &[("n", &listing.unsupported.len().to_string())]))
-                    .lines(reasons)
-                    .show(ui);
-            }
-            if !listing.measurements.is_empty() {
-                let source = MeasurementRows(listing.measurements.len());
-                let mut selection = Selection::default();
-                // Let the list take its rows' height so the containing panel can scroll all the controls.
-                let out = List::new(tl!("Saved measurements"))
-                    .select(SelectMode::Single)
-                    .sizing(Sizing::Content)
-                    .natural_height(true)
-                    .selection(Bind::bound(&mut selection))
-                    .show_items(ui, &source, &mut |&at, icx| {
-                        let text = listing
-                            .measurements
-                            .get(at)
-                            .map(|m| {
-                                crate::i18n::fmt(
-                                    tl!("Page {page}: {reading} {label}"),
-                                    &[("page", &m.page.saturating_add(1).to_string()), ("reading", &m.reading.label), ("label", &m.label)],
-                                )
-                            })
-                            .unwrap_or_default();
-                        ListRow::new(text).striped(icx.at % 2 == 1)
-                    });
-                // Only the pass's own pick selects; a drained event list is empty on a second pass.
-                if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
-                    && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
-                {
-                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
-                }
-            }
-        }
-        Some(Err(e)) => {
-            Notice::new(Tone::Bad, e.clone()).show(ui);
-        }
-    }
-    let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
-    if let Some(n) = chosen
-        && set_ratio(state, n)
-    {
-        state.error = None;
-    }
-    // Apply scale, or a 1:N typed or picked: the fields are applied to the document at once.
-    if (apply || chosen.is_some())
-        && doc.allows_annotation()
-        && let Some(info) = info
-    {
-        let result =
-            doc.measurement_to_user(page, [0.0, 0.0]).and_then(|a| doc.measurement_to_user(page, [1.0, 0.0]).map(|b| (a, b))).and_then(|(a, b)| {
-                let page_unit = page_unit_of(state.page_unit, &state.unit, units);
-                Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())
-            });
-        match result {
-            Ok(scale) => {
-                let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-                let a = info.view_to_user(x as f32, y as f32);
-                let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-                app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
-                    page,
-                    bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
-                    name: state.name.clone(),
-                    scale,
-                });
-            }
-            Err(e) => state.error = Some(e.to_string()),
-        }
-    }
-    if let Some((page, annotation, reading, scale)) = select {
-        app.views[index].go_to_page(page);
-        app.views[index].session.comments.select_only((page, annotation));
-        app.views[index].session.measure.reading = Some(reading);
-        app.views[index].session.measure.scale = Some(scale);
-        app.quick_tool = QuickTool::Select;
-    }
-    if let Some(tool) = tool {
-        app.views[index].session.measure.cancel();
-        app.quick_tool = QuickTool::Measure(tool);
-    }
-    if export {
-        export_csv(app);
-    }
-}
-/// The saved measurements as the list's item source, keyed by position.
-struct MeasurementRows(usize);
-
-impl DisplayOrder<usize> for MeasurementRows {
-    fn len(&self) -> usize {
-        self.0
-    }
-
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-}
-
-impl ItemSource<usize> for MeasurementRows {}
-
-pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
-    app.left = LeftPanel::Tool("measure");
-    app.set_left_open(true);
-    if let Some((index, _)) = app.active_ids()
-        && let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name)
-    {
-        app.views[index].session.measure.cancel();
-        app.quick_tool = QuickTool::Measure(tool);
-    }
-    if id == "measure.export" {
-        export_csv(app);
-    }
-}
-fn export_csv(app: &mut PdfCraftApp) {
-    let Some((_, id)) = app.active_ids() else { return };
-    let result = app.session.get(id).ok_or_else(|| "no such document".to_string()).and_then(|d| d.measurements());
-    match result {
-        Err(e) => app.notify(&e),
-        Ok(listing) => {
-            let csv = measure::csv(&listing.measurements);
-            if !listing.unsupported.is_empty() {
-                app.notify(crate::i18n::fmt(
-                    tl!("{n} measurements use an unsupported format and are left out."),
-                    &[("n", &listing.unsupported.len().to_string())],
-                ));
-            }
-            let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
-            app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
-                let Some(path) = picked.first_path() else { return };
-                // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
-                let written = match picked {
-                    Picked::Saved { .. } => {
-                        craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
-                    }
-                    _ => app
-                        .host
-                        .files()
-                        .write(&path, csv.as_bytes(), WriteIntent::SaveAs)
-                        .map(|_| tl!("Downloaded measurements."))
-                        .map_err(|e| e.to_string()),
-                };
-                match written {
-                    Ok(done) => app.notify(done),
-                    Err(e) => app.notify(e),
-                }
-            });
-        }
-    }
-}
+/// How strongly an area's tint covers the drawing under it.
+const FILL_OPACITY: f64 = 0.2;
 
 #[cfg(test)]
 mod tests {

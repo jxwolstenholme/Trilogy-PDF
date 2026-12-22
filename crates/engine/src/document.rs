@@ -225,7 +225,7 @@ impl std::fmt::Display for TextNotice {
         match (&self.field, self.redrawn_elsewhere) {
             (Some(name), true) => write!(
                 f,
-                "form field {name:?} (page {page}) holds {ch}, which its font can't draw: the value is saved, PdfCraft shows ? in its place, and other PDF viewers redraw the field from the value"
+                "form field {name:?} (page {page}) holds {ch}, which its font can't draw: the value is saved, Trilogy PDF shows ? in its place, and other PDF viewers redraw the field from the value"
             ),
             (Some(name), false) => write!(
                 f,
@@ -429,6 +429,11 @@ impl Document {
     pub fn measurement_scale_or(&self, page: usize, at: measure::Point, per_point: f64, unit: &str) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at_or(&e.cos, page, at, per_point, unit).map_err(|e| e.to_string())
+    }
+    /// The scale set over `at`; `None` where none is, and lengths read as true size on paper.
+    pub fn measurement_scale_set(&self, page: usize, at: measure::Point) -> Result<Option<measure::Scale>, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_set_at(&e.cos, page, at).map_err(|e| e.to_string())
     }
     pub fn measurement_to_user(&self, page: usize, point: measure::Point) -> Result<measure::Point, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;

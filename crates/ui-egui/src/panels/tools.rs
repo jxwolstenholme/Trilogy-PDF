@@ -20,14 +20,14 @@ use egui::Color32;
 use super::edit::{actions_menu, edit_panel, stamp_palette};
 use super::{Availability, LeftPanel, PdfCraftApp, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
 
-const COLLAPSED_TOOLS: usize = 14;
+const COLLAPSED_TOOLS: usize = 17;
 
 /// The pin part of a tool row.
 const PIN: TrailingPart = TrailingPart::new(0);
 
 /// A display order over `0..len`, keyed by position: the source of a list or grid whose rows the caller builds from
 /// its own vector.
-pub(super) struct Rows(pub(super) usize);
+pub(crate) struct Rows(pub(crate) usize);
 
 impl DisplayOrder<usize> for Rows {
     fn len(&self) -> usize {
@@ -200,6 +200,10 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         // cannot drift apart in a language that translates one but not the other (#9961).
         let chip = tl!("Coming soon");
         Notice::new(Tone::Info, crate::i18n::fmt(tl!("Items marked {chip} are not available yet."), &[("chip", chip)])).show(ui);
+    }
+    if g.id == "markup" {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::markup_ui::panel(app, ui));
+        return;
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));

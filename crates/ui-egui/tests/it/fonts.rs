@@ -192,11 +192,11 @@ fn devanagari_ui_text_uses_craft_fonts() {
 fn ui_fonts_work_without_craft_fonts() {
     let mut fonts = Fonts::new(TextOptions::default(), definitions("en"));
     for id in families() {
-        assert!(fonts.has_glyphs(&id, "PdfCraft"), "{id:?}");
+        assert!(fonts.has_glyphs(&id, "Trilogy PDF"), "{id:?}");
         assert_eq!(fonts.has_glyphs(&id, JAPANESE), !pdfcraft_fonts::ui_japanese_fonts().is_empty(), "{id:?}");
     }
     assert!(layout_widths(&mut fonts, JAPANESE).iter().all(|w| w.is_finite() && *w > 0.0));
-    assert!(layout_widths(&mut fonts, "PdfCraft").iter().all(|w| *w > 20.0));
+    assert!(layout_widths(&mut fonts, "Trilogy PDF").iter().all(|w| *w > 20.0));
     let ctx = egui::Context::default();
     ui_fonts(Lang::EN).install(&ctx);
 }

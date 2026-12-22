@@ -5,10 +5,12 @@
 
 pub mod angle;
 pub mod circle;
+mod extras;
 pub mod groups;
 pub mod length;
 pub mod number_format;
 pub mod snap;
+pub use extras::{COUNT_DOT, Extras, Total, rescale, totals, totals_csv};
 use number_format::{Formats, NumberFormat};
 use pdfcraft_annot::{Meta, NewAnnotation, Shape, Style};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
@@ -44,6 +46,10 @@ pub enum Kind {
     Radius,
     /// Diameter of the circle fitted to three or more points on it.
     Diameter,
+    /// How many points were placed: doors, sockets, parking spaces.
+    Count,
+    /// An area through a depth.
+    Volume,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -54,6 +60,8 @@ impl Kind {
             Self::Angle => "angle",
             Self::Radius => "radius",
             Self::Diameter => "diameter",
+            Self::Count => "count",
+            Self::Volume => "volume",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -64,6 +72,8 @@ impl Kind {
             "angle" => Some(Self::Angle),
             "radius" => Some(Self::Radius),
             "diameter" => Some(Self::Diameter),
+            "count" => Some(Self::Count),
+            "volume" => Some(Self::Volume),
             _ => None,
         }
     }
@@ -72,9 +82,14 @@ impl Kind {
         match self {
             Self::Distance | Self::Radius | Self::Diameter => Some("LineDimension"),
             Self::Perimeter => Some("PolyLineDimension"),
-            Self::Area => Some("PolygonDimension"),
-            Self::Angle => None,
+            // A volume is the area it is measured over to a reader that knows no volumes.
+            Self::Area | Self::Volume => Some("PolygonDimension"),
+            Self::Angle | Self::Count => None,
         }
+    }
+    /// Whether it is measured over a closed boundary.
+    pub fn is_polygon(self) -> bool {
+        matches!(self, Self::Area | Self::Volume)
     }
 }
 
@@ -367,7 +382,22 @@ pub struct Reading {
     pub circle: Option<circle::Circle>,
 }
 /// Live reading allows incomplete paths; adding a saved annotation validates its vertex count.
+/// A volume needs its depth: [`reading_with`].
 pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
+    reading_with(kind, points, scale, &Extras::default())
+}
+/// [`reading`] of a measurement with a depth, or one deducted from its layer's total.
+pub fn reading_with(kind: Kind, points: &[Point], scale: &Scale, extras: &Extras) -> Result<Reading> {
+    match kind {
+        Kind::Count => {
+            check_points(points)?;
+            extras::count(points)
+        }
+        Kind::Area | Kind::Volume => extras.apply(kind, scale, plain_reading(Kind::Area, points, scale)?),
+        _ => plain_reading(kind, points, scale),
+    }
+}
+fn plain_reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     check_points(points)?;
     scale.validate()?;
     if kind == Kind::Angle {
@@ -434,7 +464,7 @@ fn format_value(scale: &Scale, value: f64, area: bool) -> String {
         Some(f) => number_format::format(value, if area { &f.area } else { &f.distance }),
         None => {
             let unit = if area { &scale.area_unit } else { &scale.unit };
-            format!("{value:.precision$} {unit}", precision = usize::from(scale.precision))
+            format!("{value:.precision$} {}", extras::superscript(unit), precision = usize::from(scale.precision))
         }
     }
 }
@@ -447,6 +477,7 @@ pub struct NewMeasurement {
     pub style: Style,
     pub label: String,
     pub author: String,
+    pub extras: Extras,
 }
 /// An area's vertices without a repeated closing vertex (last == first), which some
 /// writers include; the closing edge is implicit.
@@ -464,19 +495,22 @@ fn validate_geometry(kind: Kind, points: &[Point]) -> Result<()> {
     if circle::is_circular(kind) {
         return circle::fit_or_err(points).map(|_| ());
     }
-    let points = if kind == Kind::Area { open_polygon(points) } else { points };
+    if kind == Kind::Count {
+        return if points.is_empty() { Err(invalid("a count needs at least one point")) } else { Ok(()) };
+    }
+    let points = if kind.is_polygon() { open_polygon(points) } else { points };
     match kind {
         Kind::Distance if points.len() != 2 => return Err(invalid("distance needs exactly two points")),
         Kind::Perimeter if points.len() < 2 => return Err(invalid("perimeter needs at least two points")),
-        Kind::Area if points.len() < 3 => return Err(invalid("area needs at least three points")),
+        Kind::Area | Kind::Volume if points.len() < 3 => return Err(invalid("area needs at least three points")),
         _ => {}
     }
     if points.windows(2).any(|p| matches!(p, [a, b] if distance(*a, *b) < 1e-6))
-        || (kind == Kind::Area && matches!((points.first(), points.last()), (Some(a), Some(b)) if distance(*a, *b) < 1e-6))
+        || (kind.is_polygon() && matches!((points.first(), points.last()), (Some(a), Some(b)) if distance(*a, *b) < 1e-6))
     {
         return Err(invalid("adjacent measurement vertices must be distinct"));
     }
-    if kind == Kind::Area {
+    if kind.is_polygon() {
         for (i, (a, b)) in points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).enumerate() {
             for (j, (c, d)) in points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).enumerate().skip(i + 2) {
                 if i == 0 && j + 1 == points.len() {
@@ -511,11 +545,13 @@ fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dic
 }
 pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usize> {
     validate_geometry(new.kind, &new.points)?;
-    let info = reading(new.kind, &new.points, &new.scale)?;
+    new.extras.validate(new.kind)?;
+    let info = reading_with(new.kind, &new.points, &new.scale, &new.extras)?;
     if new.kind == Kind::Angle && info.value < angle::MIN_DEGREES {
         return Err(MeasureError::AngleTooSmall { degrees: info.value, min: angle::MIN_DEGREES });
     }
-    if info.value <= 0.0 {
+    // A deducted area reads below zero; only a missing one is refused.
+    if info.value.abs() <= 0.0 {
         return Err(invalid("measurement must have a positive length or area"));
     }
     if new.label.len() > 512 || new.author.len() > 512 {
@@ -535,7 +571,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         Kind::Perimeter => {
             Shape::PolyLine { vertices: new.points.clone(), start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
-        Kind::Area => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        Kind::Area | Kind::Volume => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        // A dot at each point: an ink stroke of one point draws one the width of the line.
+        Kind::Count => Shape::Ink { strokes: new.points.iter().map(|p| vec![*p]).collect() },
         Kind::Angle => {
             Shape::PolyLine { vertices: angle::path(&new.points)?, start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
@@ -548,11 +586,13 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     let (r, mut d) = annot(doc, new.page, index)?;
     match new.kind.intent() {
         Some(it) => d.set(b"IT".to_vec(), Object::name(it)),
+        None if new.kind == Kind::Count => {}
         None => d.set(angle::KIND_KEY.to_vec(), Object::name(angle::KIND_VALUE)),
     }
-    // An angle has no length, so it carries no scale: a reader applying one to its vertices would
-    // show a length.
-    if new.kind != Kind::Angle {
+    extras::write(&mut d, new.kind, &new.extras);
+    // An angle or a count has no length, so it carries no scale: a reader applying one to its
+    // vertices would show a length.
+    if !matches!(new.kind, Kind::Angle | Kind::Count) {
         d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
     }
     d.set(b"Subj".to_vec(), PdfString::text(new.kind.name()));
@@ -568,14 +608,11 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
-    // Leave room for the readable numeric caption above the geometry.
-    if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
-        let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
-        if let Some(v) = values.filter(|v| v.len() == 4) {
-            let width = (info.label.len() as f64 * 6.0).max(40.0);
-            let cx = (v[0] + v[2]) * 0.5;
-            d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
-        }
+    // Leave room for the readable numeric caption above the geometry; a count draws none.
+    if new.kind != Kind::Count
+        && let Some(rect) = extras::widened(doc, &d, &info.label, 16.0)
+    {
+        d.set(b"Rect".to_vec(), rect);
     }
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
     pdfcraft_annot::set_appearance(doc, r)?;
@@ -591,6 +628,10 @@ pub struct Measurement {
     pub points: Vec<Point>,
     pub scale: Scale,
     pub reading: Reading,
+    /// The layer (optional content group) it is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    pub extras: Extras,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
 /// geometry). Its PDF data is left untouched.
@@ -623,9 +664,18 @@ const MAX_LISTED_BYTES: usize = 32 << 20;
 /// The bytes a listed measurement keeps in points and text.
 fn retained(m: &Measurement) -> usize {
     let s = &m.scale;
-    [m.id.len(), m.author.len(), m.label.len(), s.unit.len(), s.area_unit.len(), s.ratio.len(), s.formats.as_ref().map_or(0, Formats::held_bytes)]
-        .into_iter()
-        .fold(m.points.len().saturating_mul(std::mem::size_of::<Point>()), usize::saturating_add)
+    [
+        m.id.len(),
+        m.author.len(),
+        m.label.len(),
+        m.layer.as_ref().map_or(0, String::len),
+        s.unit.len(),
+        s.area_unit.len(),
+        s.ratio.len(),
+        s.formats.as_ref().map_or(0, Formats::held_bytes),
+    ]
+    .into_iter()
+    .fold(m.points.len().saturating_mul(std::mem::size_of::<Point>()), usize::saturating_add)
 }
 /// The scale a measurement annotation reads with, through the listing's cache: a scale given by
 /// reference is read once, and its error kept, however many annotations name it.
@@ -642,7 +692,8 @@ fn vertex_key(kind: Kind) -> &'static [u8] {
     match kind {
         Kind::Distance => b"L",
         Kind::Radius | Kind::Diameter => b"PCMeasurePoints",
-        Kind::Perimeter | Kind::Area | Kind::Angle => b"Vertices",
+        Kind::Count => b"InkList",
+        Kind::Perimeter | Kind::Area | Kind::Volume | Kind::Angle => b"Vertices",
     }
 }
 fn read_measurement(
@@ -655,13 +706,20 @@ fn read_measurement(
 ) -> Result<Measurement> {
     // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
     // point when it is read, which a viewport added since can change.
-    let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
+    let saved = if kind == Kind::Count {
+        Some(Scale::default())
+    } else if kind == Kind::Angle && !d.contains(b"Measure") {
+        None
+    } else {
+        Some(scale_of(doc, d, scales)?)
+    };
     let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
-    let reading = reading(kind, &points, &scale)?;
+    let extras = Extras::read(doc, d, kind)?;
+    let reading = reading_with(kind, &points, &scale, &extras)?;
     Ok(Measurement {
         page,
         index,
@@ -671,6 +729,8 @@ fn read_measurement(
         points,
         scale,
         reading,
+        layer: pdfcraft_annot::layer_of(doc, d),
+        extras,
     })
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
@@ -678,6 +738,11 @@ fn read_measurement(
 fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
     let o = doc.resolve(d.get(vertex_key(kind)).ok_or_else(|| invalid("measurement has no vertices"))?);
     let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
+    if kind == Kind::Count {
+        let points = extras::counted(doc, a)?;
+        validate_geometry(kind, &points)?;
+        return Ok(points);
+    }
     if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
         return Err(invalid("invalid measurement vertex count"));
     }
@@ -694,6 +759,9 @@ fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
 /// dimension whose subject names a radius or diameter is taken at its word, without fitting its
 /// points. [`saved_kind`] checks the claim.
 pub(crate) fn claimed_kind(doc: &Document, d: &Dict) -> Option<Kind> {
+    if let Some(kind) = extras::claimed(doc, d) {
+        return Some(kind);
+    }
     let it = d.get(b"IT").map(|o| doc.resolve(o));
     match it.as_deref().and_then(Object::as_name) {
         Some(b"LineDimension") => {
@@ -727,7 +795,8 @@ pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
     let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
     let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
     match kind {
-        Kind::Area => n.saturating_mul(n),
+        Kind::Area | Kind::Volume => n.saturating_mul(n),
+        Kind::Count => vertices.as_deref().and_then(Object::as_array).map_or(1, Vec::len),
         Kind::Radius | Kind::Diameter => circle::fit_work(n.max(1)).saturating_mul(2),
         Kind::Angle if !d.contains(b"Measure") => n.max(1).saturating_add(MAX_VIEWPORTS),
         _ => n.max(1),
@@ -772,7 +841,7 @@ pub fn list(doc: &Document) -> Listing {
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is
             // resolved first, as `read_measurement` reads it: one that is rejected reads nothing at
             // all, so it must not spend the work that later, valid measurements need.
-            if kind == Kind::Area
+            if kind.is_polygon()
                 && let Err(e) = scale_of(doc, d, &mut scales)
             {
                 out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
@@ -820,8 +889,20 @@ pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64,
     check_points(&[at])?;
     scale_on(doc, &page(doc, page_index)?, at, per_point, unit)
 }
+/// The scale set over `at`, `None` where nobody has set one and lengths read as true size on paper.
+pub fn scale_set_at(doc: &Document, page_index: usize, at: Point) -> Result<Option<Scale>> {
+    check_points(&[at])?;
+    viewport_scale(doc, &page(doc, page_index)?, at)
+}
 /// [`scale_at_or`] on a page already found, so a listing walks the page tree once.
 fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
+    match viewport_scale(doc, p, at)? {
+        Some(scale) => Ok(scale),
+        None => Scale::new(p.user_unit(doc) * per_point, unit, 2)?.worded_per_point(per_point),
+    }
+}
+/// The scale of the last viewport of `p` over `at`.
+fn viewport_scale(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> Result<Option<Scale>> {
     if let Some(o) = p.dict.get(b"VP") {
         let o = doc.resolve(o);
         let arr = o.as_array().ok_or_else(|| invalid("invalid page viewports"))?;
@@ -842,12 +923,12 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
                     && at[1] >= b[1].min(b[3])
                     && at[1] <= b[1].max(b[3])
                 {
-                    return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?);
+                    return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?).map(Some);
                 }
             }
         }
     }
-    Scale::new(p.user_unit(doc) * per_point, unit, 2)?.worded_per_point(per_point)
+    Ok(None)
 }
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
@@ -877,16 +958,18 @@ pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &s
     }
     Ok(())
 }
+/// A quoted CSV field. Spreadsheet formula triggers are prefixed; quoting alone does not prevent
+/// evaluation.
+pub(crate) fn csv_field(s: &str) -> String {
+    let prefix = if s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r']) { "'" } else { "" };
+    format!("\"{prefix}{}\"", s.replace('"', "\"\""))
+}
 pub fn csv(measurements: &[Measurement]) -> String {
-    // Prefix spreadsheet formula triggers; quoting alone does not prevent evaluation.
-    let field = |s: &str| {
-        let prefix = if s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r']) { "'" } else { "" };
-        format!("\"{prefix}{}\"", s.replace('"', "\"\""))
-    };
-    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale\r\n".to_string();
+    let field = csv_field;
+    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale,Layer,Depth\r\n".to_string();
     for m in measurements {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{},{},{},{},{}\r\n",
             m.page.saturating_add(1),
             m.index.saturating_add(1),
             m.reading.kind.name(),
@@ -894,12 +977,16 @@ pub fn csv(measurements: &[Measurement]) -> String {
             field(&m.reading.unit),
             field(&m.label),
             field(&m.author),
-            field(&m.scale.ratio)
+            if m.reading.kind == Kind::Count { String::new() } else { field(&m.scale.ratio) },
+            field(m.layer.as_deref().unwrap_or_default()),
+            m.extras.depth.map(|v| v.to_string()).unwrap_or_default()
         ));
     }
     out
 }
 
+#[cfg(test)]
+mod extras_tests;
 #[cfg(test)]
 mod tests;
 

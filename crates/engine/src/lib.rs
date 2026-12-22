@@ -48,6 +48,7 @@ pub mod ocr;
 mod open;
 pub mod open_parameters;
 pub mod optimizer;
+pub mod overlay;
 mod page_filter;
 mod pictures;
 pub mod print_raster;
@@ -220,6 +221,8 @@ mod document_actions_tests;
 mod link_javascript_tests;
 #[cfg(test)]
 mod measurement_group_tests;
+#[cfg(test)]
+mod overlay_tests;
 #[cfg(test)]
 mod scale_shared_tests;
 #[cfg(test)]

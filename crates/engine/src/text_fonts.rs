@@ -127,7 +127,7 @@ mod tests {
         use craft_font_catalog::{FontEnv, Os};
         let root = std::env::temp_dir().join(format!("pdfcraft-font-store-dirs-{}", std::process::id()));
         let home = root.join("home");
-        let private = home.join(".var/app/ai.storyteller.pdfcraft/data");
+        let private = home.join(".var/app/uk.trilogy.pdf/data");
         let env = FontEnv { os: Os::Unix, root: root.clone(), home: Some(home.clone()), xdg_data_home: Some(private.clone()), ..FontEnv::default() };
         let store = |env: &FontEnv, host: Option<PathBuf>| directories_in(env, host).1;
         assert_eq!(store(&env, None), Some(private.join("craft-fonts")));

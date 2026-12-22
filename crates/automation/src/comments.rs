@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::{Args, Automation, Content, DEFAULT_DPI, MAX_DPI, Result, ToolError, encode_png, failed};
 
 /// Author used when a tool call names none.
-pub(crate) const DEFAULT_AUTHOR: &str = "PdfCraft";
+pub(crate) const DEFAULT_AUTHOR: &str = "Trilogy PDF";
 /// The largest side of a stamp's box, in points: the largest page PDF allows (ISO 32000-2 Annex C).
 const MAX_STAMP_SIDE: f64 = 14_400.0;
 
@@ -551,7 +551,8 @@ impl Automation {
             _ => None,
         };
         let before: Vec<Option<String>> = self.doc(a)?.info.annotations.iter().map(|c| c.name.clone()).collect();
-        let mut out = self.apply(a, Edit::AddAnnotation(NewAnnotation { page, shape, style, contents, author }))?;
+        let edit = crate::measure::on_layer(a, Edit::AddAnnotation(NewAnnotation { page, shape, style, contents, author }))?;
+        let mut out = self.apply(a, edit)?;
         let added = self.doc(a)?.info.annotations.iter().find(|c| c.page == page && c.subtype != "Popup" && !before.contains(&c.name));
         out["comment"] = json!({ "id": added.and_then(|c| c.name.clone()), "page": page + 1, "index": added.map(|c| c.index + 1) });
         if let Some(n) = marked {

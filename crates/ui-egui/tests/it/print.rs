@@ -881,6 +881,7 @@ fn architectural_page_can_be_matched_at_100_percent() {
         let bytes = app.session.create_blank(2592.0, 1728.0, 1).unwrap();
         app.open_bytes(&egui::Context::default(), "architectural.pdf", None, bytes.as_ref().clone()).unwrap();
     });
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Inches;
     h.open();
     h.get_by_label("PDF page: 36.00 × 24.00 in");
     h.action("paper.match");

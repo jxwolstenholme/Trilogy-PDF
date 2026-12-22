@@ -147,6 +147,10 @@ pub struct Comment {
     pub comment_styles: Option<String>,
     /// JSON text: one entry per tool.
     pub comment_font_sizes: Option<String>,
+    /// JSON text: the tools of the Mark up drawings panel.
+    pub markup_tools: Option<String>,
+    /// The layer new markups go on; empty for none.
+    pub markup_layer: Option<String>,
 }
 
 impl Comment {
@@ -268,11 +272,11 @@ pub struct PdfCraftSettings {
 }
 
 impl Settings for PdfCraftSettings {
-    const APP_ID: &'static str = "pdfcraft";
-    const FOLDER_NAME: &'static str = "PdfCraft";
+    const APP_ID: &'static str = "trilogy-pdf";
+    const FOLDER_NAME: &'static str = "Trilogy PDF";
     const SCHEMA_VERSION: u32 = 1;
-    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PdfCraft.portable"];
-    const PORTABLE_DIR: &'static str = "PdfCraftData";
+    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "TrilogyPDF.portable"];
+    const PORTABLE_DIR: &'static str = "TrilogyPDFData";
 }
 
 /// The settings store the app reads its preferences from and writes them to.
@@ -402,12 +406,12 @@ pub fn legacy_files() -> Vec<LegacyFile<PdfCraftSettings>> {
 #[test]
 fn legacy_search_respects_the_selected_profile() {
     use craft::settings::{Resolved, Rule};
-    let profile = PathBuf::from("PdfCraftData");
+    let profile = PathBuf::from("TrilogyPDFData");
     let resolve = |rule, dir| legacy_folders(&Resolved { dir, rule, warning: None });
-    for rule in [Rule::Portable, Rule::Override, Rule::EnvVar("PDFCRAFT_CONFIG_DIR".into())] {
+    for rule in [Rule::Portable, Rule::Override, Rule::EnvVar("TRILOGY_PDF_CONFIG_DIR".into())] {
         assert_eq!(resolve(rule, Some(profile.clone())), vec![profile.clone()]);
     }
-    assert!(resolve(Rule::Isolated("PDFCRAFT_CONFIG_DIR".into()), None).is_empty());
+    assert!(resolve(Rule::Isolated("TRILOGY_PDF_CONFIG_DIR".into()), None).is_empty());
     assert_eq!(resolve(Rule::Platform, Some(profile.clone())).first(), Some(&profile));
 }
 
@@ -727,7 +731,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let comment = {
         let r = Reader::new(&root, Comment::KEY, &mut errors);
-        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes") }
+        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes"), ..Comment::default() }
     };
 
     let signature = {

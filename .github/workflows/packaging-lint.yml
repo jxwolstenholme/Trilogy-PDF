@@ -2,12 +2,9 @@
 # packaging shell/PowerShell scripts, and the Linux desktop/AppStream/Flatpak metadata.
 name: Packaging lint
 
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  push:
-    branches: [main, release]
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
-  pull_request:
-    paths: [".github/workflows/**", "packaging/**", "assets/app-icon/**"]
   workflow_dispatch:
 
 permissions:

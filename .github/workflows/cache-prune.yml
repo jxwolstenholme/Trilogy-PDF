@@ -7,11 +7,10 @@ name: Cache prune
 # actions/cache-prune). Other entries (apt packages, tool caches) stay.
 # The action is pinned to a reviewed commit, not @main, so the pin is bumped by hand (unlike the other
 # craft-common-actions calls, which track @main). Bump it in its own PR.
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

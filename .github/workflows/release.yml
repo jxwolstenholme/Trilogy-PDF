@@ -1,19 +1,8 @@
 name: Release
 
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  # A nightly dry run on main: every release build except macOS, nothing signed or released
-  # (craft-common-actions release.yml `dry-run`). Finds release-only breakage before release day.
-  schedule:
-    - cron: "20 2 * * *"
-  push:
-    branches: [release]
-  # Publishing the draft (in the UI) pushes its staged Flatpak OCI images: nothing reaches
-  # ghcr.io/storytold/pdfcraft, and stable-<arch> does not move, while the release is a draft.
-  # published fires for every publication of a draft, prereleases included; released also fires
-  # when a prerelease is promoted. For a stable draft both fire: the concurrency group below runs
-  # the second after the first, and it re-pushes the same digests.
-  release:
-    types: [published, released]
   workflow_dispatch:
     inputs:
       version:

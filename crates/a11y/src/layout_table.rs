@@ -19,7 +19,7 @@ const MAX_DEPTH: usize = 256;
 pub enum LayoutTableError {
     #[error("object {0} is not a reachable indirect structure tag")]
     NotATag(ObjRef),
-    #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, and object {0} is not among them", limit = alt::MAX_STRUCTURE_ELEMENTS)]
+    #[error("the structure tree has more than {limit} tags, the most Trilogy PDF reads, and object {0} is not among them", limit = alt::MAX_STRUCTURE_ELEMENTS)]
     PastLimit(ObjRef),
     #[error("the tag is not a table")]
     NotATable,

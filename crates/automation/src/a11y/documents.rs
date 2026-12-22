@@ -287,6 +287,48 @@ impl Automation {
         Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes.len() }))
     }
 
+    pub(crate) fn doc_overlay(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::overlay::{OverlayOptions, Placement};
+        let (old, new) = self.compare_ids(a)?;
+        let mut options = OverlayOptions::default();
+        for (key, colour) in [("old_color", &mut options.old_colour), ("new_color", &mut options.new_colour)] {
+            if let Some(c) = a.opt_str(key)? {
+                *colour = crate::comments::parse_color(c)?;
+            }
+        }
+        if let Some(pairs) = a.get("page_pairs") {
+            let page = |v: Option<&Value>| v.and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1));
+            let read = |pair: &Value| Some((page(pair.get(0))?, page(pair.get(1))?));
+            options.pages = pairs
+                .as_array()
+                .and_then(|pairs| pairs.iter().map(read).collect::<Option<Vec<_>>>())
+                .ok_or_else(|| ToolError::InvalidArgs("page_pairs must be [older page, newer page] pairs from 1".into()))?;
+        }
+        options.fit = a.opt_bool("fit")?.unwrap_or(a.get("align").is_none());
+        options.placement = match a.get("align") {
+            Some(pairs) => {
+                if ["offset", "scale", "rotation"].iter().any(|k| a.get(k).is_some()) {
+                    return Err(ToolError::InvalidArgs("pass align, or offset, scale and rotation, not both".into()));
+                }
+                let at = |v: Option<&Value>| Some([v?.get(0)?.as_f64()?, v?.get(1)?.as_f64()?]);
+                let read = |pair: &Value| Some((at(pair.get("new"))?, at(pair.get("old"))?));
+                let pairs = pairs
+                    .as_array()
+                    .and_then(|pairs| pairs.iter().map(read).collect::<Option<Vec<_>>>())
+                    .ok_or_else(|| ToolError::InvalidArgs("align must be {old: [x, y], new: [x, y]} pairs".into()))?;
+                Placement::from_points(&pairs).map_err(failed)?
+            }
+            None => Placement {
+                scale: a.opt_num("scale")?.unwrap_or(1.0),
+                degrees: a.opt_num("rotation")?.unwrap_or(0.0),
+                offset: a.nums::<2>("offset")?.unwrap_or([0.0; 2]),
+            },
+        };
+        let bytes = self.session.overlay(old, new, &options).map_err(failed)?;
+        let id = self.session.open_new(a.opt_str("name")?.unwrap_or("Overlay.pdf"), bytes).map_err(failed)?;
+        Ok(crate::json::summary(self.session.get(id).ok_or_else(|| failed("the document vanished"))?))
+    }
+
     pub(crate) fn doc_compare_mark(&mut self, a: &Args) -> Result<Value> {
         let (old, new) = self.compare_ids(a)?;
         let pages = self.compare_pages_arg(a)?;

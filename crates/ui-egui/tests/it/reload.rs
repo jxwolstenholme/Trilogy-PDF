@@ -88,7 +88,7 @@ fn app_with(jobs: Arc<craft::host::ManualJobs>) -> PdfCraftApp {
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
     use pdfcraft_ui_egui::AppServices;
-    let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+    let info = AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "0" };
     let host = Host::builder(info).jobs(jobs).files(Arc::new(craft::host::NoPickFiles::default())).build();
     let (intake, _sender) = FileIntake::new(Wake::none());
     let watch = FileWatch::new(Wake::none()).inline();

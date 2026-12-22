@@ -231,6 +231,39 @@ enum Follow {
 }
 
 impl PdfCraftApp {
+    /// The layer the panels put what `edit` adds on: the Measure panel's for a measurement, the Markup panel's for what a
+    /// comment tool drew.
+    fn chosen_layer(&self, view: usize, edit: &Edit) -> Option<&str> {
+        let only_comments = |edits: &[Edit]| !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::AddAnnotation(_)));
+        let layer = match edit {
+            Edit::AddMeasurement(_) => &self.views.get(view)?.session.measure.layer,
+            Edit::AddAnnotation(_) if matches!(self.quick_tool, crate::QuickTool::Comment(_)) => &self.markup.layer,
+            Edit::Batch { edits, .. } if matches!(self.quick_tool, crate::QuickTool::Comment(_)) && only_comments(edits) => &self.markup.layer,
+            _ => return None,
+        };
+        Some(layer.trim()).filter(|l| !l.is_empty())
+    }
+
+    /// `edit` on the layer the panels chose for it, or as it is.
+    fn on_chosen_layer(&self, view: usize, edit: Edit) -> Edit {
+        match self.chosen_layer(view, &edit).map(str::to_owned) {
+            Some(layer) => Edit::OnLayer { layer, edit: Box::new(edit) },
+            None => edit,
+        }
+    }
+
+    /// Turns the layer `edit` adds to on, so nobody draws something that vanishes.
+    fn show_target_layer(&mut self, view: usize, id: crate::DocId, edit: &Edit) {
+        let Some(layer) = self.chosen_layer(view, edit) else { return };
+        let hidden = self.session.get(id).and_then(|d| d.info.layers.iter().position(|l| l.name == layer && !l.visible));
+        if let Some(at) = hidden
+            && self.session.set_layer_visible(id, at, true)
+            && let Some(view) = self.views.get_mut(view)
+        {
+            view.invalidate_content();
+        }
+    }
+
     /// Apply an edit to the active document. Returns `true` on success; failures are shown.
     pub fn apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> bool {
         self.try_apply_edit(ctx, edit).is_ok()
@@ -285,7 +318,9 @@ impl PdfCraftApp {
             _ => Vec::new(),
         };
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
-        match self.session.apply(id, edit.clone()) {
+        self.show_target_layer(i, id, &edit);
+        let layered = self.on_chosen_layer(i, edit.clone());
+        match self.session.apply(id, layered) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
                 let info = &doc.info;

@@ -4639,6 +4639,42 @@ evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_dr
 notes = "Atomic CSV export of page, annotation index, type, numeric value, unit, label, author and scale. Quotes embedded delimiters and prefixes spreadsheet formula triggers."
 
 [[feature]]
+id = "comment.measure-takeoff"
+title = "Counts, volumes, deductions and totals by layer"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["measure.count", "measure.volume", "measure.rescale"]
+tools = ["measure_count", "measure_volume", "measure_totals", "measure_rescale"]
+evidence = ["crates/automation/tests/it/automation.rs::take_offs_on_layers_total_rescale_and_export", "crates/ui-egui/tests/it/drawings.rs::take_offs_land_on_their_layer_and_total_up", "crates/ui-egui/tests/it/drawings.rs::a_calibration_line_and_its_real_length_set_the_scale"]
+notes = "Counts and prisms (area times a depth), areas deducted from their total, totals per layer, and saved measurements recalculated after a scale is corrected."
+
+[[feature]]
+id = "comment.layers"
+title = "Markups and measurements on named layers"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = []
+tools = ["layer_assign"]
+evidence = ["crates/automation/tests/it/automation.rs::take_offs_on_layers_total_rescale_and_export", "crates/ui-egui/tests/it/drawings.rs::a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer"]
+notes = "Annotations are put on optional content groups by name; the group is made when it is new."
+
+[[feature]]
+id = "comment.markup-sets"
+title = "Saved markup tools"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["markup.tool.1"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/drawings.rs::a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer"]
+notes = "A set of named comment tools with their looks, saved to and loaded from a file; the first nine have commands."
+
+[[feature]]
 id = "comment.geospatial"
 title = "Geospatial location and measuring"
 area = "E"
@@ -9616,6 +9652,18 @@ commands = ["doc.compare"]
 tools = ["doc_compare"]
 evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools", "crates/ui-egui/tests/it/compare.rs::compare_panel_shows_each_pages_similarity", "crates/ui-egui/tests/it/compare.rs::compare_panel_says_how_many_pages_were_not_scored", "crates/ui-egui/src/workflows/compare_ui.rs::percent_never_reads_100_for_a_page_with_a_listed_difference"]
 notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared. The Compare panel keeps a \"Page similarity\" section, collapsed at first, with one row per scored page (\"New file, page n: x% alike\"), never 100% for a page whose rendering differs or that has a listed visual difference (the score is on luma, so a colour-only change can score 1), and a line saying how many pages in the compared range were not scored."
+
+[[feature]]
+id = "misc.overlay"
+title = "Overlay two drawings"
+area = "N"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["doc.overlay"]
+tools = ["doc_overlay"]
+evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_into_a_new_layered_document", "crates/ui-egui/tests/it/drawings.rs::two_revisions_overlay_from_the_dialog", "crates/ui-egui/tests/it/drawings.rs::drawings_line_up_by_two_points_clicked_on_each"]
+notes = "Two revisions tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
 
 [[feature]]
 id = "misc.compare-side-by-side"

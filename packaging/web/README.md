@@ -187,7 +187,7 @@ URL query flags configure startup behavior. They work on the iframe `src` too.
 
 | Flag | Effect |
 |---|---|
-| `?embedded` | Hide external community links (welcome screen card and header bar Discord button) |
+| `?embedded` | Hide links out of the app |
 
 For example: `<iframe src="https://example.com/pdfcraft/?embedded" ...>`.
 

@@ -5,7 +5,7 @@ pub fn new_app() -> pdfcraft_ui_egui::PdfCraftApp {
     use craft::platform::clipboard::{Clipboard, SystemClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).build();
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: "test" }).build();
     let services = pdfcraft_ui_egui::AppServices::new(
         Wake::none(),
         Clipboard::new(SystemClipboard::new()),

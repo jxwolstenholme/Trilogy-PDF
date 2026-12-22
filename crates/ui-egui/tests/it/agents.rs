@@ -66,7 +66,7 @@ fn window(dir: &Path, folder: &Path, switch: Arc<AtomicBool>) -> Harness<'static
         settings.read_root = folder.to_string_lossy().into_owned();
         settings.write_root = folder.to_string_lossy().into_owned();
         let save = Box::new(|_: &pdfcraft_ui_egui::agents::AgentPrefs| Ok(()));
-        app.with_agents(Agents::new(dir, "PdfCraft test".into(), switch, settings, save, prefix_guards()));
+        app.with_agents(Agents::new(dir, "Trilogy PDF test".into(), switch, settings, save, prefix_guards()));
         app
     })
 }

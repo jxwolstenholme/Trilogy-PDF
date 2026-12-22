@@ -105,7 +105,7 @@ fn saving_a_pdf_keeps_the_destinations_extended_attributes() {
     use rustix::fs::{XattrFlags, getxattr, setxattr};
     let dir = workdir("save-xattrs");
     let target = dir.join("a.pdf");
-    let tags = b"<plist version=\"1.0\"><array><string>PdfCraft\n6</string></array></plist>";
+    let tags = b"<plist version=\"1.0\"><array><string>Trilogy PDF\n6</string></array></plist>";
     let binary = b"\0\xffpdfcraft\0";
     let attributes: &[(&str, &[u8])] = &[("com.apple.metadata:_kMDItemUserTags", tags), ("com.pdfcraft.test", binary)];
     for (name, value) in attributes {
@@ -7609,7 +7609,7 @@ fn printing_through_tools() {
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     assert!(ok(&mut a, "printers", json!({}))["printers"].is_array());
-    let none = ok(&mut a, "printer_options", json!({ "printer": "No_Such_Queue_PdfCraft" }));
+    let none = ok(&mut a, "printer_options", json!({ "printer": "No_Such_Queue_Trilogy PDF" }));
     assert_eq!((none["count"].as_u64(), none["options"].as_array().map(Vec::len)), (Some(0), Some(0)));
     assert!(matches!(a.call("printer_options", &json!({})), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(
@@ -7638,7 +7638,7 @@ fn printing_through_tools() {
 fn printer_papers_through_tools() {
     let dir = workdir("printer-papers");
     let mut a = auto(&dir);
-    let none = ok(&mut a, "printer_papers", json!({ "printer": "No_Such_Queue_PdfCraft" }));
+    let none = ok(&mut a, "printer_papers", json!({ "printer": "No_Such_Queue_Trilogy PDF" }));
     assert_eq!((none["count"].as_u64(), none["papers"].as_array().map(Vec::len)), (Some(0), Some(0)));
     assert!(none["default"].is_null());
     assert!(matches!(a.call("printer_papers", &json!({})), Err(ToolError::InvalidArgs(_))));
@@ -12661,6 +12661,57 @@ fn a_fitted_circle_is_reported_in_the_callers_page_coordinates() {
             assert!((get(circle, k, i) - get(&plain, k, i)).abs() < 1e-6, "{what}: {k} {circle} against {plain}");
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn take_offs_on_layers_total_rescale_and_export() {
+    let dir = workdir("take-offs");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let square = json!([[10, 20], [110, 20], [110, 120], [10, 120]]);
+    let hole = json!([[20, 30], [40, 30], [40, 50], [20, 50]]);
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":square,"layer":"GIA"}));
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":hole,"deduct":true,"layer":"GIA"}));
+    ok(&mut a, "measure_volume", json!({"doc":doc,"page":1,"points":square,"depth":0.3,"color":"red"}));
+    ok(&mut a, "measure_count", json!({"doc":doc,"page":1,"points":[[10,10],[20,10],[30,10]]}));
+    ok(&mut a, "comment_add", json!({"doc":doc,"page":1,"type":"cloud","points":square,"layer":"Queries"}));
+    assert!(a.call("measure_volume", &json!({"doc":doc,"page":1,"points":square})).is_err(), "no depth");
+    let total = |a: &mut Automation, kind: &str| {
+        let all = ok(a, "measure_totals", json!({"doc":doc}))["totals"].clone();
+        all.as_array().unwrap().iter().find(|t| t["kind"] == kind).unwrap_or_else(|| panic!("no {kind}: {all}")).clone()
+    };
+    let area = total(&mut a, "area");
+    assert_eq!(area["layer"], "GIA");
+    assert!((area["value"].as_f64().unwrap() - 96.0).abs() < 1e-6, "{area}");
+    assert!((total(&mut a, "volume")["value"].as_f64().unwrap() - 30.0).abs() < 1e-6);
+    assert_eq!(total(&mut a, "count")["value"], 3.0);
+    // The volume joins the slab layer; twice the scale is four times the area.
+    ok(&mut a, "layer_assign", json!({"doc":doc,"layer":"Slab","items":[{"page":1,"index":3}]}));
+    assert_eq!(total(&mut a, "volume")["layer"], "Slab");
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.2,"unit":"m"}));
+    ok(&mut a, "measure_rescale", json!({"doc":doc}));
+    assert!((total(&mut a, "area")["value"].as_f64().unwrap() - 384.0).abs() < 1e-6);
+    ok(&mut a, "measure_export", json!({"doc":doc,"out":"totals.csv","totals":true}));
+    assert!(std::fs::read_to_string(dir.join("totals.csv")).unwrap().contains("\"GIA\",area,2,"));
+    let layers = ok(&mut a, "doc_info", json!({"doc":doc}))["layers"].to_string();
+    assert!(["GIA", "Queries", "Slab"].iter().all(|l| layers.contains(l)), "{layers}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_revisions_overlay_into_a_new_layered_document() {
+    let dir = workdir("overlay");
+    let mut a = auto(&dir);
+    let old = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let new = ok(&mut a, "doc_open", json!({"path":"b.pdf"}))["doc"].as_u64().unwrap();
+    let both = ok(&mut a, "doc_overlay", json!({"doc":new,"other":old,"page_pairs":[[1,1]],"align":[{"old":[10,10],"new":[20,20]}]}));
+    assert_eq!(both["pages"], 1);
+    let layers = ok(&mut a, "doc_info", json!({"doc":both["doc"]}))["layers"].to_string();
+    assert!(layers.contains("Old: a.pdf") && layers.contains("New: b.pdf"), "{layers}");
+    assert!(a.call("doc_overlay", &json!({"doc":new,"other":old,"page_pairs":[[1,900]]})).is_err());
+    assert!(a.call("doc_overlay", &json!({"doc":new,"other":old,"align":[],"scale":2})).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
 

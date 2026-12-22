@@ -1,11 +1,10 @@
 name: Dispatch release-ref nightly
 
 # Transport only, never authorization. No checkout, payload parsing or release environment.
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  workflow_run:
-    workflows: [PdfCraft unsigned nightly]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
 
 permissions: {}
 

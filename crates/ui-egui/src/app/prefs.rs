@@ -240,7 +240,12 @@ impl PdfCraftApp {
             .collect();
         let font_sizes: Vec<serde_json::Value> =
             self.comment_prefs.font_sizes().map(|(t, size)| serde_json::json!({ "tool": t.command(), "font_size": size })).collect();
-        let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
+        let comment = settings::Comment {
+            comment_styles: json_text(&styles),
+            comment_font_sizes: json_text(&font_sizes),
+            markup_tools: json_text(&crate::markup_ui::encode(&self.markup.tools)),
+            markup_layer: Some(self.markup.layer.clone()),
+        };
         let signature = settings::Signature {
             pad_coordinates: Some(true),
             signatures: Some({
@@ -604,6 +609,12 @@ impl PdfCraftApp {
 
     /// The per-tool comment styles and font sizes.
     fn apply_comment(&mut self, c: &settings::Comment) {
+        if let Some(tools) = parsed(&c.markup_tools).as_ref().and_then(crate::markup_ui::decode) {
+            self.markup.tools = tools;
+        }
+        if let Some(layer) = &c.markup_layer {
+            self.markup.layer = layer.chars().filter(|c| !c.is_control()).take(100).collect();
+        }
         // Per-tool comment styles (#340): each field goes through its clamping setter, so a
         // malformed or hostile entry is clamped or ignored rather than trusted.
         if let Some(styles) = parsed(&c.comment_styles).as_ref().and_then(serde_json::Value::as_array) {

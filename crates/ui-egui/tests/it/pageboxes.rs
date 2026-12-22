@@ -277,10 +277,11 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
 #[test]
 fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     let mut h = harness();
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Inches;
     assert!(h.execute("page.boxes"));
     h.run_steps(3);
     h.get_by_role_and_label(Role::Dialog, "Set Page Boxes");
-    // One inch off every side (the units default to inches).
+    // One inch off every side.
     for side in ["Top", "Bottom", "Left", "Right"] {
         type_margin(&mut h, side, "1");
     }

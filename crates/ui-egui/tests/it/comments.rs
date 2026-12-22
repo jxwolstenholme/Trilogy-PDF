@@ -90,7 +90,7 @@ fn harness_on_files(files: std::sync::Arc<ScriptedFiles>, setup: impl FnOnce(&mu
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+            let info = AppInfo { id: "pdfcraft", name: "Trilogy PDF", version: env!("CARGO_PKG_VERSION") };
             let host = Host::builder(info).files(files).build();
             let mut app = PdfCraftApp::with_host(std::sync::Arc::new(host), crate::control::services());
             app.set_option(&egui::Context::default(), "language", "en").unwrap();

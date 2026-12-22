@@ -192,7 +192,7 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   nightly lets no agents in.
 - **The agent folders.** Agents open files from the *read folder* and save to the *write folder*
   of the agent settings (`agents.json` in the settings folder); an empty one is
-  `Documents/ArtCraft/Agents/PdfCraft`, made when first used. Every file an
+  `Documents/ArtCraft/Agents/Trilogy PDF`, made when first used. Every file an
   agent's request opens or saves in the window, and every file pick it answers, must lie there:
   `ui.open`, the files a click or key it sent opens, Save and Save As, exports. Outside it the
   request gets the refusal (`automation path rejected: outside the read root …`). Agents can't

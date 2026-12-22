@@ -31,7 +31,7 @@ pub enum AltError {
     TooLarge,
     #[error("the figure's content may be in a damaged or unreadable content stream, or after the damage, so nothing was changed")]
     Damaged,
-    #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, so the page of figure {0} is unknown and nothing was changed", limit = MAX_STRUCTURE_ELEMENTS)]
+    #[error("the structure tree has more than {limit} tags, the most Trilogy PDF reads, so the page of figure {0} is unknown and nothing was changed", limit = MAX_STRUCTURE_ELEMENTS)]
     PastLimit(u32),
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
@@ -44,7 +44,7 @@ pub enum ArtifactError {
     Untagged,
     #[error("object {0} is not a reachable indirect structure tag")]
     NotATag(u32),
-    #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, and object {0} is not among them", limit = MAX_STRUCTURE_ELEMENTS)]
+    #[error("the structure tree has more than {limit} tags, the most Trilogy PDF reads, and object {0} is not among them", limit = MAX_STRUCTURE_ELEMENTS)]
     PastLimit(u32),
     #[error("the tag has child structure elements; mark a leaf tag instead")]
     HasChildren,

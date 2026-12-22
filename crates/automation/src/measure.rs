@@ -2,7 +2,7 @@
 use crate::{Args, Automation, Result, ToolError, failed};
 use pdfcraft_engine::{
     Edit, Style,
-    measure::{self, Kind, NewMeasurement, PageUnit, Scale, length::parse_length},
+    measure::{self, Extras, Kind, NewMeasurement, PageUnit, Scale, length::parse_length},
 };
 use serde_json::{Value, json};
 
@@ -39,7 +39,64 @@ fn circle_to_view(doc: &pdfcraft_engine::Document, page: usize, circle: &mut Opt
     Ok(())
 }
 
+/// The `depth` and `deduct` of an area or a volume.
+fn extras(a: &Args) -> Result<Extras> {
+    Ok(Extras { depth: a.opt_num("depth")?, deduct: a.opt_bool("deduct")?.unwrap_or(false) })
+}
+
+/// How a measurement is drawn: the `color` and `width` given, over [`Style::default`]'s blue line.
+/// A count's dots are its line's width across.
+fn measure_style(a: &Args, kind: Kind) -> Result<Style> {
+    let mut style = Style { color: [0.0, 0.47, 0.84], ..Style::default() };
+    if kind == Kind::Count {
+        style.width = measure::COUNT_DOT;
+    }
+    if let Some(c) = a.opt_str("color")? {
+        style.color = crate::comments::parse_color(c)?;
+    }
+    if let Some(w) = a.opt_num("width")? {
+        if !(0.1..=100.0).contains(&w) {
+            return Err(ToolError::InvalidArgs("width must be 0.1 to 100 points".into()));
+        }
+        style.width = w;
+    }
+    Ok(style)
+}
+
+/// `edit` on the layer the call names in `layer`, or as it is.
+pub(crate) fn on_layer(a: &Args, edit: Edit) -> Result<Edit> {
+    Ok(match a.opt_str("layer")? {
+        Some(layer) => Edit::OnLayer { layer: layer.into(), edit: Box::new(edit) },
+        None => edit,
+    })
+}
+
 impl Automation {
+    /// What the measurements on each layer add up to.
+    pub(crate) fn measurement_totals(&self, a: &Args) -> Result<Value> {
+        let all = self.doc(a)?.measurements().map_err(failed)?;
+        Ok(json!({"totals":measure::totals(&all.measurements),"unsupported":all.unsupported.len(),"truncated":all.truncated}))
+    }
+    pub(crate) fn measurement_rescale(&mut self, a: &Args) -> Result<Value> {
+        let page = if a.get("page").is_some() { Some(self.page(a)?) } else { None };
+        self.apply(a, Edit::RescaleMeasurements { page })
+    }
+    /// Move comments and measurements to a layer, or off theirs.
+    pub(crate) fn layer_assign(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let list = a.get("items").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("items must be a list of {page, index}".into()))?;
+        let items = list
+            .iter()
+            .map(|item| {
+                let at = |key: &str| item.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1));
+                match (at("page"), at("index")) {
+                    (Some(page), Some(index)) if page < doc.info.pages.len() => Ok((page, index)),
+                    _ => Err(ToolError::InvalidArgs("each item needs a page of the document and an index, both from 1".into())),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.apply(a, Edit::SetLayer { items, layer: a.opt_str("layer")?.map(Into::into) })
+    }
     fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
         let page = self.page(a)?;
         let arr = a.get("points").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("points must be arrays of [x,y]".into()))?;
@@ -67,19 +124,20 @@ impl Automation {
             kind,
             points,
             scale,
-            style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
+            style: measure_style(a, kind)?,
             label: a.opt_str("label")?.unwrap_or("").into(),
             author: a.opt_str("author")?.unwrap_or(super::comments::DEFAULT_AUTHOR).into(),
+            extras: extras(a)?,
         });
-        self.apply(a, edit)
+        self.apply(a, on_layer(a, edit)?)
     }
     pub(crate) fn measurement_info(&self, a: &Args) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance"))
-            .ok_or_else(|| failed("type must be distance, perimeter, area, angle, radius or diameter"))?;
+            .ok_or_else(|| failed("type must be distance, perimeter, area, volume, count, angle, radius or diameter"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
         let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let mut reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        let mut reading = measure::reading_with(kind, &points, &scale, &extras(a)?).map_err(failed)?;
         circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))
     }
@@ -209,7 +267,7 @@ impl Automation {
     }
     pub(crate) fn measurement_export(&self, a: &Args) -> Result<Value> {
         let all = self.doc(a)?.measurements().map_err(failed)?;
-        let csv = measure::csv(&all.measurements);
+        let csv = if a.opt_bool("totals")?.unwrap_or(false) { measure::totals_csv(&all.measurements) } else { measure::csv(&all.measurements) };
         let target = self.resolve(a.str("out")?, true)?;
         crate::write_atomic(&target, csv.as_bytes())?;
         Ok(json!({"path":target,"count":all.measurements.len(),"unsupported":all.unsupported.len(),"truncated":all.truncated}))
