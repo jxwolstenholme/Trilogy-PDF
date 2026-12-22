@@ -1,15 +1,9 @@
 name: Notify Services on Release Change
 
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  release:
-    types:
-      - published
-      - unpublished
-      - created
-      - edited
-      - deleted
-      - prereleased
-      - released
+  workflow_dispatch:
 
 permissions: {}
 

@@ -4,9 +4,9 @@ name: Nightly macOS
 # Windows only (ci.yml): the org's 5 macOS runners are kept for release builds, and release.yml
 # builds and signs the macOS app without running the tests. This one leg a night finds a
 # macOS-only failure within a day, not at release time or from a user.
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  schedule:
-    - cron: "41 2 * * *"
   workflow_dispatch:
 
 # The token is only used to check out the code: no job writes to the repository.

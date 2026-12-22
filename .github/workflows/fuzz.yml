@@ -2,9 +2,9 @@ name: Fuzz
 
 # Mutation fuzzing of open/render/edit/save (`cargo xtask fuzz`), nightly and on demand. Findings
 # are uploaded as an artifact; each real one becomes a synthetic regression test.
+# Upstream PdfCraft's workflow. It needs that project's shared actions, runners or signing secrets, so
+# here it only runs by hand. Trilogy PDF is built and checked by trilogy-pdf.yml.
 on:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
 
 # The token is only used to check out the code: no job writes to the repository.
