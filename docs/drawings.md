@@ -1,0 +1,59 @@
+# Working with drawings
+
+## Set the scale
+
+Open **Measure objects** from the tools on the left. The top of the panel shows the scale of the page you are on.
+
+- **Common scales**: pick 1:20, 1:50, 1:100 and so on.
+- **Type it**: enter any scale, such as `1:75`, and choose **Apply scale**.
+- **Sheet printed at**: if an A1 drawing was saved as an A3 PDF, choose the size the scale on the title block refers to. The scale is adjusted to match.
+- **Calibrate from two points**: click both ends of a dimension you know, enter its real length (`5400 mm`, `5.4 m` or `17' 8"`) and set the scale from that line. Use this when you don't trust the printed scale, for example on a scan.
+
+**Set the scale on** chooses this page or every page. A sheet with details at different scales can have a scale for each part: see **More scale options**. If you correct a scale after measuring, tick **Correct existing measurements too**.
+
+Always check one printed dimension before you rely on the results.
+
+## Measure
+
+Choose a tool, then click on the drawing.
+
+| Tool | How |
+|---|---|
+| Distance | two clicks |
+| Perimeter | click along a route; Enter or a double click finishes |
+| Area | click each corner; click the first one again, or press Enter, to finish |
+| Rectangle | click two opposite corners |
+| Volume | enter the depth, then click the area |
+| Count | click each item; Enter finishes |
+| Angle, Radius, Diameter | follow the hint in the panel |
+
+Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
+
+Tick **Deduct from the total** before you measure a void or an opening. **Totals by layer** adds everything up, and **Export totals as CSV** and **Export measurements as CSV** open in a spreadsheet.
+
+## Layers
+
+Before you measure or mark up, type or choose a **Layer**, such as `GIA` or `Glazing`. New work goes on it. You can hide or show each layer, and move what you have selected to another one.
+
+Layers and measurements are saved in the PDF itself in the standard way, so they show in other PDF programs. Whether another program offers the layer switches or recalculates the measurements depends on that program.
+
+## Mark up
+
+**Mark up drawings** holds ready-made tools: revision cloud, note, callout, arrow, highlighter, "Demolition", "New work" and others. Ctrl+Shift+1 to 9 picks the first nine on Windows; on a Mac, click them.
+
+Change the colour, thickness or fill of the tool in hand and use **Add to my tools** to keep it. **Save tool set…** writes your tools to a file; colleagues use **Load tool set…** so everyone marks up the same way.
+
+## Overlay two drawings
+
+1. Open both PDFs, then choose **Compare files › Overlay drawings**.
+2. Pick the old and the new drawing.
+3. Choose how they line up: by the sheet edges, from the top left corner at the size drawn, or by two points you click on each drawing. Use two points, such as grid crossings, when the sheets were plotted differently.
+4. Choose **Overlay**.
+
+The result is a new PDF. Lines on both drawings turn dark; what stays in the old drawing's colour was removed, and what stays in the new one's was added. Each drawing is a layer you can hide. The originals are not changed.
+
+To compare the words in two documents instead, use **Compare files › Select files to compare**.
+
+## From the command line
+
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

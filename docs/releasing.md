@@ -1,5 +1,8 @@
 # Releasing PdfCraft
 
+> This is PdfCraft's own release process, kept for reference. Trilogy PDF is released by
+> `.github/workflows/trilogy-pdf.yml`; see "Release a new version" in the [README](../README.md).
+
 Every push to the `release` branch runs `.github/workflows/release.yml`. It builds installers for
 macOS, Windows, Linux, FreeBSD and the web, signs the ones it has certificates for, and creates or
 updates a **draft** GitHub Release named `PdfCraft v<version>`. Nobody sees a draft until a
