@@ -555,7 +555,7 @@ fn totals_section(ui: &mut egui::Ui, state: &MeasureView, doc: &Document, asked:
                     None => row,
                 }
             }
-            Some(TotalLine::Total(t)) => ListRow::new(kind_label(t.kind)).depth(1).cells(icx.cells()).state(icx.row.clone()).trailing(total_text(t)),
+            Some(TotalLine::Total(t)) => ListRow::new(kind_label(t.kind)).cells(icx.cells()).state(icx.row.clone()).trailing(total_text(t)),
             None => ListRow::spacer(),
         });
     for event in out.events {
