@@ -3,8 +3,15 @@
     <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14505c"/><stop offset="1" stop-color="#0b2f3a"/></linearGradient>
   </defs>
   <rect width="1024" height="1024" rx="224" fill="url(#g)"/>
-  <path d="M512 520 L846 687 L512 854 L178 687 Z" fill="#e8a33d"/>
-  <path d="M512 366 L846 533 L512 700 L178 533 Z" fill="#6fc3c9" stroke="#0e3b47" stroke-width="26" stroke-linejoin="round"/>
-  <path d="M512 170 L870 349 L512 528 L154 349 Z" fill="#ffffff" stroke="#0e3b47" stroke-width="26" stroke-linejoin="round"/>
-  <path d="M362 349 L512 274 L662 349 L512 424 Z M437 311.500 L587 386.500" fill="none" stroke="#14505c" stroke-width="26" stroke-linejoin="round"/>
+  <path d="M512 590 L870 756 L512 922 L154 756 Z" fill="#e8a33d"/>
+  <path d="M512 500 L870 666 L512 832 L154 666 Z" fill="#6fc3c9" stroke="#0e3b47" stroke-width="24" stroke-linejoin="round"/>
+  <path d="M512 400 L890 576 L512 752 L134 576 Z" fill="#ffffff" stroke="#0e3b47" stroke-width="24" stroke-linejoin="round"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M330 540 C318 210 520 220 524 430 C528 640 736 640 736 300" stroke="#5b1f33" stroke-width="184"/>
+    <path d="M330 540 C318 210 520 220 524 430 C528 640 736 640 736 300" stroke="#f48fa6" stroke-width="136"/>
+    <path d="M278 424 L372 440 M388 284 L426 366 M576 408 L472 420 M600 594 L634 512 M700 424 L786 438" stroke="#d9607f" stroke-width="22"/>
+  </g>
+  <circle cx="744" cy="256" r="120" fill="#f48fa6" stroke="#5b1f33" stroke-width="24"/>
+  <circle cx="708" cy="236" r="24" fill="#5b1f33"/><circle cx="800" cy="236" r="24" fill="#5b1f33"/>
+  <path d="M712 296 Q754 336 796 296" fill="none" stroke="#5b1f33" stroke-width="20" stroke-linecap="round"/>
 </svg>

@@ -1,8 +1,9 @@
 # Trilogy PDF app icon
 
-<img src="pdfcraft-small.svg" alt="Trilogy PDF app icon: three stacked sheets, the top one a floor plan" width="128">
+<img src="pdfcraft-small.svg" alt="Trilogy PDF app icon: a smiling pink worm on three stacked sheets" width="128">
 
-Three drawing sheets stacked as layers, the top one a small plan. Drawn for this repository; the
+A pink worm on three drawing sheets stacked as layers; the PDF file icon has the same worm on a page
+marked PDF. Drawn for this repository; the
 licence is [LICENSE.txt](LICENSE.txt). The files keep PdfCraft's names so changes from there merge
 easily.
 
