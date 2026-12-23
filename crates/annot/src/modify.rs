@@ -712,10 +712,14 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
         moved.push((k, v));
     }
-    if let Some(list) = annot.get(b"InkList")
-        && let Some(resolved) = resolve_present(doc, list, "the comment's /InkList")?
-    {
-        let Some(list) = resolved.as_array() else { return Err(broken("the comment's /InkList")) };
+    // The strokes of a drawing, and what is cut out of a measured area.
+    for (key, name, each) in [
+        (&b"InkList"[..], "the comment's /InkList", "a stroke of the comment's /InkList"),
+        (b"PCMeasureCutouts", "the area's cut-outs", "one of the area's cut-outs"),
+    ] {
+        let Some(list) = annot.get(key) else { continue };
+        let Some(resolved) = resolve_present(doc, list, name)? else { continue };
+        let Some(list) = resolved.as_array() else { return Err(broken(name)) };
         // Each stroke is copied into the comment's own array, so a file that lists one large
         // stroke again and again must stay inside the point budget the rest of the crate uses for
         // stored drawings: a shared array is charged every time it is listed, before it is read.
@@ -724,15 +728,15 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         let mut strokes = Vec::with_capacity(list.len());
         for s in list {
             let stroke = doc.resolve(s);
-            let Some(a) = stroke.as_array() else { return Err(broken("a stroke of the comment's /InkList")) };
+            let Some(a) = stroke.as_array() else { return Err(broken(each)) };
             points = points.saturating_add(a.len() / 2);
             if points > MAX_STORED_INK_POINTS {
                 return Err(too_many());
             }
-            let Some(v) = shift(doc, a, true) else { return Err(broken("a stroke of the comment's /InkList")) };
+            let Some(v) = shift(doc, a, true) else { return Err(broken(each)) };
             strokes.push(v);
         }
-        moved.push((b"InkList", Object::Array(strokes)));
+        moved.push((key, Object::Array(strokes)));
     }
     // The pop-up's `/Rect` moves with the comment. Read and check it before either dictionary is
     // updated, so a broken one refuses the whole move.

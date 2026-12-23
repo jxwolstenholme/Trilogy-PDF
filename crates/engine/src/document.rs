@@ -430,6 +430,10 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at_or(&e.cos, page, at, per_point, unit).map_err(|e| e.to_string())
     }
+    /// The scale set on each page, taken at its middle; `None` for a page without one.
+    pub fn measurement_page_scales(&self) -> Vec<Option<measure::Scale>> {
+        self.editor.as_ref().map(|e| measure::page_scales(&e.cos)).unwrap_or_default()
+    }
     /// The scale set over `at`; `None` where none is, and lengths read as true size on paper.
     pub fn measurement_scale_set(&self, page: usize, at: measure::Point) -> Result<Option<measure::Scale>, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;

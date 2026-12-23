@@ -5,6 +5,7 @@
 
 pub mod angle;
 pub mod circle;
+pub mod cutouts;
 mod extras;
 pub mod groups;
 pub mod length;
@@ -380,6 +381,9 @@ pub struct Reading {
     /// The fitted circle of a radius or diameter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub circle: Option<circle::Circle>,
+    /// The area before its cut-outs are taken away, when it has any; `area` is what is left.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gross: Option<f64>,
 }
 /// Live reading allows incomplete paths; adding a saved annotation validates its vertex count.
 /// A volume needs its depth: [`reading_with`].
@@ -393,7 +397,7 @@ pub fn reading_with(kind: Kind, points: &[Point], scale: &Scale, extras: &Extras
             check_points(points)?;
             extras::count(points)
         }
-        Kind::Area | Kind::Volume => extras.apply(kind, scale, plain_reading(Kind::Area, points, scale)?),
+        Kind::Area | Kind::Volume => extras.apply(kind, scale, points, plain_reading(Kind::Area, points, scale)?),
         _ => plain_reading(kind, points, scale),
     }
 }
@@ -456,6 +460,7 @@ fn plain_reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading>
         length,
         area,
         circle: None,
+        gross: None,
     })
 }
 /// A value in the scale's distance (or area) format.
@@ -675,7 +680,10 @@ fn retained(m: &Measurement) -> usize {
         s.formats.as_ref().map_or(0, Formats::held_bytes),
     ]
     .into_iter()
-    .fold(m.points.len().saturating_mul(std::mem::size_of::<Point>()), usize::saturating_add)
+    .fold(
+        m.extras.cutouts.iter().map(Vec::len).fold(m.points.len(), usize::saturating_add).saturating_mul(std::mem::size_of::<Point>()),
+        usize::saturating_add,
+    )
 }
 /// The scale a measurement annotation reads with, through the listing's cache: a scale given by
 /// reference is read once, and its error kept, however many annotations name it.
@@ -795,7 +803,10 @@ pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
     let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
     let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
     match kind {
-        Kind::Area | Kind::Volume => n.saturating_mul(n),
+        Kind::Area | Kind::Volume => {
+            let n = n.saturating_add(cutouts::saved_points(doc, d));
+            n.saturating_mul(n)
+        }
         Kind::Count => vertices.as_deref().and_then(Object::as_array).map_or(1, Vec::len),
         Kind::Radius | Kind::Diameter => circle::fit_work(n.max(1)).saturating_mul(2),
         Kind::Angle if !d.contains(b"Measure") => n.max(1).saturating_add(MAX_VIEWPORTS),
@@ -901,6 +912,17 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
         None => Scale::new(p.user_unit(doc) * per_point, unit, 2)?.worded_per_point(per_point),
     }
 }
+/// The scale set over the middle of each page, `None` for a page without one.
+pub fn page_scales(doc: &Document) -> Vec<Option<Scale>> {
+    pdfcraft_model::pages(doc)
+        .iter()
+        .map(|p| {
+            let (w, h) = p.display_size(doc);
+            let (x, y) = pdfcraft_content::Matrix(p.view_matrix(doc)).apply(w * 0.5, h * 0.5);
+            viewport_scale(doc, p, [x, y]).ok().flatten()
+        })
+        .collect()
+}
 /// The scale of the last viewport of `p` over `at`.
 fn viewport_scale(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> Result<Option<Scale>> {
     if let Some(o) = p.dict.get(b"VP") {
@@ -966,10 +988,10 @@ pub(crate) fn csv_field(s: &str) -> String {
 }
 pub fn csv(measurements: &[Measurement]) -> String {
     let field = csv_field;
-    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale,Layer,Depth\r\n".to_string();
+    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale,Layer,Depth,Gross area,Cut-outs\r\n".to_string();
     for m in measurements {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
             m.page.saturating_add(1),
             m.index.saturating_add(1),
             m.reading.kind.name(),
@@ -979,7 +1001,9 @@ pub fn csv(measurements: &[Measurement]) -> String {
             field(&m.author),
             if m.reading.kind == Kind::Count { String::new() } else { field(&m.scale.ratio) },
             field(m.layer.as_deref().unwrap_or_default()),
-            m.extras.depth.map(|v| v.to_string()).unwrap_or_default()
+            m.extras.depth.map(|v| v.to_string()).unwrap_or_default(),
+            m.reading.gross.map(|v| v.to_string()).unwrap_or_default(),
+            m.extras.cutouts.len()
         ));
     }
     out

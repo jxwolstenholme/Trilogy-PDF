@@ -9,7 +9,13 @@ Open **Measure objects** from the tools on the left. The top of the panel shows 
 - **Sheet printed at**: if an A1 drawing was saved as an A3 PDF, choose the size the scale on the title block refers to. The scale is adjusted to match.
 - **Calibrate from two points**: click both ends of a dimension you know, enter its real length (`5400 mm`, `5.4 m` or `17' 8"`) and set the scale from that line. Use this when you don't trust the printed scale, for example on a scan.
 
-**Set the scale on** chooses this page or every page. A sheet with details at different scales can have a scale for each part: see **More scale options**. If you correct a scale after measuring, tick **Correct existing measurements too**.
+### Pages at different scales
+
+Every page keeps its own scale. In a bundled set, go to a page and set its scale, or choose **Set the scale on › Some pages** and type the pages, such as `1-4, 7`, before you pick the scale. **All pages** sets every page at once. After each change it goes back to **This page**, so you don't overwrite the others by accident.
+
+**Scales in this file** lists the pages at each scale and any with none set. Click a line to go to those pages. Each measurement uses the scale of its own page, and **Totals by layer** adds them up at their real size.
+
+A single sheet with details at different scales can have a scale for each part: see **More scale options**. If you correct a scale after measuring, tick **Correct existing measurements too**.
 
 Always check one printed dimension before you rely on the results.
 
@@ -23,13 +29,22 @@ Choose a tool, then click on the drawing.
 | Perimeter | click along a route; Enter or a double click finishes |
 | Area | click each corner; click the first one again, or press Enter, to finish |
 | Rectangle | click two opposite corners |
+| Cut out rectangle | click two opposite corners of each column or core inside an area |
+| Cut out shape | click round each part; click the first corner or press Enter to finish it |
 | Volume | enter the depth, then click the area |
 | Count | click each item; Enter finishes |
 | Angle, Radius, Diameter | follow the hint in the panel |
 
 Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
 
-Tick **Deduct from the total** before you measure a void or an opening. **Totals by layer** adds everything up, and **Export totals as CSV** and **Export measurements as CSV** open in a spreadsheet.
+### Take columns and cores out of an area
+
+1. Measure the area.
+2. Choose **Cut out rectangle** or **Cut out shape** and draw each column, core or riser inside it. Keep going: each one comes off the area straight away, and the figure on the drawing is what is left.
+
+The area you are cutting is outlined in green. If areas overlap, select the one you mean first; otherwise the one on the current layer is used. A cut-out that runs past the edge or over another one is only taken away once. **Cut-outs** in the panel lists them with the size before cutting, and the bin puts one back. Volumes work the same way.
+
+**Deduct from the total** is different: it measures the void as an item of its own and takes it off the layer's total, not off one area. **Totals by layer** adds everything up, and **Export totals as CSV** and **Export measurements as CSV** open in a spreadsheet.
 
 ## Layers
 
@@ -56,4 +71,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

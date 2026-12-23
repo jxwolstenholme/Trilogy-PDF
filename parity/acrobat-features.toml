@@ -4651,6 +4651,18 @@ evidence = ["crates/automation/tests/it/automation.rs::take_offs_on_layers_total
 notes = "Counts and prisms (area times a depth), areas deducted from their total, totals per layer, and saved measurements recalculated after a scale is corrected."
 
 [[feature]]
+id = "comment.measure-cutouts"
+title = "Cut columns and cores out of a measured area"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["measure.cutout", "measure.cutout_shape"]
+tools = ["measure_cutout", "measure_cutout_remove"]
+evidence = ["crates/automation/tests/it/automation.rs::columns_and_cores_come_out_of_a_measured_area", "crates/ui-egui/tests/it/drawings.rs::columns_drawn_inside_an_area_come_out_of_it", "crates/measure/src/extras_tests.rs::overlapping_and_overhanging_cut_outs_are_taken_away_once"]
+notes = "Any number of outlines per area or volume; its value, caption, totals and CSV give what is left. Kept in a private key, so another program shows the outline and the net value but can't edit the cut-outs."
+
+[[feature]]
 id = "comment.layers"
 title = "Markups and measurements on named layers"
 area = "E"

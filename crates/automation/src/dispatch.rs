@@ -878,6 +878,8 @@ impl Automation {
             "measure_count" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Count)?,
             "measure_volume" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Volume)?,
             "measure_totals" => self.measurement_totals(&a)?,
+            "measure_cutout" => self.measurement_cutout(&a)?,
+            "measure_cutout_remove" => self.measurement_cutout_remove(&a)?,
             "measure_rescale" => self.measurement_rescale(&a)?,
             "layer_assign" => self.layer_assign(&a)?,
             "measure_info" => self.measurement_info(&a)?,

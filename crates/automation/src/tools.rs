@@ -1001,6 +1001,10 @@ pub fn tools() -> Vec<ToolDef> {
             .cmd("measure.count").with(measure_schema()),
         t("measure_totals", "Total the measurements", "What the saved lengths, areas, volumes and counts add up to, by layer and kind, with deducted areas taken away. Each total is also given in the other system (ft^2 for m^2).")
             .ro().with(schema(json!({"doc":doc()}), &["doc"])),
+        t("measure_cutout", "Cut parts out of a measured area", "Take parts such as columns and cores out of a saved area or volume, given by page and index as measure_list numbers them. Each cut-out is a simple polygon in the same coordinates as the area; it is added to those already there, and its value becomes what is left. Where cut-outs overlap or run past the edge, nothing is taken away twice. Undoable.")
+            .cmd("measure.cutout").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1},"cutouts":{"type":"array","minItems":1,"items":measure_points()}}), &["doc","page","index","cutouts"])),
+        t("measure_cutout_remove", "Put back what was cut out", "Remove one cut-out of a saved area or volume by its number (from 1, in the order measure_list gives them), or all of them without one. Undoable.")
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1},"cutout":{"type":"integer","minimum":1}}), &["doc","page","index"])),
         t("measure_rescale", "Recalculate measurements", "Recalculate the saved measurements on a page (default: every page) with the drawing scale now in force where each starts, and redraw their values. Locked measurements stay as they are. Undoable.")
             .cmd("measure.rescale").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc"])),
         t("layer_assign", "Move comments to a layer", "Put comments and measurements (page and index, as comment_list and measure_list number them) on the layer of this name, made when there is none; without layer, take them off theirs. Undoable.")

@@ -41,7 +41,7 @@ fn circle_to_view(doc: &pdfcraft_engine::Document, page: usize, circle: &mut Opt
 
 /// The `depth` and `deduct` of an area or a volume.
 fn extras(a: &Args) -> Result<Extras> {
-    Ok(Extras { depth: a.opt_num("depth")?, deduct: a.opt_bool("deduct")?.unwrap_or(false) })
+    Ok(Extras { depth: a.opt_num("depth")?, deduct: a.opt_bool("deduct")?.unwrap_or(false), cutouts: Vec::new() })
 }
 
 /// How a measurement is drawn: the `color` and `width` given, over [`Style::default`]'s blue line.
@@ -99,7 +99,12 @@ impl Automation {
     }
     fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
         let page = self.page(a)?;
-        let arr = a.get("points").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("points must be arrays of [x,y]".into()))?;
+        let points = self.points_on(a, page, a.get("points"))?;
+        Ok((page, points))
+    }
+    /// A list of [x, y] on `page` in display points, in user space.
+    fn points_on(&self, a: &Args, page: usize, list: Option<&Value>) -> Result<Vec<measure::Point>> {
+        let arr = list.and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("points must be arrays of [x,y]".into()))?;
         if arr.len() > measure::MAX_POINTS {
             return Err(ToolError::InvalidArgs("at most 2048 measurement vertices are allowed".into()));
         }
@@ -113,7 +118,51 @@ impl Automation {
             }
             points.push(self.doc(a)?.measurement_to_user(page, [x, y]).map_err(failed)?);
         }
-        Ok((page, points))
+        Ok(points)
+    }
+    /// The page, index and cut-outs of the saved area or volume the call names.
+    fn measured_area(&self, a: &Args) -> Result<(usize, usize, Vec<Vec<measure::Point>>)> {
+        let page = self.page(a)?;
+        let index = a
+            .opt_int("index")?
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| ToolError::InvalidArgs("index must be 1 or more, as measure_list numbers it".into()))?;
+        let all = self.doc(a)?.measurements().map_err(failed)?;
+        let found = all.measurements.into_iter().find(|m| m.page == page && m.index == index && m.reading.kind.is_polygon());
+        let found = found.ok_or_else(|| failed("there is no saved area or volume at that page and index"))?;
+        Ok((page, index, found.extras.cutouts))
+    }
+    pub(crate) fn measurement_cutout(&mut self, a: &Args) -> Result<Value> {
+        let (page, index, mut cutouts) = self.measured_area(a)?;
+        let new = a.get("cutouts").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= measure::MAX_POINTS);
+        for outline in new.ok_or_else(|| ToolError::InvalidArgs("cutouts must be a list of outlines, each a list of [x,y]".into()))? {
+            cutouts.push(self.points_on(a, page, Some(outline))?);
+        }
+        self.apply_cutouts(a, page, index, cutouts)
+    }
+    pub(crate) fn measurement_cutout_remove(&mut self, a: &Args) -> Result<Value> {
+        let (page, index, mut cutouts) = self.measured_area(a)?;
+        if cutouts.is_empty() {
+            return Err(failed("nothing is cut out of this measurement"));
+        }
+        match a.opt_int("cutout")? {
+            Some(n) => match usize::try_from(n).ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < cutouts.len()) {
+                Some(at) => drop(cutouts.remove(at)),
+                None => return Err(ToolError::InvalidArgs(format!("cutout must be 1 to {}", cutouts.len()))),
+            },
+            None => cutouts.clear(),
+        }
+        self.apply_cutouts(a, page, index, cutouts)
+    }
+    fn apply_cutouts(&mut self, a: &Args, page: usize, index: usize, cutouts: Vec<Vec<measure::Point>>) -> Result<Value> {
+        let mut out = self.apply(a, Edit::SetCutouts { page, index, cutouts })?;
+        let all = self.doc(a)?.measurements().map_err(failed)?;
+        if let Some(m) = all.measurements.iter().find(|m| m.page == page && m.index == index) {
+            out["reading"] = json!(m.reading);
+            out["cutouts"] = json!(m.extras.cutouts.len());
+        }
+        Ok(out)
     }
     pub(crate) fn measurement_add(&mut self, a: &Args, kind: Kind) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
@@ -168,6 +217,11 @@ impl Automation {
                 v["index"] = json!(m.index + 1);
                 let points = m.points.iter().map(|p| doc.measurement_to_view(m.page, *p).map_err(failed)).collect::<Result<Vec<_>>>()?;
                 v["points"] = json!(points);
+                if !m.extras.cutouts.is_empty() {
+                    let to_view = |ring: &Vec<measure::Point>| ring.iter().map(|p| doc.measurement_to_view(m.page, *p).map_err(failed)).collect();
+                    let cutouts = m.extras.cutouts.iter().map(to_view).collect::<Result<Vec<Vec<measure::Point>>>>()?;
+                    v["extras"]["cutouts"] = json!(cutouts);
+                }
                 Ok(v)
             })
             .collect::<Result<_>>()?;

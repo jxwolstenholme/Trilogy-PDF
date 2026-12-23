@@ -300,7 +300,7 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
 
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
 /// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`,
-/// the arrays of point arrays `/InkList` and `/Path`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
+/// the arrays of point arrays `/InkList`, `/Path` and a measured area's `/PCMeasureCutouts`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
 /// corner and keeps its size: its points move with that corner and its lengths stay. An
 /// appearance follows its `/Rect` by itself (§12.5.5).
 fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> {
@@ -322,7 +322,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
             changed = true;
         }
     }
-    for key in [&b"InkList"[..], b"Path"] {
+    for key in [&b"InkList"[..], b"Path", b"PCMeasureCutouts"] {
         let strokes = annot.get(key).map(|o| doc.resolve(o));
         // A stroke that doesn't read as points (an odd length, a non-number) is no drawing for a
         // reader to move, and stays as it is; it doesn't keep the others from moving with the /Rect.

@@ -199,6 +199,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("measure.perimeter", "Measure perimeter", None, None, Annotate, "ruler"),
     c("measure.area", "Measure area", None, None, Annotate, "ruler"),
     c("measure.rectangle", "Measure rectangular area", None, None, Annotate, "ruler"),
+    c("measure.cutout", "Cut a rectangle out of an area", None, None, Annotate, "ruler"),
+    c("measure.cutout_shape", "Cut a shape out of an area", None, None, Annotate, "ruler"),
     c("measure.volume", "Measure volume", None, None, Annotate, "ruler"),
     c("measure.count", "Count items", None, None, Annotate, "ruler"),
     c("measure.angle", "Measure angle", None, None, Annotate, "ruler"),

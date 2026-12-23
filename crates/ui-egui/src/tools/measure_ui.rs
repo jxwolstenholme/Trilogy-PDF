@@ -24,6 +24,10 @@ pub enum Tool {
     Area,
     /// An area given by two opposite corners.
     Rectangle,
+    /// A rectangle taken out of an area already measured: a column, a core.
+    Cutout,
+    /// The same with any outline.
+    CutoutShape,
     Volume,
     Count,
     Angle,
@@ -35,11 +39,13 @@ pub enum Tool {
 }
 impl Tool {
     /// Every tool, in the order the panel shows them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Distance,
         Self::Perimeter,
         Self::Area,
         Self::Rectangle,
+        Self::Cutout,
+        Self::CutoutShape,
         Self::Volume,
         Self::Count,
         Self::Angle,
@@ -53,6 +59,8 @@ impl Tool {
             Self::Perimeter => "perimeter",
             Self::Area => "area",
             Self::Rectangle => "rectangle",
+            Self::Cutout => "cutout",
+            Self::CutoutShape => "cutout_shape",
             Self::Volume => "volume",
             Self::Count => "count",
             Self::Angle => "angle",
@@ -69,7 +77,7 @@ impl Tool {
         match self {
             Self::Distance | Self::Calibrate | Self::Align => Kind::Distance,
             Self::Perimeter => Kind::Perimeter,
-            Self::Area | Self::Rectangle => Kind::Area,
+            Self::Area | Self::Rectangle | Self::Cutout | Self::CutoutShape => Kind::Area,
             Self::Volume => Kind::Volume,
             Self::Count => Kind::Count,
             Self::Angle => Kind::Angle,
@@ -77,10 +85,18 @@ impl Tool {
             Self::Diameter => Kind::Diameter,
         }
     }
+    /// Whether it changes a measured area rather than measuring something new.
+    fn cuts(self) -> bool {
+        matches!(self, Self::Cutout | Self::CutoutShape)
+    }
+    /// Whether its two clicks are opposite corners.
+    fn is_rectangle(self) -> bool {
+        matches!(self, Self::Rectangle | Self::Cutout)
+    }
     /// How many clicks complete the measurement by themselves; `None` when Enter or a double click does.
     fn completes_at(self) -> Option<usize> {
         match self {
-            Self::Distance | Self::Rectangle | Self::Calibrate | Self::Align => Some(2),
+            Self::Distance | Self::Rectangle | Self::Cutout | Self::Calibrate | Self::Align => Some(2),
             Self::Angle => Some(3),
             _ => None,
         }
@@ -89,13 +105,13 @@ impl Tool {
     fn minimum(self) -> usize {
         match self {
             Self::Count => 1,
-            Self::Distance | Self::Perimeter | Self::Rectangle | Self::Calibrate | Self::Align => 2,
-            Self::Area | Self::Volume | Self::Angle | Self::Radius | Self::Diameter => 3,
+            Self::Distance | Self::Perimeter | Self::Rectangle | Self::Cutout | Self::Calibrate | Self::Align => 2,
+            Self::Area | Self::CutoutShape | Self::Volume | Self::Angle | Self::Radius | Self::Diameter => 3,
         }
     }
     /// Whether a click on the first point closes the outline.
     fn closes(self) -> bool {
-        matches!(self, Self::Area | Self::Volume)
+        matches!(self, Self::Area | Self::CutoutShape | Self::Volume)
     }
     /// What to do with it, for the panel.
     fn hint(self) -> &'static str {
@@ -104,6 +120,8 @@ impl Tool {
             Self::Perimeter => tl!("Click along the route. Enter or a double click finishes."),
             Self::Area => tl!("Click each corner. Click the first corner, press Enter or double-click to finish."),
             Self::Rectangle => tl!("Click two opposite corners."),
+            Self::Cutout => tl!("Click two opposite corners of each column or core inside a measured area. Keep going for as many as you need."),
+            Self::CutoutShape => tl!("Click round each part to take out of a measured area. Click its first corner or press Enter to finish it."),
             Self::Volume => tl!("Enter the depth, then click each corner of the area. Enter finishes."),
             Self::Count => tl!("Click each item. Enter finishes the count."),
             Self::Angle => tl!("Click a point on one side, the corner, then a point on the other side."),
@@ -118,6 +136,16 @@ pub(crate) const DEFAULT_LAYER: &str = "Measurements";
 
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
+
+/// Which pages a scale is set on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaleScope {
+    /// The one shown.
+    This,
+    /// Those typed, as in a set where the plans are at one scale and the details at another.
+    Pages,
+    All,
+}
 
 pub struct MeasureView {
     pub points: Vec<Point>,
@@ -154,8 +182,10 @@ pub struct MeasureView {
     pub depth: f64,
     /// The next area or volume is taken away from its layer's total.
     pub deduct: bool,
-    /// Set the scale on every page, not only the one shown.
-    pub every_page: bool,
+    /// The pages the next scale is set on.
+    pub scale_scope: ScaleScope,
+    /// Those of [`ScaleScope::Pages`], as typed: "1-4, 7".
+    pub scale_pages: String,
     /// A new scale also corrects the measurements already there.
     pub update_existing: bool,
     /// How many times smaller than drawn the sheet is: 2 for an A1 drawing on A3.
@@ -166,6 +196,13 @@ pub struct MeasureView {
     pub(crate) aligned: Option<(usize, [Point; 2])>,
     /// The totals by layer, as last worked out.
     pub(crate) totals: Vec<measure::Total>,
+    /// The area, by page and index, that parts are cut out of before any other they fall in: the one selected when the
+    /// tool was taken up, then the one last cut.
+    cut_area: Option<(usize, usize)>,
+    /// The scales set in the file and the pages (0-based) with each, as last worked out; `None` is no scale.
+    scales: Vec<(Option<String>, Vec<usize>)>,
+    /// The edit generation `scales` is of.
+    scales_at: Option<u64>,
     seeded_page: Option<usize>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
@@ -211,12 +248,16 @@ impl Default for MeasureView {
             fill: true,
             depth: 1.0,
             deduct: false,
-            every_page: false,
+            scale_scope: ScaleScope::This,
+            scale_pages: String::new(),
             update_existing: true,
             reduction: 1.0,
             calibration: None,
             aligned: None,
             totals: Vec::new(),
+            cut_area: None,
+            scales: Vec::new(),
+            scales_at: None,
             seeded_page: None,
             paths: None,
             reads: None,
@@ -434,6 +475,9 @@ impl<'a> MeasureTool<'a> {
             view.tool = Some(tool);
             view.hover = None;
         }
+        if tool.cuts() {
+            refresh_listing(view, doc);
+        }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
         Self { view, doc, pages, tool, units, author: author.into(), edit: None }
@@ -493,7 +537,7 @@ impl<'a> MeasureTool<'a> {
     /// What `points` measure: themselves, or the four corners a rectangle's two stand for, square to the page as shown.
     fn outline(&self, points: Vec<Point>) -> Vec<Point> {
         match (self.tool, self.view.page) {
-            (Tool::Rectangle, Some(page)) => rectangle(self.doc, page, &points).unwrap_or(points),
+            (tool, Some(page)) if tool.is_rectangle() => rectangle(self.doc, page, &points).unwrap_or(points),
             _ => points,
         }
     }
@@ -511,7 +555,7 @@ impl<'a> MeasureTool<'a> {
         }
         let kind = if points.len() < self.tool.minimum() { Kind::Perimeter } else { self.tool.kind() };
         if let Some(scale) = &self.view.scale {
-            match measure::reading_with(kind, &points, scale, &extras(self.view, kind)) {
+            match measure::reading_with(kind, &points, scale, &extras(self.view, self.tool, kind)) {
                 Ok(reading) => self.view.reading = Some(reading),
                 Err(e) => self.view.error = Some(e.to_string()),
             }
@@ -617,6 +661,19 @@ impl CanvasTool for MeasureTool<'_> {
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        // The area a part would come out of stands out, before the first click too.
+        if self.tool.cuts()
+            && let Some((page, points)) = match (self.view.page, self.view.hover) {
+                (Some(page), _) if !self.view.points.is_empty() => Some((page, self.outline(self.vertices(cx.pointer.is_some())))),
+                (_, Some((page, at, _))) if cx.pointer.is_some() => Some((page, vec![at])),
+                _ => None,
+            }
+            && let Some(area) = cut_target(self.view, self.doc, page, &points)
+        {
+            let mut around: Vec<egui::Pos2> = area.points.iter().filter_map(|&p| screen(page, p)).collect();
+            around.extend(around.first().copied());
+            draw.stroke(&PaintShape::Path(around), StrokeWidth::Heavy, good);
+        }
         if let Some(page) = self.view.page
             && !self.view.points.is_empty()
         {
@@ -626,7 +683,7 @@ impl CanvasTool for MeasureTool<'_> {
             if self.tool != Tool::Count {
                 draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
             }
-            if (self.tool.closes() || self.tool == Tool::Rectangle && positions.len() == 4)
+            if (self.tool.closes() || self.tool.is_rectangle() && positions.len() == 4)
                 && let (Some(a), Some(b)) = (positions.first(), positions.last())
             {
                 draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
@@ -680,8 +737,10 @@ fn rectangle(doc: &Document, page: usize, points: &[Point]) -> Option<Vec<Point>
 }
 
 /// The depth and deduction the panel holds, as far as `kind` takes them.
-fn extras(state: &MeasureView, kind: Kind) -> measure::Extras {
-    measure::Extras { depth: (kind == Kind::Volume).then_some(state.depth), deduct: kind.is_polygon() && state.deduct }
+fn extras(state: &MeasureView, tool: Tool, kind: Kind) -> measure::Extras {
+    // A part being cut out reads as what it takes away.
+    let deduct = kind.is_polygon() && (state.deduct || tool.cuts());
+    measure::Extras { depth: (kind == Kind::Volume).then_some(state.depth), deduct, ..measure::Extras::default() }
 }
 
 fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
@@ -712,10 +771,19 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     }
     if let Some(scale) = state.scale.clone() {
         let kind = tool.kind();
-        let points = match tool {
-            Tool::Rectangle => rectangle(doc, page, &state.points).unwrap_or_default(),
-            _ => state.points.clone(),
-        };
+        let points = if tool.is_rectangle() { rectangle(doc, page, &state.points).unwrap_or_default() } else { state.points.clone() };
+        if tool.cuts() {
+            match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
+                Some((index, mut cutouts)) => {
+                    cutouts.push(points);
+                    state.cut_area = Some((page, index));
+                    *pending = Some(Edit::SetCutouts { page, index, cutouts });
+                }
+                None => state.error = Some(tl!("Draw it inside an area you have measured.").into()),
+            }
+            state.cancel();
+            return;
+        }
         let mut style = Style { color: state.color, width: state.width, ..Style::default() };
         if kind == Kind::Count {
             style.width = measure::COUNT_DOT;
@@ -732,10 +800,42 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             style,
             label: state.label.clone(),
             author: author.into(),
-            extras: extras(state, kind),
+            extras: extras(state, tool, kind),
         }));
         state.cancel();
     }
+}
+
+/// Bring the saved measurements and their totals up to date after an edit.
+fn refresh_listing(state: &mut MeasureView, doc: &Document) {
+    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
+        let listing = doc.measurements();
+        state.totals = listing.as_ref().map(|l| measure::totals(&l.measurements)).unwrap_or_default();
+        state.listing = Some((doc.edit_generation(), listing));
+    }
+}
+
+/// The saved area or volume at `page` and `index`.
+fn saved_area(state: &MeasureView, (page, index): (usize, usize)) -> Option<&measure::Measurement> {
+    let (_, Ok(listing)) = state.listing.as_ref()? else { return None };
+    listing.measurements.iter().find(|m| m.page == page && m.index == index && m.reading.kind.is_polygon())
+}
+
+/// The area the part outlined by `points` is cut out of: of those shown that it covers some of (or, before it has three
+/// corners, that a corner is in), the one already being cut, else one on the panel's layer, else the last drawn.
+fn cut_target<'a>(state: &'a MeasureView, doc: &Document, page: usize, points: &[Point]) -> Option<&'a measure::Measurement> {
+    let (_, Ok(listing)) = state.listing.as_ref()? else { return None };
+    let hidden = |m: &measure::Measurement| m.layer.as_ref().is_some_and(|name| doc.info.layers.iter().any(|l| l.name == *name && !l.visible));
+    let ring = [points.to_vec()];
+    let falls_in = |m: &measure::Measurement| match points {
+        [_, _, _, ..] => measure::cutouts::covered(measure::open_polygon(&m.points), &ring).is_ok_and(|area| area > 1e-6),
+        _ => points.iter().any(|p| measure::cutouts::contains(&m.points, *p)),
+    };
+    listing
+        .measurements
+        .iter()
+        .filter(|m| m.page == page && m.reading.kind.is_polygon() && !hidden(m) && falls_in(m))
+        .max_by_key(|m| (state.cut_area == Some((m.page, m.index)), m.layer.as_deref() == Some(state.layer.trim()), m.index))
 }
 
 /// How strongly an area's tint covers the drawing under it.

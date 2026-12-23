@@ -12701,6 +12701,44 @@ fn take_offs_on_layers_total_rescale_and_export() {
 }
 
 #[test]
+fn columns_and_cores_come_out_of_a_measured_area() {
+    let dir = workdir("cut-outs");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":[[10,20],[110,20],[110,120],[10,120]],"layer":"GIA"}));
+    let core = json!([[20, 30], [40, 30], [40, 50], [20, 50]]);
+    let column = json!([[60, 60], [70, 60], [70, 70], [60, 70]]);
+    let area = |a: &mut Automation| ok(a, "measure_list", json!({"doc":doc}))["measurements"][0].clone();
+    let value = |m: &Value| m["reading"]["value"].as_f64().unwrap();
+    let out = ok(&mut a, "measure_cutout", json!({"doc":doc,"page":1,"index":1,"cutouts":[core]}));
+    assert!((out["reading"]["value"].as_f64().unwrap() - 96.0).abs() < 1e-6, "{out}");
+    ok(&mut a, "measure_cutout", json!({"doc":doc,"page":1,"index":1,"cutouts":[column]}));
+    let both = area(&mut a);
+    assert!((value(&both) - 95.0).abs() < 1e-6, "{both}");
+    // Listed where they were given, in display points.
+    let corner = &both["extras"]["cutouts"][0][0];
+    assert!((corner[0].as_f64().unwrap() - 20.0).abs() < 1e-6 && (corner[1].as_f64().unwrap() - 30.0).abs() < 1e-6, "{both}");
+    let total = ok(&mut a, "measure_totals", json!({"doc":doc}))["totals"][0].clone();
+    assert!((total["value"].as_f64().unwrap() - 95.0).abs() < 1e-6, "{total}");
+    ok(&mut a, "measure_cutout_remove", json!({"doc":doc,"page":1,"index":1,"cutout":1}));
+    assert!((value(&area(&mut a)) - 99.0).abs() < 1e-6);
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert!((value(&area(&mut a)) - 95.0).abs() < 1e-6);
+    ok(&mut a, "measure_cutout_remove", json!({"doc":doc,"page":1,"index":1}));
+    assert!((value(&area(&mut a)) - 100.0).abs() < 1e-6);
+    for bad in [
+        json!({"doc":doc,"page":1,"index":1,"cutouts":[[[300,300],[310,300],[310,310]]]}),
+        json!({"doc":doc,"page":1,"index":9,"cutouts":[core]}),
+        json!({"doc":doc,"page":1,"index":1,"cutouts":[]}),
+    ] {
+        assert!(a.call("measure_cutout", &bad).is_err(), "{bad}");
+    }
+    assert!(a.call("measure_cutout_remove", &json!({"doc":doc,"page":1,"index":1})).is_err(), "nothing to put back");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn two_revisions_overlay_into_a_new_layered_document() {
     let dir = workdir("overlay");
     let mut a = auto(&dir);

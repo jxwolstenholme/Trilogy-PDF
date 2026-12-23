@@ -267,6 +267,7 @@ pub(crate) fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Rea
         length: value,
         area: 0.0,
         circle: Some(circle),
+        gross: None,
     })
 }
 

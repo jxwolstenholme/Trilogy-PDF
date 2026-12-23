@@ -8,8 +8,10 @@ use pdfcraft_engine::measure::Kind;
 use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
 
 fn harness(files: &[&'static str]) -> Harness<'static, PdfCraftApp> {
-    let files: Vec<(&'static str, Vec<u8>)> =
-        files.iter().map(|name| (*name, Session::new().create_from_text("t", name).expect("a page").to_vec())).collect();
+    harness_with(files.iter().map(|name| (*name, Session::new().create_from_text("t", name).expect("a page").to_vec())).collect())
+}
+
+fn harness_with(files: Vec<(&'static str, Vec<u8>)>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1300.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -63,6 +65,116 @@ fn take_offs_land_on_their_layer_and_total_up() {
     assert!(layers.contains(&"Floor areas") && layers.contains(&"Doors"), "{layers:?}");
     assert!(h.query_all_by_label("Totals by layer").count() > 0);
     assert!(h.query_all_by_label_contains("Doors").count() > 0);
+}
+
+fn values(h: &Harness<'static, PdfCraftApp>) -> Vec<f64> {
+    let id = h.state().active_ids().unwrap().1;
+    h.state().session.get(id).unwrap().measurements().unwrap().measurements.iter().map(|m| m.reading.value).collect()
+}
+
+#[test]
+fn columns_drawn_inside_an_area_come_out_of_it() {
+    let mut h = harness(&["plan.pdf"]);
+    h.set_option("zoom", "80").unwrap();
+    assert!(h.execute("measure.rectangle"));
+    h.run_steps(3);
+    click(&mut h, 0.2, 0.3);
+    click(&mut h, 0.6, 0.7);
+    let whole = values(&h)[0];
+    // Two columns, one after the other with the same tool: a sixteenth of the area each.
+    assert!(h.execute("measure.cutout"));
+    h.run_steps(3);
+    for x in [0.25, 0.45] {
+        click(&mut h, x, 0.4);
+        click(&mut h, x + 0.1, 0.5);
+    }
+    let left = values(&h);
+    assert_eq!(left.len(), 1, "they are part of the area, not measurements of their own");
+    assert!((left[0] / whole - 14.0 / 16.0).abs() < 0.01, "{left:?} of {whole}");
+    // A core of any shape: half of a sixteenth.
+    assert!(h.execute("measure.cutout_shape"));
+    h.run_steps(3);
+    for (x, y) in [(0.3, 0.55), (0.4, 0.55), (0.4, 0.65)] {
+        click(&mut h, x, y);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!((values(&h)[0] / whole - 13.5 / 16.0).abs() < 0.01);
+    // Outside every area it is refused, and says why.
+    click(&mut h, 0.7, 0.8);
+    click(&mut h, 0.8, 0.8);
+    click(&mut h, 0.8, 0.9);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_all_by_label_contains("inside an area you have measured").count() > 0);
+    assert!((values(&h)[0] / whole - 13.5 / 16.0).abs() < 0.01);
+    h.get_by_label("Remove all cut-outs").click();
+    h.run_steps(4);
+    assert!((values(&h)[0] / whole - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn where_areas_overlap_the_selected_one_is_cut() {
+    let mut h = harness(&["plan.pdf"]);
+    h.set_option("zoom", "80").unwrap();
+    assert!(h.execute("measure.rectangle"));
+    h.run_steps(3);
+    for (from, to) in [(0.2, 0.7), (0.3, 0.6)] {
+        click(&mut h, from, from);
+        click(&mut h, to, to);
+    }
+    let before = values(&h);
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    assert!(h.execute("measure.cutout"));
+    h.run_steps(3);
+    click(&mut h, 0.4, 0.4);
+    click(&mut h, 0.5, 0.5);
+    let after = values(&h);
+    assert!(after[0] < before[0] && after[1] == before[1], "{before:?} {after:?}");
+}
+
+#[test]
+fn pages_of_one_file_keep_their_own_scales() {
+    let mut h = harness_with(vec![("set.pdf", crate::support::fixtures::pdf_pages(5))]);
+    assert!(h.execute("measure.distance"));
+    h.run_steps(3);
+    let type_scale = |h: &mut Harness<'static, PdfCraftApp>, ratio: &str| {
+        let state = &mut h.state_mut().views[0].session.measure;
+        state.ratio_text = String::new();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").focus();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").type_text(ratio);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(5);
+    };
+    h.get_by_label("Some pages").click();
+    h.run_steps(3);
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").count();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").type_text("1-3, 5");
+    h.run_steps(1);
+    type_scale(&mut h, "1:100");
+    // The next scale is for the page shown alone.
+    assert_eq!(pages(&h), 0);
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(5);
+    type_scale(&mut h, "1:20");
+    let id = h.state().active_ids().unwrap().1;
+    let scales = h.state().session.get(id).unwrap().measurement_page_scales();
+    let x = |page: usize| scales[page].as_ref().map(|s| s.x * s.distance_factor);
+    assert!(x(0).is_some() && x(0) == x(2) && x(0) == x(4), "{scales:?}");
+    assert!((x(0).unwrap() / x(1).unwrap() - 5.0).abs() < 1e-6, "{scales:?}");
+    assert!(x(3).is_none());
+    // The panel says which is which, and takes you there.
+    for label in ["Pages 1, 3, 5", "Page 2", "Page 4"] {
+        assert!(h.query_all_by_label_contains(label).count() > 0, "{label}");
+    }
+    h.query_all_by_label_contains("Page 4").next().unwrap().click();
+    h.run_steps(5);
+    assert_eq!(h.state().views[0].current(), 3);
 }
 
 #[test]

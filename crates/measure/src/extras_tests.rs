@@ -50,14 +50,14 @@ fn a_count_is_saved_as_its_points_and_reads_back_as_how_many() {
 fn a_volume_is_its_area_through_its_depth() {
     let mut d = doc();
     assert!(add(&mut d, &new(Kind::Volume, &SQUARE, Extras::default()), &Meta::default()).is_err(), "no depth");
-    let deep = Extras { depth: Some(0.25), deduct: false };
-    add(&mut d, &new(Kind::Volume, &SQUARE, deep), &Meta::default()).unwrap();
+    let deep = Extras { depth: Some(0.25), ..Extras::default() };
+    add(&mut d, &new(Kind::Volume, &SQUARE, deep.clone()), &Meta::default()).unwrap();
     let all = saved(&d);
     assert!((all[0].reading.value - 25.0).abs() < 1e-6, "{:?}", all[0].reading);
     assert_eq!(all[0].reading.unit, "m^3");
     assert_eq!(all[0].extras, deep);
     // A length has no depth to be given.
-    assert!(add(&mut d, &new(Kind::Distance, &SQUARE[..2], deep), &Meta::default()).is_err());
+    assert!(add(&mut d, &new(Kind::Distance, &SQUARE[..2], deep.clone()), &Meta::default()).is_err());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn totals_take_deductions_away_and_keep_layers_apart() {
     let mut d = doc();
     let opening = [[10.0, 10.0], [30.0, 10.0], [30.0, 30.0], [10.0, 30.0]];
     add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
-    add(&mut d, &new(Kind::Area, &opening, Extras { deduct: true, depth: None }), &Meta::default()).unwrap();
+    add(&mut d, &new(Kind::Area, &opening, Extras { deduct: true, ..Extras::default() }), &Meta::default()).unwrap();
     add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
     add(&mut d, &new(Kind::Distance, &SQUARE[..2], Extras::default()), &Meta::default()).unwrap();
     for i in [0, 1] {
@@ -87,7 +87,7 @@ fn totals_take_deductions_away_and_keep_layers_apart() {
 fn rescaling_follows_the_new_scale_and_keeps_a_note_someone_wrote() {
     let mut d = doc();
     add(&mut d, &new(Kind::Distance, &SQUARE[..2], Extras::default()), &Meta::default()).unwrap();
-    add(&mut d, &new(Kind::Volume, &SQUARE, Extras { depth: Some(0.5), deduct: false }), &Meta::default()).unwrap();
+    add(&mut d, &new(Kind::Volume, &SQUARE, Extras { depth: Some(0.5), ..Extras::default() }), &Meta::default()).unwrap();
     add(&mut d, &new(Kind::Count, &SQUARE, Extras::default()), &Meta::default()).unwrap();
     pdfcraft_annot::set_contents(&mut d, 0, 1, "Slab pour 2", &Meta::default()).unwrap();
     set_scale(&mut d, 0, [0.0, 0.0, 612.0, 792.0], "Plan", &Scale::new(200.0, "mm", 0).unwrap()).unwrap();
@@ -102,4 +102,82 @@ fn rescaling_follows_the_new_scale_and_keeps_a_note_someone_wrote() {
     assert_eq!(text_of(1), "Slab pour 2");
     // Nothing is left to change.
     assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 0);
+}
+
+fn cut(d: &mut Document, index: usize, cutouts: &[Vec<Point>]) -> Result<()> {
+    cutouts::set_cutouts(d, 0, index, cutouts, &Meta::default())
+}
+fn block(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
+    vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+}
+
+#[test]
+fn columns_and_a_core_come_out_of_the_area_itself() {
+    let mut d = doc();
+    add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
+    add(&mut d, &new(Kind::Volume, &SQUARE, Extras { depth: Some(0.5), ..Extras::default() }), &Meta::default()).unwrap();
+    let holes = [block(10.0, 10.0, 10.0, 10.0), block(40.0, 40.0, 20.0, 20.0)];
+    for i in [0, 1] {
+        cut(&mut d, i, &holes).unwrap();
+    }
+    let all = saved(&d);
+    assert!((all[0].reading.value - 95.0).abs() < 1e-6, "{:?}", all[0].reading);
+    assert_eq!(all[0].reading.gross, Some(100.0));
+    assert_eq!(all[0].extras.cutouts, holes);
+    assert!((all[1].reading.value - 47.5).abs() < 1e-6, "{:?}", all[1].reading);
+    assert!((totals(&all)[0].value - 95.0).abs() < 1e-6);
+    assert_eq!(text(&d, &annot(&d, 0, 0).unwrap().1, b"Contents"), all[0].reading.label);
+    // One goes back, then the other.
+    cut(&mut d, 0, &holes[1..]).unwrap();
+    assert!((saved(&d)[0].reading.value - 96.0).abs() < 1e-6);
+    cut(&mut d, 0, &[]).unwrap();
+    let whole = &saved(&d)[0];
+    assert!((whole.reading.value - 100.0).abs() < 1e-6 && whole.reading.gross.is_none(), "{whole:?}");
+}
+
+#[test]
+fn overlapping_and_overhanging_cut_outs_are_taken_away_once() {
+    let mut d = doc();
+    add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
+    // Half of the second is over the first; half of the third is past the edge.
+    let holes = [block(10.0, 10.0, 20.0, 20.0), block(20.0, 10.0, 20.0, 20.0), block(90.0, 50.0, 20.0, 10.0)];
+    cut(&mut d, 0, &holes).unwrap();
+    assert!((saved(&d)[0].reading.value - 93.0).abs() < 1e-6, "{:?}", saved(&d)[0].reading);
+    // Slanted ones that cross are the same: two triangles over a square cover it with a quarter shared.
+    let slanted = [vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]], vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0]]];
+    assert!((cutouts::covered(&SQUARE, &slanted).unwrap() - 7500.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_cut_out_has_to_be_in_an_area_and_leave_some_of_it() {
+    let mut d = doc();
+    add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
+    add(&mut d, &new(Kind::Distance, &SQUARE[..2], Extras::default()), &Meta::default()).unwrap();
+    assert!(cut(&mut d, 0, &[block(200.0, 200.0, 10.0, 10.0)]).is_err(), "outside");
+    assert!(cut(&mut d, 0, &[block(-10.0, -10.0, 200.0, 200.0)]).is_err(), "nothing left");
+    assert!(cut(&mut d, 0, &[vec![[1.0, 1.0], [2.0, 2.0]]]).is_err(), "no area");
+    assert!(cut(&mut d, 1, &[block(10.0, 10.0, 10.0, 10.0)]).is_err(), "a length");
+    assert!((saved(&d)[0].reading.value - 100.0).abs() < 1e-6, "refused cuts change nothing");
+}
+
+#[test]
+fn cut_outs_follow_a_new_scale_and_a_move() {
+    let mut d = doc();
+    add(&mut d, &new(Kind::Area, &SQUARE, Extras::default()), &Meta::default()).unwrap();
+    cut(&mut d, 0, &[block(10.0, 10.0, 20.0, 20.0)]).unwrap();
+    set_scale(&mut d, 0, [0.0, 0.0, 612.0, 792.0], "Plan", &Scale::new(0.2, "m", 2).unwrap()).unwrap();
+    assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 1);
+    pdfcraft_annot::move_annotation(&mut d, 0, 0, 200.0, 50.0, &Meta::default()).unwrap();
+    let m = &saved(&d)[0];
+    assert!((m.reading.value - 384.0).abs() < 1e-6, "{:?}", m.reading);
+    assert!(m.extras.cutouts[0].iter().all(|p| cutouts::contains(&m.points, *p)), "{m:?}");
+}
+
+#[test]
+fn each_page_says_its_own_scale() {
+    let mut d = doc();
+    assert_eq!(page_scales(&d), [None]);
+    let scale = Scale::new(0.2, "m", 2).unwrap();
+    set_scale(&mut d, 0, [0.0, 0.0, 612.0, 792.0], "Plan", &scale).unwrap();
+    assert_eq!(page_scales(&d)[0].as_ref().map(|s| s.x), Some(scale.x));
 }

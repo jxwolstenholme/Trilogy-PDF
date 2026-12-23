@@ -76,6 +76,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetAnnotationInfo { .. }
         | Edit::SetMeasurementScale { .. }
         | Edit::RescaleMeasurements { .. }
+        | Edit::SetCutouts { .. }
         | Edit::SetLayer { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
@@ -787,6 +788,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RescaleMeasurements { page } => {
             measure::rescale(doc, *page, &cx.meta())?;
         }
+        Edit::SetCutouts { page, index, cutouts } => measure::cutouts::set_cutouts(doc, *page, *index, cutouts, &cx.meta())?,
         Edit::OnLayer { layer, edit } => run_on_layer(doc, layer, edit, cx)?,
         Edit::SetLayer { items, layer } => items.iter().try_for_each(|(page, at)| pdfcraft_annot::set_layer(doc, *page, *at, layer.as_deref()))?,
         Edit::MeasurementGroup(g) => {

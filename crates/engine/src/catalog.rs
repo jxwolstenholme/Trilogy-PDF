@@ -110,6 +110,8 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 item("Perimeter", "ruler", "measure.perimeter", Ready),
                 item("Area", "ruler", "measure.area", Ready),
                 item("Rectangular area", "ruler", "measure.rectangle", Ready),
+                item("Cut out rectangle", "ruler", "measure.cutout", Ready),
+                item("Cut out shape", "ruler", "measure.cutout_shape", Ready),
                 item("Volume", "ruler", "measure.volume", Ready),
                 item("Count", "ruler", "measure.count", Ready),
                 item("Angle", "ruler", "measure.angle", Ready),

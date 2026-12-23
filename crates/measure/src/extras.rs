@@ -7,11 +7,13 @@
 use std::collections::BTreeMap;
 
 use pdfcraft_annot::Meta;
-use pdfcraft_cos::{Dict, Document, Object, PdfString};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use serde::Serialize;
 
 use crate::length::LengthUnit;
-use crate::{Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, format_value, invalid, nums, scale_at};
+use crate::{
+    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_at,
+};
 
 const COUNT: &str = "Count";
 const VOLUME: &str = "Volume";
@@ -22,7 +24,7 @@ const DEDUCT_KEY: &[u8] = b"PCMeasureDeduct";
 pub const COUNT_DOT: f64 = 9.0;
 
 /// What an area or a volume is measured with besides its boundary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Extras {
     /// A volume's depth, in the scale's distance unit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,6 +32,9 @@ pub struct Extras {
     /// Taken away from its layer's total, as an opening in a wall or a stair in a floor is: its
     /// value is below zero.
     pub deduct: bool,
+    /// The outlines, in user space, of what is cut out of the area: columns, cores, risers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<Vec<Point>>,
 }
 
 impl Extras {
@@ -43,7 +48,10 @@ impl Extras {
         if self.deduct && !kind.is_polygon() {
             return Err(invalid("only an area or a volume can be deducted"));
         }
-        Ok(())
+        if !self.cutouts.is_empty() && !kind.is_polygon() {
+            return Err(invalid("only an area or a volume can have parts cut out of it"));
+        }
+        cutouts::validate(&self.cutouts)
     }
 
     pub(crate) fn read(doc: &Document, d: &Dict, kind: Kind) -> Result<Self> {
@@ -53,15 +61,23 @@ impl Extras {
         let extras = Self {
             depth: if kind == Kind::Volume { d.get(DEPTH_KEY).and_then(|o| doc.resolve(o).as_f64()) } else { None },
             deduct: d.get(DEDUCT_KEY).is_some_and(|o| matches!(*doc.resolve(o), Object::Bool(true))),
+            cutouts: cutouts::read(doc, d)?,
         };
         extras.validate(kind)?;
         Ok(extras)
     }
 
-    /// `area`, a reading of the boundary, as the area or volume this makes of it. A volume still
+    /// `area`, a reading of the boundary `points`, as the area or volume this makes of it. A volume still
     /// without a depth reads as nothing.
-    pub(crate) fn apply(&self, kind: Kind, scale: &Scale, mut area: Reading) -> Result<Reading> {
+    pub(crate) fn apply(&self, kind: Kind, scale: &Scale, points: &[Point], mut area: Reading) -> Result<Reading> {
         area.kind = kind;
+        if !self.cutouts.is_empty() {
+            let cut = cutouts::covered(open_polygon(points), &self.cutouts)? * scale.x * scale.y * scale.area_factor;
+            area.gross = Some(area.area);
+            area.area = (area.area - cut).max(0.0);
+            area.value = area.area;
+            area.label = format_value(scale, area.area, true);
+        }
         let sign = if self.deduct { -1.0 } else { 1.0 };
         if kind == Kind::Volume {
             let base = area.area / scale.area_factor * scale.distance_factor * scale.distance_factor;
@@ -96,6 +112,7 @@ pub(crate) fn write(d: &mut Dict, kind: Kind, extras: &Extras) {
     if extras.deduct {
         d.set(DEDUCT_KEY.to_vec(), Object::Bool(true));
     }
+    cutouts::write(d, &extras.cutouts);
 }
 
 /// The count or volume an annotation is marked as.
@@ -122,6 +139,7 @@ pub(crate) fn count(points: &[Point]) -> Result<Reading> {
         length: 0.0,
         area: 0.0,
         circle: None,
+        gross: None,
     })
 }
 
@@ -265,15 +283,15 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if scale == m.scale {
             continue;
         }
-        let Ok((r, mut d)) = crate::annot(doc, m.page, m.index) else { continue };
-        if d.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & LOCKED != 0) {
+        let Ok((r, d)) = crate::annot(doc, m.page, m.index) else { continue };
+        if locked(doc, &d) {
             continue;
         }
         // One another program made keeps the appearance it came with, which shows its old value.
         if !d.contains(b"PCMeasureValue") && d.contains(b"AP") {
             continue;
         }
-        let mut extras = m.extras;
+        let mut extras = m.extras.clone();
         // A depth stays the same length when the new scale counts in another unit.
         if let Some(depth) = extras.depth {
             let factor =
@@ -281,26 +299,38 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
             extras.depth = Some(depth * factor);
         }
         let info = crate::reading_with(m.reading.kind, &m.points, &scale, &extras)?;
-        write(&mut d, m.reading.kind, &extras);
-        d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
-        // The comment's text is the value until somebody writes their own.
-        let old = crate::text(doc, &d, b"PCMeasureValue");
-        if old.is_empty() || crate::text(doc, &d, b"Contents") == old {
-            d.set(b"Contents".to_vec(), PdfString::text(&info.label));
-            d.remove(b"RC");
-        }
-        d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
-        if let Some(rect) = widened(doc, &d, &info.label, 0.0) {
-            d.set(b"Rect".to_vec(), rect);
-        }
-        if let Some(date) = &meta.date {
-            d.set(b"M".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
-        }
-        doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
-        pdfcraft_annot::set_appearance(doc, r)?;
+        restate(doc, (r, d), &info, &scale, &extras, meta)?;
         changed += 1;
     }
     Ok(changed)
+}
+
+/// Whether an annotation is kept from being changed.
+pub(crate) fn locked(doc: &Document, d: &Dict) -> bool {
+    d.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & LOCKED != 0)
+}
+
+/// Save what a measurement now reads, with the scale and extras it reads with, and draw it again.
+pub(crate) fn restate(doc: &mut Document, (r, mut d): (ObjRef, Dict), info: &Reading, scale: &Scale, extras: &Extras, meta: &Meta) -> Result<()> {
+    write(&mut d, info.kind, extras);
+    d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
+    // The comment's text is the value until somebody writes their own.
+    let old = crate::text(doc, &d, b"PCMeasureValue");
+    if old.is_empty() || crate::text(doc, &d, b"Contents") == old {
+        d.set(b"Contents".to_vec(), PdfString::text(&info.label));
+        d.remove(b"RC");
+    }
+    d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
+    // One another program made has no room for the caption yet.
+    if let Some(rect) = widened(doc, &d, &info.label, if old.is_empty() { 16.0 } else { 0.0 }) {
+        d.set(b"Rect".to_vec(), rect);
+    }
+    if let Some(date) = &meta.date {
+        d.set(b"M".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
+    }
+    doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
+    pdfcraft_annot::set_appearance(doc, r)?;
+    Ok(())
 }
 
 /// An annotation's rectangle, wide enough for the caption `label` and `above` taller.

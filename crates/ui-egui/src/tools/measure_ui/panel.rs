@@ -1,7 +1,8 @@
 //! The Measure panel: the tools, the drawing scale, the layer and look of new measurements, and the take-off so far.
 
 use super::{
-    DEFAULT_LAYER, MeasureView, RATIOS, Tool, format_ratio, page_unit_of, parse_ratio, ratio_of_fields, scale_fields, set_ratio, sync_ratio_text,
+    DEFAULT_LAYER, MeasureView, RATIOS, ScaleScope, Tool, format_ratio, page_unit_of, parse_ratio, ratio_of_fields, refresh_listing, saved_area,
+    scale_fields, set_ratio, sync_ratio_text,
 };
 use crate::{LeftPanel, PdfCraftApp, QuickTool};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
@@ -29,6 +30,9 @@ use pdfcraft_engine::{
 
 /// The part of a layer's row that shows or hides it.
 const EYE: TrailingPart = TrailingPart::new(0);
+
+/// The part of a cut-out's row that puts it back.
+const REMOVE: TrailingPart = TrailingPart::new(0);
 
 /// How much smaller than drawn a sheet can be, as (label, how many times): paper sizes step by the square root of two.
 const REDUCTIONS: [(&str, f64); 5] = [
@@ -68,6 +72,10 @@ struct Asked {
     layer: Option<(usize, bool)>,
     /// Move the selected comments and measurements to the panel's layer.
     assign: bool,
+    /// Go to this page.
+    page: Option<usize>,
+    /// What is cut out of the area at (page, index) from now on.
+    cutouts: Option<(usize, usize, Vec<Vec<measure::Point>>)>,
     colour: Option<ColorRequest>,
     export: bool,
     export_totals: bool,
@@ -88,6 +96,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let units = app.units;
     let page = app.views[index].current();
     let selected = app.views[index].session.comments.selection().len();
+    let primary = app.views[index].session.comments.primary();
     let state = &mut app.views[index].session.measure;
     refresh(state, doc, page, units);
     match current {
@@ -102,7 +111,14 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // What changes from one take-off to the next stays by the tools; the results come before the settings
     // that are chosen once.
     next_measurement(ui, state, doc, current, selected, &mut asked);
+    let cutting = current.is_some_and(Tool::cuts);
+    if let Some(area) = primary.or(state.cut_area.filter(|_| cutting)).and_then(|at| saved_area(state, at)).filter(|m| !m.extras.cutouts.is_empty()) {
+        Section::new(tl!("Cut-outs")).show(ui, |ui, _| cutouts_section(ui, area, doc.allows_annotation(), &mut asked));
+    }
     Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
+    if doc.info.pages.len() > 1 {
+        Section::new(tl!("Scales in this file")).show(ui, |ui, _| scales_section(ui, state, page, &mut asked));
+    }
     Section::new(tl!("Totals by layer")).show(ui, |ui, _| totals_section(ui, state, doc, &mut asked));
     Section::new(tl!("Measurements in this file")).show(ui, |ui, _| listing_section(ui, state, &mut asked));
     Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
@@ -119,6 +135,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         match scale_edit(state, doc, page, units) {
             Ok(made) => {
                 edit = Some(made);
+                // The next scale is for the page shown unless somebody says otherwise again.
+                if !scale_targets(state, page, doc.info.pages.len()).is_ok_and(|on| on.contains(&page)) {
+                    state.seeded_page = None;
+                }
+                state.scale_scope = ScaleScope::This;
                 state.calibration = None;
                 state.error = None;
             }
@@ -132,6 +153,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if asked.assign {
         let layer = Some(state.layer.trim().to_owned()).filter(|l| !l.is_empty());
         edit = Some(Edit::SetLayer { items: app.views[index].session.comments.selection(), layer });
+    }
+    if let Some((page, index, cutouts)) = asked.cutouts {
+        edit = Some(Edit::SetCutouts { page, index, cutouts });
+    }
+    if let Some(to) = asked.page {
+        app.views[index].go_to_page(to);
     }
     if edit.is_some() {
         app.views[index].session.pending_edit = edit;
@@ -166,7 +193,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// Take up `tool` with nothing measured yet.
 fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
-    let state = &mut app.views[index].session.measure;
+    let session = &mut app.views[index].session;
+    let state = &mut session.measure;
+    if tool.cuts() {
+        state.cut_area = session.comments.primary();
+    }
     state.cancel();
     state.error = None;
     if tool == Tool::Calibrate {
@@ -178,10 +209,10 @@ fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
 /// Bring what the panel shows of the document up to date: the saved measurements and their totals after an edit, the
 /// scale fields on a page not shown before.
 fn refresh(state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit) {
-    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
-        let listing = doc.measurements();
-        state.totals = listing.as_ref().map(|l| measure::totals(&l.measurements)).unwrap_or_default();
-        state.listing = Some((doc.edit_generation(), listing));
+    refresh_listing(state, doc);
+    if state.scales_at != Some(doc.edit_generation()) {
+        state.scales_at = Some(doc.edit_generation());
+        state.scales = scales_by_page(doc, units);
     }
     if state.seeded_page != Some(page) {
         state.seeded_page = Some(page);
@@ -223,6 +254,8 @@ fn tool_label(tool: Tool) -> &'static str {
         Tool::Perimeter => tl!("Perimeter"),
         Tool::Area => tl!("Area"),
         Tool::Rectangle => tl!("Rectangle"),
+        Tool::Cutout => tl!("Cut out rectangle"),
+        Tool::CutoutShape => tl!("Cut out shape"),
         Tool::Volume => tl!("Volume"),
         Tool::Count => tl!("Count"),
         Tool::Angle => tl!("Angle"),
@@ -269,11 +302,97 @@ fn reading(ui: &mut egui::Ui, state: &MeasureView, tool: Tool) {
 fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Option<String> {
     let at = doc.info.pages.get(page).map(|p| p.view_to_user(p.width / 2.0, p.height / 2.0))?;
     let scale = doc.measurement_scale_set(page, [f64::from(at[0]), f64::from(at[1])]).ok()??;
+    scale_name(doc, page, scale, units)
+}
+
+/// `scale` of `page` as it is worded: "1:50" for a plain drawing scale.
+fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Unit) -> Option<String> {
     let a = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
     let b = doc.measurement_to_user(page, [PageUnit::Mm.points(), 0.0]).ok()?;
     let mut read = MeasureView { drawing_points: 1.0, page_unit: Some(PageUnit::Mm), unit: scale.unit.clone(), ..MeasureView::default() };
     read.real_distance = measure::reading(Kind::Distance, &[a, b], &scale).ok()?.value;
     Some(ratio_of_fields(&read, units).map_or(scale.ratio, format_ratio))
+}
+
+/// The scales set in the file, in the order they first come up, and the pages with each.
+fn scales_by_page(doc: &Document, units: crate::units::Unit) -> Vec<(Option<String>, Vec<usize>)> {
+    let mut same: Vec<(Option<Scale>, Vec<usize>)> = Vec::new();
+    for (page, scale) in doc.measurement_page_scales().into_iter().enumerate() {
+        match same.iter_mut().find(|(s, _)| *s == scale) {
+            Some((_, pages)) => pages.push(page),
+            None => same.push((scale, vec![page])),
+        }
+    }
+    let mut named: Vec<(Option<String>, Vec<usize>)> = Vec::new();
+    for (scale, pages) in same {
+        // Two that read the same, such as one in metres and one in millimetres, are one to a reader.
+        let name = scale.zip(pages.first()).and_then(|(scale, page)| scale_name(doc, *page, scale, units));
+        match named.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, all)) => all.extend(pages),
+            None => named.push((name, pages)),
+        }
+    }
+    named
+}
+
+/// Which pages are at which scale; a pick goes to the first of them.
+fn scales_section(ui: &mut egui::Ui, state: &MeasureView, page: usize, asked: &mut Asked) {
+    let mut selection = Selection::default();
+    let out = List::new(tl!("Scales in this file"))
+        .select(SelectMode::Single)
+        .sizing(Sizing::Content)
+        .natural_height(true)
+        .selection(Bind::bound(&mut selection))
+        .show_items(ui, &PanelRows(state.scales.len()), &mut |&at, icx| match state.scales.get(at) {
+            Some((name, pages)) => {
+                let words = if pages.len() == 1 { tl!("Page {pages}") } else { tl!("Pages {pages}") };
+                let on = crate::i18n::fmt(words, &[("pages", &craft::pages::format_pages(pages))]);
+                let row = ListRow::new(on).cells(icx.cells()).state(icx.row.clone());
+                match name {
+                    Some(name) => row.trailing(name.clone()),
+                    None => row.trailing(tl!("Not set")).ink(RowInk::Dimmed),
+                }
+            }
+            None => ListRow::spacer(),
+        });
+    if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
+        && let Some((_, pages)) = selection.lead.and_then(|at| state.scales.get(at))
+    {
+        // Again on the page shown, it goes to the next one with that scale.
+        asked.page = pages.iter().find(|p| **p > page).or(pages.first()).copied().filter(|p| *p != page);
+    }
+}
+
+/// What is left of an area, and what was cut out of it.
+fn cutouts_section(ui: &mut egui::Ui, area: &measure::Measurement, editable: bool, asked: &mut Asked) {
+    let size = |outline: &[measure::Point]| measure::reading(Kind::Area, outline, &area.scale).map(|r| r.label).unwrap_or_default();
+    let whole = crate::i18n::fmt(tl!("{area} before cut-outs"), &[("area", &size(&area.points))]);
+    Notice::new(Tone::Neutral, area.reading.label.clone()).lines([whole]).show(ui);
+    let cutouts = &area.extras.cutouts;
+    let out = List::<usize>::new(tl!("Cut-outs"))
+        .sizing(Sizing::Content)
+        .natural_height(true)
+        .selection(Bind::given(Selection::default()))
+        .show_items(ui, &PanelRows(cutouts.len()), &mut |&at, icx| {
+            let name = crate::i18n::fmt(tl!("Cut-out {n}"), &[("n", &at.saturating_add(1).to_string())]);
+            let row = ListRow::new(name).cells(icx.cells()).state(icx.row.clone()).trailing(cutouts.get(at).map(|c| size(c)).unwrap_or_default());
+            if editable {
+                row.trailing_part(REMOVE, TrailingFace::Icon(IconSpec::svg(IconId::new("trash-2"))), tl!("Put this part back"))
+            } else {
+                row
+            }
+        });
+    let without = |at: usize| cutouts.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, c)| c.clone()).collect();
+    for event in out.events {
+        if let CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) = event
+            && part == REMOVE
+        {
+            asked.cutouts = Some((area.page, area.index, without(at)));
+        }
+    }
+    if Button::new(tl!("Remove all cut-outs")).enabled(editable).show(ui).clicked() {
+        asked.cutouts = Some((area.page, area.index, Vec::new()));
+    }
 }
 
 fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit, asked: &mut Asked) {
@@ -343,8 +462,17 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         state.reduction = *by;
     }
     if doc.info.pages.len() > 1 {
-        let scopes = [Entry::new(false, tl!("This page")), Entry::new(true, tl!("All pages"))];
-        Segmented::new(tl!("Set the scale on"), Bind::bound(&mut state.every_page), &scopes).show(ui);
+        let scopes = [
+            Entry::new(ScaleScope::This, tl!("This page")),
+            Entry::new(ScaleScope::Pages, tl!("Some pages")),
+            Entry::new(ScaleScope::All, tl!("All pages")),
+        ];
+        Segmented::new(tl!("Set the scale on"), Bind::bound(&mut state.scale_scope), &scopes).show(ui);
+        if state.scale_scope == ScaleScope::Pages {
+            Field::new(tl!("Pages at this scale")).id_salt("measure-scale-pages").show(ui, |ui, _| {
+                TextField::new(tl!("Pages at this scale"), Bind::bound(&mut state.scale_pages)).placeholder(tl!("1-4, 7")).show(ui);
+            });
+        }
     }
     Checkbox::new(Bind::bound(&mut state.update_existing)).label(tl!("Correct existing measurements too")).show(ui);
     Row::new().wrap(true).show(ui, |ui, _| {
@@ -408,7 +536,19 @@ fn real_length(typed: &str, unit: &str) -> Result<(f64, String), String> {
     Ok((length.value, length.unit.map_or_else(|| unit.to_owned(), |u| u.label().to_owned())))
 }
 
-/// The edit that puts the panel's scale on the page, or on every page, and corrects the measurements there.
+/// The pages the panel's scale is for, with `page` the one shown.
+fn scale_targets(state: &MeasureView, page: usize, count: usize) -> Result<Vec<usize>, String> {
+    match state.scale_scope {
+        ScaleScope::This => Ok(vec![page]),
+        ScaleScope::All => Ok((0..count).collect()),
+        ScaleScope::Pages => {
+            let pages = craft::pages::parse_pages(&state.scale_pages, count).map_err(|e| e.to_string())?;
+            if pages.is_empty() { Err(tl!("Enter the pages this scale is for, such as 1-4, 7.").into()) } else { Ok(pages) }
+        }
+    }
+}
+
+/// The edit that puts the panel's scale on the pages it is for, and corrects the measurements there.
 fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::units::Unit) -> Result<Edit, String> {
     let page_unit = page_unit_of(state.page_unit, &state.unit, units);
     let set = |page: usize| -> Result<Edit, String> {
@@ -426,17 +566,16 @@ fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::un
             scale,
         })
     };
-    let measured = |on: Option<usize>| {
+    let pages = scale_targets(state, page, doc.info.pages.len())?;
+    let mut edits: Vec<Edit> = pages.iter().copied().map(set).collect::<Result<_, _>>()?;
+    if state.update_existing {
         let listing = state.listing.as_ref().and_then(|(_, l)| l.as_ref().ok());
-        state.update_existing && listing.is_some_and(|l| l.measurements.iter().any(|m| on.is_none_or(|page| m.page == page)))
-    };
-    let on = (!state.every_page).then_some(page);
-    let mut edits: Vec<Edit> = match on {
-        Some(page) => vec![set(page)?],
-        None => (0..doc.info.pages.len()).map(set).collect::<Result<_, _>>()?,
-    };
-    if measured(on) {
-        edits.push(Edit::RescaleMeasurements { page: on });
+        let measured = |page: usize| listing.is_some_and(|l| l.measurements.iter().any(|m| m.page == page));
+        if state.scale_scope == ScaleScope::All {
+            edits.extend(pages.iter().any(|p| measured(*p)).then_some(Edit::RescaleMeasurements { page: None }));
+        } else {
+            edits.extend(pages.iter().filter(|p| measured(**p)).map(|p| Edit::RescaleMeasurements { page: Some(*p) }));
+        }
     }
     Ok(match <[Edit; 1]>::try_from(edits) {
         Ok([edit]) => edit,
@@ -458,7 +597,7 @@ fn next_measurement(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, 
         });
         state.depth = depth.unwrap_or(state.depth);
     }
-    if current.is_some_and(|t| t.kind().is_polygon()) {
+    if current.is_some_and(|t| t.kind().is_polygon() && !t.cuts()) {
         Checkbox::new(Bind::bound(&mut state.deduct)).label(tl!("Deduct from the total (openings, voids)")).show(ui);
     }
     Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);

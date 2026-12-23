@@ -1204,6 +1204,18 @@ fn draw_line(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
     Some(())
 }
 
+/// What is cut out of a measured area (`/PCMeasureCutouts`); an outline that can't be read is left out.
+fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
+    let Some(all) = d.get(b"PCMeasureCutouts").and_then(Object::as_array) else { return Vec::new() };
+    all.iter()
+        .filter_map(|ring| {
+            let v: Vec<f64> = ring.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
+            let whole = v.len() >= 6 && v.len() % 2 == 0 && v.iter().all(|x| x.is_finite());
+            whole.then(|| v.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect())
+        })
+        .collect()
+}
+
 fn draw_polygon(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -> Option<()> {
     let d = context.dict;
     let subtype = context.subtype;
@@ -1230,18 +1242,39 @@ fn draw_polygon(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing
     } else {
         None
     };
+    let outline = |pts: &[(f64, f64)]| -> String {
+        pts.iter().enumerate().map(|(i, p)| format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" })).collect()
+    };
+    let cutouts = if closed { cutouts(d) } else { Vec::new() };
     if let Some(f) = fill {
         c.push_str(&rg(f));
+        if !cutouts.is_empty() {
+            // Each cut-out leaves everything around it to paint in, so what is left is painted once,
+            // however the cut-outs overlap or run past the edge.
+            c.push_str("q\n");
+            let [x0, y0, x1, y1] = context.rect;
+            for hole in &cutouts {
+                c.push_str(&format!("{} {} {} {} re\n{}h W* n\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0), outline(hole)));
+            }
+            c.push_str(&format!("{}h f\nQ\n", outline(&pts)));
+        }
     }
+    let fill = fill.filter(|_| cutouts.is_empty());
     if let Some(s) = col {
         c.push_str(&format!("{}{} w 1 J 1 j\n{}", rg_stroke(s), n(w), dash(d)));
+    }
+    if !cutouts.is_empty() && col.is_some() && w > 0.0 {
+        // Their outlines, as far as they are in the area.
+        c.push_str(&format!("q\n{}h W n\n", outline(&pts)));
+        for hole in &cutouts {
+            c.push_str(&format!("{}h S\n", outline(hole)));
+        }
+        c.push_str("Q\n");
     }
     if let Some(intensity) = context.cloud {
         c.push_str(&cloud_path(&pts, cloud_bump(w, intensity)));
     } else {
-        for (i, p) in pts.iter().enumerate() {
-            c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
-        }
+        c.push_str(&outline(&pts));
         if closed {
             c.push_str("h\n");
         }

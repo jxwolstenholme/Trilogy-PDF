@@ -180,6 +180,13 @@ pub enum Edit {
     RescaleMeasurements {
         page: Option<usize>,
     },
+    /// Cut `cutouts`, outlines in user space, out of the area or volume at `page` and `index`, in
+    /// place of what was cut out of it before; none makes it whole again.
+    SetCutouts {
+        page: usize,
+        index: usize,
+        cutouts: Vec<Vec<measure::Point>>,
+    },
     /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
     /// `layer` (made when the document has none of that name).
     OnLayer {
