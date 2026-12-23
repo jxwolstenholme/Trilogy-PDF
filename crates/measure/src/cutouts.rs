@@ -44,7 +44,7 @@ pub(crate) fn read(doc: &Document, d: &Dict) -> Result<Vec<Vec<Point>>> {
         .iter()
         .map(|ring| {
             let ring = doc.resolve(ring);
-            let ring = ring.as_array().filter(|a| !a.is_empty() && a.len() % 2 == 0).ok_or_else(bad)?;
+            let ring = ring.as_array().filter(|a| !a.is_empty() && a.len().is_multiple_of(2)).ok_or_else(bad)?;
             left = left.checked_sub(ring.len() / 2).ok_or_else(bad)?;
             let v: Vec<f64> = ring.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(bad)).collect::<Result<_>>()?;
             Ok(v.as_chunks::<2>().0.to_vec())

@@ -1210,7 +1210,7 @@ fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
     all.iter()
         .filter_map(|ring| {
             let v: Vec<f64> = ring.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
-            let whole = v.len() >= 6 && v.len() % 2 == 0 && v.iter().all(|x| x.is_finite());
+            let whole = v.len() >= 6 && v.len().is_multiple_of(2) && v.iter().all(|x| x.is_finite());
             whole.then(|| v.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect())
         })
         .collect()
