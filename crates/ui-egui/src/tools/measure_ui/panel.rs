@@ -10,7 +10,7 @@ use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
 use craft::ui::{
     buttons::{Button, ToggleButton},
-    choice::{Checkbox, Segmented},
+    choice::Checkbox,
     contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     form::{Field, SliderField},
     layout_components::Row,
@@ -467,10 +467,12 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
             Entry::new(ScaleScope::Pages, tl!("Some pages")),
             Entry::new(ScaleScope::All, tl!("All pages")),
         ];
-        Segmented::new(tl!("Set the scale on"), Bind::bound(&mut state.scale_scope), &scopes).show(ui);
+        Field::new(tl!("Set scale on")).id_salt("measure-scale-scope").show(ui, |ui, _| {
+            Select::new(tl!("Set scale on"), Bind::bound(&mut state.scale_scope), &scopes).show(ui);
+        });
         if state.scale_scope == ScaleScope::Pages {
-            Field::new(tl!("Pages at this scale")).id_salt("measure-scale-pages").show(ui, |ui, _| {
-                TextField::new(tl!("Pages at this scale"), Bind::bound(&mut state.scale_pages)).placeholder(tl!("1-4, 7")).show(ui);
+            Field::new(tl!("Pages")).id_salt("measure-scale-pages").show(ui, |ui, _| {
+                TextField::new(tl!("Pages"), Bind::bound(&mut state.scale_pages)).placeholder(tl!("1-4, 7")).show(ui);
             });
         }
     }

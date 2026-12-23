@@ -149,12 +149,14 @@ fn pages_of_one_file_keep_their_own_scales() {
         h.key_press(egui::Key::Enter);
         h.run_steps(5);
     };
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Set scale on").click();
+    h.run_steps(3);
     h.get_by_label("Some pages").click();
     h.run_steps(3);
-    let pages = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").count();
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").focus();
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Pages").count();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages").focus();
     h.run_steps(1);
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages at this scale").type_text("1-3, 5");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Pages").type_text("1-3, 5");
     h.run_steps(1);
     type_scale(&mut h, "1:100");
     // The next scale is for the page shown alone.
