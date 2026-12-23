@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate the app icons from assets/app-icon/pdfcraft.svg and the Windows PDF file icon
-# from assets/app-icon/pdfcraft-document.svg. Both are master vectors.
+# from assets/app-icon/pdfcraft-document.svg. Both are master vectors; sizes up to 32 px come from
+# the simplified -small.svg beside each.
 #
 # Needs: resvg (brew install resvg / cargo install resvg) and python3 (stdlib only, for the .ico).
 # On macOS, iconutil also writes the .icns. The outputs are committed, so building and packaging
@@ -20,15 +21,18 @@ command -v resvg >/dev/null || { echo "error: resvg not found (brew install resv
 
 # The master is a full-bleed 512 tile (rx=112): right for Windows and Linux. macOS icons follow
 # Apple's grid instead: an 824 px body centred on a transparent 1024 canvas.
-MAC="$TMP/macos.svg"
-{
+mac_grid() {
   echo '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024">'
-  echo '<image x="100" y="100" width="824" height="824" xlink:href="'"$SVG"'"/>'
+  echo '<image x="100" y="100" width="824" height="824" xlink:href="'"$1"'"/>'
   echo '</svg>'
-} >"$MAC"
+}
+MAC="$TMP/macos.svg"
+mac_grid "$SVG" >"$MAC"
+mac_grid "$DIR/pdfcraft-small.svg" >"$TMP/macos-small.svg"
 
 render() {
   local src="$1" size="$2" out="$3"
+  if [ "$size" -le 32 ]; then src="${src%.svg}-small.svg"; fi
   resvg -w "$size" -h "$size" "$src" "$out" </dev/null
 }
 

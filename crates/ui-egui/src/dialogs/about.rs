@@ -5,8 +5,8 @@ use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLink, AboutT
 
 use crate::PdfCraftApp;
 
-/// The app's own mark.
-const MARK: &[u8] = include_bytes!("../../../../assets/app-icon/pdfcraft.svg");
+/// The app's own mark. The dialog draws it as a small thumbnail, so it is the version simplified for small sizes.
+const MARK: &[u8] = include_bytes!("../../../../assets/app-icon/pdfcraft-small.svg");
 
 /// The address of the About window's Copy button. The framework's link row reports an activated link's
 /// address and the app acts on it; this one is no web address, so it is never opened.

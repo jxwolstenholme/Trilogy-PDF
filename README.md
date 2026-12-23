@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/app-icon/pdfcraft.svg" width="112" height="112" alt="Trilogy PDF icon: three stacked drawing sheets">
+  <img src="assets/app-icon/pdfcraft.svg" width="112" height="112" alt="Trilogy PDF icon: a worm with glasses and a mullet, wrapped round three red PDF sheets">
 </p>
 
 <h1 align="center">Trilogy PDF</h1>
