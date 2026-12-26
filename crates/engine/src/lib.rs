@@ -56,6 +56,7 @@ pub mod printcheck;
 mod protection;
 mod rename;
 mod rich_copy;
+pub mod scale_suggest;
 pub mod scan_clean;
 mod scan_colours;
 mod scan_fields;

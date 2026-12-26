@@ -923,6 +923,18 @@ pub fn page_scales(doc: &Document) -> Vec<Option<Scale>> {
         })
         .collect()
 }
+/// The scales set on each page, over all of it or a part, in drawing order; `None` for one that can't be read.
+pub fn viewport_scales(doc: &Document) -> Vec<Vec<Option<Scale>>> {
+    let scale = |viewport: &Object| Some(Scale::read(doc, doc.resolve(viewport).as_dict()?.get(b"Measure")?).ok());
+    pdfcraft_model::pages(doc)
+        .iter()
+        .map(|p| {
+            let list = p.dict.get(b"VP").map(|o| doc.resolve(o));
+            let list = list.as_ref().and_then(|o| o.as_array()).map(Vec::as_slice).unwrap_or_default();
+            list.iter().take(MAX_VIEWPORTS).filter_map(scale).collect()
+        })
+        .collect()
+}
 /// The scale of the last viewport of `p` over `at`.
 fn viewport_scale(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> Result<Option<Scale>> {
     if let Some(o) = p.dict.get(b"VP") {
