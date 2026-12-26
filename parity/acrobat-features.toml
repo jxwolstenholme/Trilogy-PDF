@@ -1808,8 +1808,8 @@ milestone = "M3"
 status = "partial"
 commands = ["help.check_updates"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/updates.rs::a_newer_release_is_offered_for_download", "crates/ui-egui/tests/it/updates.rs::the_preference_keeps_the_check_at_start_from_reaching_the_network", "crates/ui-egui/tests/it/updates.rs::settings_from_the_old_opt_in_leave_the_check_at_start_on"]
-notes = "asks GitHub Releases through craft-update at start (desktop app only) and on request, offers the release page, and updates and restarts in place where the install type allows it; an install waits while documents are unsaved; Preferences ▸ Check for updates when PdfCraft starts (update_check_at_start, on by default) turns the check at start off, leaving only the request from the Help menu; turning it on takes effect at the next start"
+evidence = ["crates/ui-egui/tests/it/updates.rs::a_newer_release_is_offered_for_download", "crates/ui-egui/tests/it/updates.rs::the_preference_keeps_the_check_at_start_from_reaching_the_network", "crates/ui-egui/tests/it/updates.rs::settings_from_the_old_opt_in_leave_the_check_at_start_on", "crates/ui-egui/tests/it/updates.rs::an_app_left_open_asks_again_the_next_day", "crates/ui-egui/src/platform/updates.rs::a_release_is_offered_once_its_windows_installer_is_there"]
+notes = "asks this repository's GitHub Releases once a day, at start or while the app stays open (desktop app only), and on request; offers a release once its installer for this computer is attached, downloads that installer in the browser, and updates and restarts in place only where the copy is code-signed and the install type allows it; an install waits while documents are unsaved; Preferences ▸ Check for updates once a day (update_check_at_start, on by default) turns the automatic check off, leaving only the request from the Help menu"
 
 [[feature]]
 id = "view.single-key-accelerators"

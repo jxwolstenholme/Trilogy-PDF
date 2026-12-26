@@ -492,6 +492,9 @@ pub struct PdfCraftApp {
     pub update_check_at_start: bool,
     /// Local calendar day on which an available update was last shown.
     pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
+    /// The local day of this run's last automatic update check; `None` while the app makes none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) update_check_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
     /// Preserve the normal Win32 placement if eframe saved a minimized window.

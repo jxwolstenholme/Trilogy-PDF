@@ -193,6 +193,21 @@ fn an_update_is_offered_automatically_once_per_local_day() {
 }
 
 #[test]
+fn an_app_left_open_asks_again_the_next_day() {
+    static NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(86_399);
+    let (mut h, calls) = started_with(PdfCraftSettings::default(), || NOW.load(SeqCst));
+    crate::support::wait_until(&mut h, "first offer", |app| app.dialogs.is_open::<UpdatePromptDialog>());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    assert!(!update_dialog_open(&h));
+    assert_eq!(calls.load(SeqCst), 1, "Later is the answer for the day");
+
+    NOW.store(86_400, SeqCst);
+    crate::support::wait_until(&mut h, "the next day's offer", |app| app.dialogs.is_open::<UpdatePromptDialog>());
+    assert_eq!(calls.load(SeqCst), 2, "asked once more");
+}
+
+#[test]
 fn settings_from_the_old_opt_in_leave_the_check_at_start_on() {
     let mut app = app_asking(source(Ok(None)));
     app.apply_settings(&import_json(r#"{"check_updates_at_start": false}"#).0);

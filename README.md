@@ -38,7 +38,9 @@ To roll it out without prompts: `msiexec /i "trilogy-pdf-<version>-windows-x64.m
 
 The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour and a half. **Help › Check for updates** in the app looks there.
 
-The app also looks once a day when it starts. The update library it shares with PdfCraft first reads a public list of releases at `getartcraft.com`, which does not include Trilogy PDF, and then this repository's releases. Nothing about you or your files is sent. Turn it off in **Preferences** if you prefer. The check needs this repository to stay public.
+The app also looks by itself, once a day, when it starts or while it stays open. When there is a newer version and its installer is ready, it shows **Update available**: **Download** fetches the installer in the browser, and opening it with Trilogy PDF closed updates the copy in place. **Later** asks again the next day. The app asks only this repository's releases and sends nothing about you or your files. Turn it off in **Preferences** if you prefer. The check needs this repository to stay public.
+
+Once the Windows builds are code-signed, the same prompt offers **Update and Restart**, which installs the new version without the browser. Unsigned copies never install anything by themselves.
 
 ## Build it yourself
 

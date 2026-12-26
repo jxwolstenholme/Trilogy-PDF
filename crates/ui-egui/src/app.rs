@@ -83,7 +83,7 @@ impl AppServices {
             let updater = craft::update::updater::Updater::new(&UPDATE_APP, pdfcraft_engine::build_info::version().to_string());
             match update_source {
                 Some(source) => updater.with_source(source),
-                None => updater,
+                None => updater.with_check(std::sync::Arc::new(crate::platform::updates::newest_ready_release)),
             }
         };
         Self {
@@ -392,6 +392,8 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             last_update_prompt_day: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            update_check_day: None,
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
