@@ -55,10 +55,12 @@ pub use types::{
     AttachIcon, BorderShape, FillMark, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, NoteIcon, OverlayFont, OverlayLook, ReviewState, Rgb,
     Shape, StampGroup, StampKind, Style, StyleChange, TextReplacement, rect_quad,
 };
+pub use word_stamps::{readable_ink, stamp_contrast, stamp_line_fits, words_stamp_size};
 
 pub mod appearance;
 pub mod links;
 pub mod text_style;
+mod word_stamps;
 
 #[cfg(test)]
 mod tests;

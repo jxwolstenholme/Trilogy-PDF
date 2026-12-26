@@ -305,7 +305,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
         let r = (h * 0.2).min(8.0);
         let k = 0.552_284_75 * r;
         let (a0, b0, a1, b1) = (x0 + inset, y0 + inset, x1 - inset, y1 - inset);
-        let tint = col.map(|v| 1.0 - (1.0 - v) * 0.12);
+        let tint = crate::word_stamps::stamp_tint(col);
         c.push_str(&format!(
             "{}{}{} w\n{} {} m {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c h B\n",
             rg(tint),
@@ -347,7 +347,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
             n(b0)
         ));
     }
-    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * 0.22) } else { (h * 0.52, 0.0) };
+    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * crate::word_stamps::LINE_TEXT) } else { (h * 0.52, 0.0) };
     let text_area = if sign_here { (x0 + h * 0.45, x1 - lw * 2.0) } else { (x0 + lw * 2.0, x1 - lw * 2.0) };
     let mut size = title_h;
     let tw = text_width(label, size) * 1.12;

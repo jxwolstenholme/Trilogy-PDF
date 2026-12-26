@@ -74,6 +74,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         | Shape::TextBox { rect, .. }
         | Shape::Typewriter { rect, .. }
         | Shape::Stamp { rect, .. }
+        | Shape::WordStamp { rect, .. }
         | Shape::TypedSignature { rect, .. }
         | Shape::Mark { rect, .. } => {
             let r = normalize(*rect);
@@ -191,9 +192,9 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::Stamp { stamp, .. } => match stamp.group() {
             StampGroup::Dynamic => "Dynamic stamp",
             StampGroup::SignHere => "Sign Here",
-            StampGroup::StandardBusiness => "Stamp",
+            StampGroup::StandardBusiness | StampGroup::Trilogy => "Stamp",
         },
-        Shape::CustomStamp { .. } => "Stamp",
+        Shape::WordStamp { .. } | Shape::CustomStamp { .. } => "Stamp",
         Shape::TypedSignature { .. } => "Signature",
         Shape::Polygon { cloud: true, .. } => "Cloud",
         Shape::Polygon { .. } => "Polygon",
@@ -375,9 +376,16 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
         }
-        Shape::Stamp { stamp, by, .. } => {
+        Shape::Stamp { by, .. } | Shape::WordStamp { by, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
-            d.set(b"Name".to_vec(), Object::name(stamp.name()));
+            let name = match &new.shape {
+                Shape::Stamp { stamp, .. } => stamp.name(),
+                _ => "PCWords",
+            };
+            d.set(b"Name".to_vec(), Object::name(name));
+            if let Shape::WordStamp { words, .. } = &new.shape {
+                d.set(b"PCStampWords".to_vec(), PdfString::text(words));
+            }
             // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
             // their own artwork.
             d.set(b"PCStamp".to_vec(), Object::Bool(true));

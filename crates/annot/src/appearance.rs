@@ -578,7 +578,11 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
-            ("the stamp's \"By\" line", text(b"PCByLine")?)
+            let words = text(b"PCStampWords").filter(|w| first_undrawable(w).is_some());
+            match words {
+                Some(words) => ("the stamp's words", words),
+                None => ("the stamp's \"By\" line", text(b"PCByLine")?),
+            }
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
@@ -1510,8 +1514,13 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             if !matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) {
                 return None;
             }
-            let kind = crate::StampKind::from_name(other)?;
+            let words = d.get(b"PCStampWords").and_then(Object::as_string).map(PdfString::to_text);
+            let kind = crate::StampKind::from_name(other);
             let by = d.get(b"PCByLine").and_then(|o| o.as_string()).map(PdfString::to_text);
+            if let Some(words) = words {
+                return Some(turned(stamp(&words, false, draw, col, by.as_deref(), opacity, res)));
+            }
+            let kind = kind?;
             let sign_here = kind.group() == crate::StampGroup::SignHere;
             return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
