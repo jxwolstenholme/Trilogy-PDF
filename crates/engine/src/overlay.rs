@@ -85,10 +85,72 @@ impl Default for OverlayOptions {
 }
 
 /// One revision's page: its size as displayed, in points.
-struct Sheet<'a> {
-    doc: &'a Document,
-    page: usize,
-    size: (f64, f64),
+pub(crate) struct Sheet<'a> {
+    pub(crate) doc: &'a Document,
+    pub(crate) page: usize,
+    pub(crate) size: (f64, f64),
+}
+
+/// The layers of the older and the newer revision in the document an overlay goes into.
+pub(crate) struct Revisions {
+    old: ObjRef,
+    new: ObjRef,
+}
+
+/// An overlay not yet on a page: its content, and the resources that names.
+pub(crate) struct Drawn {
+    content: String,
+    resources: Dict,
+}
+
+impl Revisions {
+    /// Adds the two layers to `out`, each named for the file or files its revision came from.
+    pub(crate) fn add(out: &mut Document, old: &str, new: &str) -> Result<Self, EditError> {
+        Ok(Self {
+            old: pdfcraft_annot::ensure_layer(out, &layer_name("Old", old))?,
+            new: pdfcraft_annot::ensure_layer(out, &layer_name("New", new))?,
+        })
+    }
+
+    /// Draws `new` over `old`, for a page of the older sheet's size; a sheet without a partner is drawn alone.
+    pub(crate) fn draw(&self, out: &mut Document, old: Option<&Sheet>, new: Option<&Sheet>, options: &OverlayOptions) -> Result<Drawn, EditError> {
+        let size = old.or(new).map_or((0.0, 0.0), |s| s.size);
+        let (w, h) = size;
+        let mut forms = Dict::new();
+        let mut content = String::new();
+        if let Some(s) = old {
+            let form = tinted(out, s, size, options.old_colour, matrix(&Placement::default(), 1.0, s.size, h))?;
+            forms.set(b"Old".to_vec(), Object::Ref(form));
+            content.push_str("/OC /LayerOld BDC\nq /Over gs /Old Do Q\nEMC\n");
+        }
+        if let Some(s) = new {
+            let fit = if options.fit && old.is_some() && s.size.0 > 0.0 { w / s.size.0 } else { 1.0 };
+            let placement = if old.is_some() { options.placement } else { Placement::default() };
+            let form = tinted(out, s, size, options.new_colour, matrix(&placement, fit, s.size, h))?;
+            forms.set(b"New".to_vec(), Object::Ref(form));
+            content.push_str("/OC /LayerNew BDC\nq /Over gs /New Do Q\nEMC\n");
+        }
+        let resources = dict(vec![
+            ("XObject", Object::Dict(forms)),
+            ("ExtGState", Object::Dict(dict(vec![("Over", blend("Multiply"))]))),
+            ("Properties", Object::Dict(dict(vec![("LayerOld", Object::Ref(self.old)), ("LayerNew", Object::Ref(self.new))]))),
+        ]);
+        Ok(Drawn { content, resources })
+    }
+}
+
+impl Drawn {
+    /// Makes this what `page` draws.
+    pub(crate) fn put_on(self, out: &mut Document, page: ObjRef) -> Result<(), EditError> {
+        let group = dict(vec![("Type", Object::name("Group")), ("S", Object::name("Transparency")), ("CS", Object::name("DeviceRGB"))]);
+        let stream = out.add(Object::Stream(Stream::flate(Dict::new(), self.content.as_bytes())));
+        out.update_dict(page, |d| {
+            d.set(b"Contents".to_vec(), Object::Ref(stream));
+            d.set(b"Resources".to_vec(), Object::Dict(self.resources));
+            d.set(b"Group".to_vec(), Object::Dict(group));
+        })
+        .map_err(|e| EditError::Invalid(e.to_string()))
+    }
 }
 
 fn reals(v: &[f64]) -> Object {
@@ -204,38 +266,10 @@ impl Session {
         let sizes: Vec<(f64, f64, Dict, Vec<u8>)> =
             pairs.iter().filter_map(|(x, y)| x.as_ref().or(y.as_ref())).map(|s| (s.size.0, s.size.1, Dict::new(), Vec::new())).collect();
         let mut out = pdfcraft_create::from_contents(&sizes).map_err(|e| EditError::Invalid(e.to_string()))?;
-        let old_layer = pdfcraft_annot::ensure_layer(&mut out, &layer_name("Old", &a_doc.name))?;
-        let new_layer = pdfcraft_annot::ensure_layer(&mut out, &layer_name("New", &b_doc.name))?;
+        let revisions = Revisions::add(&mut out, &a_doc.name, &b_doc.name)?;
         let refs = pdfcraft_annot::page_refs(&out)?;
-        for ((page, (w, h, ..)), (x, y)) in refs.iter().zip(&sizes).zip(&pairs) {
-            let size = (*w, *h);
-            let mut forms = Dict::new();
-            let mut content = String::new();
-            if let Some(s) = x {
-                let form = tinted(&mut out, s, size, options.old_colour, matrix(&Placement::default(), 1.0, s.size, *h))?;
-                forms.set(b"Old".to_vec(), Object::Ref(form));
-                content.push_str("/OC /LayerOld BDC\nq /Over gs /Old Do Q\nEMC\n");
-            }
-            if let Some(s) = y {
-                let fit = if options.fit && x.is_some() && s.size.0 > 0.0 { w / s.size.0 } else { 1.0 };
-                let placement = if x.is_some() { options.placement } else { Placement::default() };
-                let form = tinted(&mut out, s, size, options.new_colour, matrix(&placement, fit, s.size, *h))?;
-                forms.set(b"New".to_vec(), Object::Ref(form));
-                content.push_str("/OC /LayerNew BDC\nq /Over gs /New Do Q\nEMC\n");
-            }
-            let resources = dict(vec![
-                ("XObject", Object::Dict(forms)),
-                ("ExtGState", Object::Dict(dict(vec![("Over", blend("Multiply"))]))),
-                ("Properties", Object::Dict(dict(vec![("LayerOld", Object::Ref(old_layer)), ("LayerNew", Object::Ref(new_layer))]))),
-            ]);
-            let group = dict(vec![("Type", Object::name("Group")), ("S", Object::name("Transparency")), ("CS", Object::name("DeviceRGB"))]);
-            let stream = out.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
-            out.update_dict(*page, |d| {
-                d.set(b"Contents".to_vec(), Object::Ref(stream));
-                d.set(b"Resources".to_vec(), Object::Dict(resources));
-                d.set(b"Group".to_vec(), Object::Dict(group));
-            })
-            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        for (page, (x, y)) in refs.iter().zip(&pairs) {
+            revisions.draw(&mut out, x.as_ref(), y.as_ref(), options)?.put_on(&mut out, *page)?;
         }
         self.write_new(&out)
     }

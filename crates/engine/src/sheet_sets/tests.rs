@@ -1,0 +1,428 @@
+//! Two whole sets compared, on A1 sheets as an architect issues them, checked by what the result says and shows.
+
+use std::sync::Arc;
+
+use pdfcraft_testkit::Pdf;
+
+use super::run::*;
+use super::{NumberSource, Pairing};
+use crate::{EditError, Session};
+
+const A1: (u32, u32) = (2384, 1684);
+
+/// A one-page drawing.
+#[derive(Clone)]
+struct Plan {
+    size: (u32, u32),
+    /// Entries of the page's dictionary.
+    page: String,
+    /// Entries of its `/Resources`.
+    resources: String,
+    content: String,
+    /// Objects from number 6.
+    objects: Vec<Vec<u8>>,
+}
+
+/// Walls, a door at `door`, a dimension that reads `dimension`, and a title block, on A1.
+fn plan(number: &str, door: f64, dimension: &str) -> Plan {
+    let mut content = String::from("0 0 0 RG 1.4 w 100 300 1700 1200 re S 0.35 w ");
+    for i in 0..40 {
+        content += &format!("{} 300 m {} 1500 l S ", 120 + i * 40, 120 + i * 40);
+    }
+    content += &format!("0.5 w {door} 700 m {door} 740 l S {door} 740 m {} 740 {} 722 {} 700 c S ", door + 22.0, door + 40.0, door + 40.0);
+    content +=
+        &format!("0 g BT /F1 7 Tf 900 800 Td ({dimension}) Tj ET BT /F1 7 Tf 2100 160 Td (DRAWING NUMBER) Tj 0 -24 Td /F1 18 Tf ({number}) Tj ET ");
+    Plan { size: A1, page: String::new(), resources: String::new(), content, objects: Vec::new() }
+}
+
+fn a_plan() -> Plan {
+    plan("A-201", 500.0, "3450")
+}
+
+impl Plan {
+    fn and(mut self, content: &str) -> Self {
+        self.content += content;
+        self
+    }
+
+    fn build(&self) -> Vec<u8> {
+        let mut pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {} >> {} >>",
+                self.size.0, self.size.1, self.resources, self.page
+            ))
+            .stream("", &self.content)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        for object in &self.objects {
+            pdf = pdf.obj(object);
+        }
+        pdf.build()
+    }
+
+    fn file(&self, name: &str) -> SetFile {
+        file(name, self.build())
+    }
+}
+
+fn file(name: &str, bytes: Vec<u8>) -> SetFile {
+    SetFile { name: name.into(), bytes: Arc::new(bytes), password: None }
+}
+
+fn read(files: Vec<SetFile>) -> Arc<DrawingSet> {
+    Arc::new(read_set(files, |_, _| true).unwrap())
+}
+
+fn job(old: Vec<SetFile>, new: Vec<SetFile>) -> SetsJob {
+    let (old, new) = (read(old), read(new));
+    let pairing = Pairing::of(&old.numbers(), &new.numbers());
+    SetsJob { old, new, pairing, options: SetsOptions::default() }
+}
+
+fn compared(old: Vec<SetFile>, new: Vec<SetFile>) -> SetsOutcome {
+    job(old, new).run(|_, _| true).unwrap()
+}
+
+/// The one line of a comparison of two sheets.
+fn verdict(old: &Plan, new: &Plan) -> SheetResult {
+    let out = compared(vec![old.file("old.pdf")], vec![new.file("new.pdf")]);
+    assert_eq!(out.sheets.len(), 1, "{:?}", out.sheets);
+    out.sheets.into_iter().next().unwrap()
+}
+
+fn page_words(bytes: &Arc<Vec<u8>>, page: usize) -> String {
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), Default::default());
+    let request = pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+    let text = renderer.render(request).text.unwrap();
+    crate::js::words_with(&text, |x, y| [x, y]).into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_smallest_visible_change_on_a_large_sheet_is_a_change() {
+    let same = verdict(&a_plan(), &a_plan());
+    assert_eq!((same.status, same.notes.len()), (SheetStatus::Unchanged, 0), "{same:?}");
+    let changes = [
+        ("a door moved by a door's thickness", plan("A-201", 503.0, "3450")),
+        ("one digit of one dimension", plan("A-201", 500.0, "3460")),
+        ("a pale grey hairline", a_plan().and("0.93 G 0.1 w 1000 500 m 1080 500 l S ")),
+        ("a full stop", a_plan().and("BT /F1 4 Tf 950 900 Td (.) Tj ET ")),
+        ("a room shaded in the palest blue", a_plan().and("0.97 0.97 1 rg 1700 400 90 90 re f ")),
+        ("a line in another colour", a_plan().and("1 0 0 RG 0.35 w 1000 900 m 1100 900 l S ").clone()),
+    ];
+    for (what, new) in changes {
+        let result = verdict(&a_plan(), &new);
+        assert_eq!(result.status, SheetStatus::Changed, "{what}: {result:?}");
+        assert!(result.overlay.is_some());
+    }
+}
+
+#[test]
+fn a_sheet_exported_again_in_other_words_is_unchanged() {
+    // The same marks, in another order of objects, and with a second font object and other operators.
+    let mut again = a_plan();
+    again.content = again.content.replacen("100 300 1700 1200 re S", "100 300 m 1800 300 l 1800 1500 l 100 1500 l h S", 1) + "q Q ";
+    assert_ne!(again.content, a_plan().content);
+    let result = verdict(&a_plan(), &again);
+    assert_eq!((result.status, result.notes.len()), (SheetStatus::Unchanged, 0), "{result:?}");
+}
+
+/// The content of an A1 sheet on a smaller or turned one.
+fn placed(plan: &Plan, size: (u32, u32), matrix: &str, page: &str) -> Plan {
+    Plan { size, page: page.into(), content: format!("q {matrix} cm {} Q ", plan.content), ..plan.clone() }
+}
+
+#[test]
+fn sheets_of_another_size_or_turn_line_up_and_the_summary_says_so() {
+    let half = |p: &Plan| placed(p, (1192, 842), "0.5 0 0 0.5 0 0", "");
+    let result = verdict(&a_plan(), &half(&a_plan()));
+    assert_eq!(result.status, SheetStatus::Unchanged, "{result:?}");
+    let note = result.notes.join(" ");
+    assert!(note.contains("A1") && note.contains("A3") && note.contains("scaled"), "{note}");
+    let result = verdict(&a_plan(), &half(&plan("A-201", 500.0, "3451")));
+    assert_eq!(result.status, SheetStatus::Changed, "a digit on the smaller sheet: {result:?}");
+    // Drawn sideways and turned back for display.
+    let turned = |p: &Plan| placed(p, (A1.1, A1.0), "0 1 -1 0 1684 0", "/Rotate 90");
+    let result = verdict(&a_plan(), &turned(&a_plan()));
+    assert_eq!(result.status, SheetStatus::Unchanged, "{result:?}");
+    assert!(result.notes.join(" ").contains("rotation"), "{result:?}");
+    assert_eq!(verdict(&a_plan(), &turned(&plan("A-201", 503.0, "3450"))).status, SheetStatus::Changed);
+}
+
+#[test]
+fn a_sheet_of_another_shape_is_compared_over_all_of_both() {
+    for (what, size) in [("taller", (A1.0, A1.1 + 60)), ("shorter", (A1.0, A1.1 - 60)), ("a hair wider", (A1.0 + 1, A1.1))] {
+        // Drawn from the top left, where sheets are lined up.
+        let drop = i64::from(size.1) - i64::from(A1.1);
+        let new = |p: &Plan| placed(p, size, &format!("1 0 0 1 0 {drop}"), "");
+        let result = verdict(&a_plan(), &new(&a_plan()));
+        assert!(matches!(result.status, SheetStatus::Unchanged | SheetStatus::Changed) && result.overlay.is_some(), "{what}: {result:?}");
+        assert_eq!(result.notes.iter().any(|n| n.contains("size differs")), size.1 != A1.1, "{what}: {result:?}");
+        assert_eq!(verdict(&a_plan(), &new(&plan("A-201", 500.0, "3460"))).status, SheetStatus::Changed, "{what}");
+    }
+    // What the taller sheet adds is past the edge of the overlay, and is found all the same.
+    let taller = placed(&a_plan(), (A1.0, A1.1 + 60), "1 0 0 1 0 60", "").and("0 g 300 10 40 20 re f ");
+    let result = verdict(&a_plan(), &taller);
+    assert!(result.status == SheetStatus::Changed && result.notes.join(" ").contains("cut off"), "{result:?}");
+}
+
+#[test]
+fn differences_only_of_rounding_are_not_called_unchanged_but_said_to_be_tiny() {
+    let moved = a_plan().content.replacen("100 300 1700", "100.03 300 1700", 1);
+    let result = verdict(&a_plan(), &Plan { content: moved, ..a_plan() });
+    assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
+    assert!(result.notes.join(" ").contains("tiny"), "{result:?}");
+    let door = verdict(&a_plan(), &plan("A-201", 503.0, "3450"));
+    assert!(!door.notes.join(" ").contains("tiny"), "{door:?}");
+}
+
+/// `plan` with a picture of 8 by 8 grey points; `broken` says it is packed in a way it isn't.
+fn with_picture(broken: bool, x: u32) -> Plan {
+    let mut plan = a_plan().and(&format!("q 200 0 0 200 {x} 40 cm /Im Do Q "));
+    plan.resources = "/XObject << /Im 6 0 R >>".into();
+    let filter = if broken { "/Filter /JPXDecode" } else { "" };
+    let dict = format!("/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}");
+    plan.objects.push(pdfcraft_testkit::stream_obj(&dict, [90u8; 64]));
+    plan
+}
+
+#[test]
+fn a_sheet_with_something_that_cannot_be_shown_is_never_called_unchanged() {
+    // The broken picture leaves no mark, so the two look the same.
+    let result = verdict(&a_plan(), &with_picture(true, 100));
+    assert_eq!(result.status, SheetStatus::NotCompared, "{result:?}");
+    assert!(result.notes.join(" ").contains("picture"), "{result:?}");
+    assert_eq!(verdict(&with_picture(false, 100), &with_picture(false, 100)).status, SheetStatus::Unchanged);
+    assert_eq!(verdict(&with_picture(false, 100), &with_picture(false, 101)).status, SheetStatus::Changed);
+}
+
+#[test]
+fn text_that_differs_without_showing_is_left_for_a_person_to_check() {
+    let hidden = a_plan().and("BT 3 Tr /F1 9 Tf 300 200 Td (superseded) Tj ET ");
+    let result = verdict(&a_plan(), &hidden);
+    assert_eq!(result.status, SheetStatus::NotCompared, "{result:?}");
+    assert!(result.notes.join(" ").contains("text"), "{result:?}");
+}
+
+#[test]
+fn a_comment_added_since_is_a_change_the_overlay_cannot_show() {
+    let mut marked = a_plan();
+    marked.page = "/Annots [6 0 R]".into();
+    marked.objects = vec![
+        b"<< /Type /Annot /Subtype /Square /Rect [600 600 700 700] /C [1 0 0] /AP << /N 7 0 R >> >>".to_vec(),
+        pdfcraft_testkit::stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "1 0 0 RG 4 w 5 5 90 90 re S"),
+    ];
+    let result = verdict(&a_plan(), &marked);
+    assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
+    assert!(result.notes.join(" ").contains("comments"), "{result:?}");
+    // The same comment on both hides nothing else.
+    assert_eq!(verdict(&marked, &marked).status, SheetStatus::Unchanged);
+    let both = verdict(&marked, &Plan { content: plan("A-201", 503.0, "3450").content, ..marked.clone() });
+    assert!(both.status == SheetStatus::Changed && !both.notes.join(" ").contains("Only comments"), "{both:?}");
+}
+
+#[test]
+fn a_set_becomes_one_document_with_its_summary_first() {
+    let small = |number: &str, extra: &str| {
+        let content = format!("20 20 200 300 re S {extra} BT /F1 7 Tf 400 60 Td (DRAWING NUMBER) Tj 0 -20 Td ({number}) Tj ET");
+        Plan { size: (595, 842), content, ..a_plan() }
+    };
+    let old = vec![
+        small("A-101", "").file("ground.pdf"),
+        small("A-102", "").file("first.pdf"),
+        small("A-103", "").file("loft.pdf"),
+        file("notes.pdf", b"not a PDF at all".to_vec()),
+    ];
+    let new = vec![small("A-104", "").file("roof.pdf"), small("A-102", "50 50 9 9 re f").file("1st.pdf"), small("A-101", "").file("grd.pdf")];
+    let before: Vec<Vec<u8>> = old.iter().chain(&new).map(|f| f.bytes.to_vec()).collect();
+    let mut seen = Vec::new();
+    let job = job(old.clone(), new.clone());
+    let out = job
+        .run(|done, total| {
+            seen.push((done, total));
+            true
+        })
+        .unwrap();
+    let status = |name: &str| out.sheets.iter().find(|s| s.name == name).map(|s| s.status);
+    let expected = [
+        ("A-101", SheetStatus::Unchanged),
+        ("A-102", SheetStatus::Changed),
+        ("A-103", SheetStatus::Removed),
+        ("A-104", SheetStatus::Added),
+        ("notes.pdf", SheetStatus::NotCompared),
+    ];
+    for (name, wanted) in expected {
+        assert_eq!(status(name), Some(wanted), "{name}: {:?}", out.sheets);
+    }
+    // A sheet that seems added may be in the file nobody could read.
+    assert!(out.sheets.iter().find(|s| s.name == "A-104").unwrap().notes.join(" ").contains("could not be read"));
+    assert_eq!(before, old.iter().chain(&new).map(|f| f.bytes.to_vec()).collect::<Vec<_>>(), "the originals");
+    assert!(seen.windows(2).all(|p| p[0].0 <= p[1].0) && seen.last() == Some(&(4, 4)), "{seen:?}");
+
+    // Saved and opened again: the summary, then an overlay for each pair, found by bookmark and by layer.
+    let mut session = Session::new();
+    let id = session.open_new("Sets.pdf", out.bytes.clone()).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let id = session.open_new("Again.pdf", saved).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 3);
+    let words = page_words(&doc.bytes, 0);
+    for word in ["A-101", "Unchanged", "Changed", "Removed", "Added", "ground.pdf,", "1st.pdf,", "notes.pdf"] {
+        assert!(words.contains(word), "{word} in {words}");
+    }
+    let marks: Vec<(String, Option<usize>)> = doc.info.outline.iter().map(|o| (o.title.clone(), o.page)).collect();
+    assert_eq!(marks, [("Summary".into(), Some(0)), ("A-101".into(), Some(1)), ("A-102".into(), Some(2))]);
+    assert_eq!(out.sheets.iter().find(|s| s.name == "A-102").unwrap().overlay, Some(3));
+    let layers: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
+    assert!(layers.len() == 2 && layers[0].starts_with("Old") && layers[1].starts_with("New"), "{layers:?}");
+    // What only the new sheet draws is blue, as in a single overlay, and hiding the layer takes it away.
+    let shown = |visible: bool| {
+        let layers = doc.info.layers.iter().map(|l| (l.id.0 as i32, i32::from(l.id.1), visible || !l.name.starts_with("New"))).collect();
+        let config = pdfcraft_render::RenderConfig { layers: Arc::new(layers), ..Default::default() };
+        let page = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config).render(pdfcraft_render::RenderRequest {
+            page: 2,
+            scale: 1.0,
+            ..Default::default()
+        });
+        let at = ((842 - 54) * page.width as usize + 54) * 4;
+        [page.rgba[at], page.rgba[at + 1], page.rgba[at + 2]]
+    };
+    let blue = shown(true);
+    assert!(blue[2] > 150 && blue[0] < 130, "{blue:?}");
+    assert_eq!(shown(false), [255; 3]);
+}
+
+#[test]
+fn what_a_person_settled_is_what_is_compared() {
+    let (a, b, c) = (plan("A-1", 500.0, "1"), plan("A-2", 500.0, "2"), plan("A-3", 500.0, "3"));
+    let mut job = job(vec![a.file("a.pdf"), b.file("b.pdf")], vec![c.file("c.pdf"), b.file("b2.pdf")]);
+    let row = job.pairing.rows().iter().position(|r| r.old == Some(1) && r.new == Some(1)).unwrap();
+    job.pairing.set_included(row, false);
+    assert!(job.pairing.pair(0, 0));
+    let out = job.run(|_, _| true).unwrap();
+    let line = |name: &str| out.sheets.iter().find(|s| s.name == name).unwrap();
+    assert_eq!((line("A-3").status, line("A-2").status), (SheetStatus::Changed, SheetStatus::LeftOut));
+    assert!(line("A-3").notes.join(" ").contains("A-1") && line("A-2").overlay.is_none(), "{:?}", out.sheets);
+}
+
+#[test]
+fn sheets_with_one_number_or_none_are_neither_paired_nor_called_added_or_removed() {
+    let blank = Plan { content: "10 10 90 90 re S".into(), ..a_plan() };
+    let two = a_plan();
+    let out = compared(vec![two.file("one.pdf"), two.file("other.pdf"), blank.file("scan.pdf")], vec![two.file("new.pdf")]);
+    assert!(out.sheets.len() == 4 && out.sheets.iter().all(|s| s.status == SheetStatus::NotCompared && !s.notes.is_empty()), "{:?}", out.sheets);
+}
+
+#[test]
+fn a_file_that_forbids_copying_says_so_and_the_rest_is_compared() {
+    let locked = |plan: &Plan| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(plan.build())).unwrap();
+        let protection =
+            crate::Protection { permissions_password: Some("boss".into()), changes: crate::Changes::AnyExceptExtract, ..Default::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [8; 32],
+        })
+        .unwrap();
+        pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+    };
+    let other = plan("A-202", 500.0, "1");
+    let old = vec![file("locked.pdf", locked(&a_plan())), other.file("b.pdf")];
+    let out = compared(old.clone(), vec![a_plan().file("a.pdf"), other.file("b.pdf")]);
+    assert_eq!(out.sheets.iter().map(|s| s.status).collect::<Vec<_>>(), [SheetStatus::NotCompared, SheetStatus::Unchanged], "{:?}", out.sheets);
+    assert!(out.sheets[0].notes.join(" ").contains("copying"), "{:?}", out.sheets[0]);
+    let mut opened = old;
+    opened[0].password = Some("boss".into());
+    assert_eq!(compared(opened, vec![a_plan().file("a.pdf")]).sheets[0].status, SheetStatus::Unchanged);
+}
+
+#[test]
+fn numbers_come_from_sideways_title_blocks_labels_bookmarks_and_file_names() {
+    let sideways = Plan { content: "BT /F1 7 Tf 0 1 -1 0 2300 1200 Tm (DRAWING NUMBER) Tj 0 -24 Td /F1 18 Tf (S-301) Tj ET".into(), ..a_plan() };
+    let blank = Plan { content: "10 10 90 90 re S".into(), ..a_plan() };
+    let set = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /PageLabels << /Nums [0 << /P (M-401) >> 1 << /S /D >>] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 500 400] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>")
+        .obj("<< /Title (M-402 Risers) /Parent 5 0 R /Dest [4 0 R /Fit] >>");
+    let set = read(vec![sideways.file("a.pdf"), blank.file("E-501 Lighting rev C.pdf"), file("services.pdf", set.build())]);
+    let found: Vec<_> = set.sheets.iter().map(|s| s.number.as_ref().map(|n| (n.number.as_str(), n.source))).collect();
+    let expected = [
+        ("S-301", NumberSource::TitleBlock),
+        ("E-501", NumberSource::FileName),
+        ("M-401", NumberSource::PageLabel),
+        ("M-402", NumberSource::Bookmark),
+    ];
+    assert_eq!(found, expected.map(Some));
+    assert_eq!(set.place(3), Some(("services.pdf", 2)));
+}
+
+#[test]
+fn stopping_keeps_nothing() {
+    let files = || vec![a_plan().file("a.pdf")];
+    assert_eq!(read_set(files(), |_, _| false).unwrap_err(), EditError::Cancelled);
+    let job = job(files(), files());
+    for after in [0, 1, 2] {
+        let mut asked = 0;
+        let stopped = job.run(|_, _| {
+            asked += 1;
+            asked <= after
+        });
+        assert_eq!(stopped.unwrap_err(), EditError::Cancelled, "after {after}");
+    }
+}
+
+#[test]
+fn a_long_set_is_one_document_that_shares_what_its_sheets_share() {
+    // One file with forty sheets that share a picture, against itself.
+    let sheets = 40;
+    let kids: Vec<String> = (0..sheets).map(|i| format!("{} 0 R", 5 + i * 2)).collect();
+    let noise: Vec<u8> = (0..60_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{}] /Count {sheets} /MediaBox [0 0 400 300] >>", kids.join(" ")))
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .stream("/Type /XObject /Subtype /Image /Width 300 /Height 200 /ColorSpace /DeviceGray /BitsPerComponent 8", &noise);
+    for i in 0..sheets {
+        let resources = "/Resources << /Font << /F1 3 0 R >> /XObject << /Im 4 0 R >> >>";
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R {resources} >>", 6 + i * 2))
+            .stream("", format!("q 90 0 0 60 10 200 cm /Im Do Q BT /F1 7 Tf 200 60 Td (DRAWING NUMBER) Tj 0 -20 Td (A-{}) Tj ET", 100 + i));
+    }
+    let set = || vec![file("set.pdf", pdf.build())];
+    let out = compared(set(), set());
+    assert_eq!(out.count(SheetStatus::Unchanged), sheets);
+    // Two copies of the picture (one of each set) and not eighty.
+    assert!(out.bytes.len() < noise.len() * 6, "{}", out.bytes.len());
+    let mut session = Session::new();
+    let id = session.open_new("Sets.pdf", out.bytes).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.info.outline.len(), sheets + 1);
+    // Every line of the summary leads to its overlay.
+    let first = doc.info.outline[1].page.unwrap();
+    assert_eq!(doc.info.pages.len(), first + sheets);
+}
+
+#[test]
+fn damaged_and_empty_sets_are_answered_not_crashed_on() {
+    let out = compared(Vec::new(), Vec::new());
+    assert!(out.sheets.is_empty());
+    let cut = a_plan().build();
+    let junk: Vec<SetFile> =
+        [cut[..cut.len() / 2].to_vec(), Vec::new(), b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 1 0 R >>".to_vec(), vec![0xff; 4096]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, bytes)| file(&format!("{i}\u{0}\u{202e}.pdf"), bytes))
+            .collect();
+    let out = compared(junk, vec![a_plan().file("a.pdf")]);
+    assert!(out.count(SheetStatus::Unchanged) == 0 && out.count(SheetStatus::Added) <= 1, "{:?}", out.sheets);
+    let mut bad = job(Vec::new(), Vec::new());
+    bad.options.old_colour = [f64::NAN, 0.0, 0.0];
+    assert!(bad.run(|_, _| true).is_err());
+}
