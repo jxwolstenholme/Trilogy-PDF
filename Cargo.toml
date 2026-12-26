@@ -59,6 +59,8 @@ craft-wordmodel = { git = "https://github.com/storytold/craft-libs", version = "
 craft-pptx = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 craft-opc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+# Excel workbooks: the table export and any other worksheet the app writes (`pdfcraft_export::xlsx`).
+craft-xlsx = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 # Shared MCP stdio framing and JSON-RPC 2.0 envelopes (storytold/craft-libs#778).
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 craft-jsonrpc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
