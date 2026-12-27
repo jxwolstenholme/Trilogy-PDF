@@ -647,6 +647,28 @@ fn a_table_over_pages_is_joined_without_its_repeated_heading() {
 }
 
 #[test]
+fn a_sub_heading_under_the_headings_does_not_stop_pages_joining() {
+    let page = |n: usize, sub: Option<&str>| {
+        let mut d = Draw::default();
+        let mut y = 50.0;
+        d.text(50.0, y, 10.0, "Unit").right(200.0, y, 10.0, "Rent");
+        for name in sub.into_iter().chain(["Shop", "Store", "Yard"]) {
+            y += 20.0;
+            d.text(50.0, y, 10.0, name);
+            if Some(name) != sub {
+                d.right(200.0, y, 10.0, "£900");
+            }
+        }
+        let ys: Vec<f64> = (0..=((y - 50.0) / 20.0) as usize + 1).map(|i| 45.0 + 20.0 * i as f64).collect();
+        d.grid(&[45.0, 120.0, 205.0], &ys);
+        find(n, &d.page).tables
+    };
+    let j = joined(&[page(0, Some("Retail")), page(1, None)].concat(), true);
+    assert_eq!((j.len(), j[0].headings, j[0].repeated), (1, 1, 1));
+    assert_eq!(j[0].rows.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["Unit", "Retail", "Shop", "Store", "Yard", "Shop", "Store", "Yard"]);
+}
+
+#[test]
 fn only_a_table_under_the_same_headings_is_joined() {
     let table = |page: usize, rows: &[[&str; 3]], headings: usize| Table {
         page,

@@ -529,7 +529,7 @@ fn split_rows(lines: &[TextLine], columns: &[Column], words: &[Word], h: f64) ->
     for (i, l) in lines.iter().enumerate() {
         let joins = rows.last().is_some_and(|row| {
             let members = || row.iter().filter_map(|&p| lines.get(p));
-            let Some(prev) = members().last() else { return false };
+            let Some(prev) = members().next_back() else { return false };
             // What each piece of this line stands under in the row so far.
             let mut under: Vec<(usize, &Chunk, &TextLine, &Chunk)> = Vec::new();
             for (c, piece) in l.pieces() {

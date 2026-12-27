@@ -34,7 +34,7 @@ pub(crate) fn number(text: &str) -> Option<Number> {
     // The signs before the digits, each at most once: a currency sign, a minus, a bracket.
     loop {
         let mut chars = s.chars();
-        let Some(first) = chars.next() else { return None };
+        let first = chars.next()?;
         match first {
             '£' | '€' | '$' if unit == Unit::Plain => {
                 unit = match first {

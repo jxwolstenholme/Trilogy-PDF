@@ -173,13 +173,19 @@ fn has_figure(row: &[String]) -> bool {
     row.iter().any(|t| value::is_figure(t) && !value::is_year(t))
 }
 
-/// How many of the first rows are headings: those above the first row with a figure.
+/// How many of the first rows are headings: those above the first row with a figure, but not a
+/// sub-heading of the rows under it.
 fn headings(rows: &[Vec<String>]) -> usize {
     const MOST: usize = 4;
-    match rows.iter().position(|r| has_figure(r)) {
+    let above = match rows.iter().position(|r| has_figure(r)) {
         Some(n) => n.min(MOST),
         None => usize::from(rows.len() > 1),
-    }
+    };
+    let sub_heading = |r: &&Vec<String>| r.iter().skip(1).all(String::is_empty);
+    let above = rows.get(..above).unwrap_or_default();
+    let under = above.iter().rev().take_while(sub_heading).count();
+    // A lone title is the only heading there is.
+    if under < above.len() { above.len() - under } else { above.len() }
 }
 
 fn filled(grid: &Grid) -> usize {

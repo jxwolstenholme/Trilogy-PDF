@@ -220,7 +220,7 @@ fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
     let mut draw = false;
     Stack::new().fill_width().show(ui, |ui, _| {
         if choices.boxes.is_empty() {
-            let range = PageRangeOptions::new(tl!("Pages"), choices.range.clone(), view.count).choices(PageRangeChoices::CurrentFromTo);
+            let range = PageRangeOptions::new(tl!("Pages"), choices.range, view.count).choices(PageRangeChoices::CurrentFromTo);
             if let Some(next) = range.current(view.page).show(ui).changed {
                 choices.range = next;
             }
