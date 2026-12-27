@@ -180,6 +180,45 @@ impl Automation {
         });
         self.apply(a, on_layer(a, edit)?)
     }
+    /// The room round a point: what it measures, or with `add` the area itself.
+    pub(crate) fn measurement_room(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let [x, y] = a.nums::<2>("at")?.ok_or_else(|| ToolError::InvalidArgs("at must be [x, y], a point inside the room".into()))?;
+        let doc = self.doc(a)?;
+        let at = doc.measurement_to_user(page, [x, y]).map_err(failed)?;
+        let defaults = measure::rooms::Options::default();
+        let given = a.opt_num("gap")?;
+        let gap = match given {
+            // In the scale's own unit, as every length is.
+            Some(gap) => gap * doc.measurement_scale(page, at).map(|s| measure::rooms::metres(&s)).map_err(failed)?,
+            None => defaults.gap,
+        };
+        let single_lines = a.opt_bool("single_lines")?.unwrap_or(defaults.single_lines);
+        let cut_out = a.opt_bool("cut_out")?.unwrap_or(false);
+        let deduct = a.opt_bool("deduct")?.unwrap_or(false);
+        let style = measure_style(a, Kind::Area)?;
+        let found = doc.room_job(page, at, measure::rooms::Options { gap, single_lines }, None)().found.map_err(failed)?;
+        let reading = found.reading(cut_out, deduct).map_err(failed)?;
+        let shown = |ring: &[measure::Point]| ring.iter().map(|p| doc.measurement_to_view(page, *p).map_err(failed)).collect::<Result<Vec<_>>>();
+        let room = &found.room;
+        let about = json!({
+            "points": shown(&room.outline)?,
+            "shapes": room.shapes.iter().map(|s| shown(s)).collect::<Result<Vec<_>>>()?,
+            "openings": room.openings.iter().map(|o| shown(o)).collect::<Result<Vec<_>>>()?,
+            "single_lines": room.single_lines,
+            "crossed": room.crossed,
+            "reading": reading,
+        });
+        if !a.opt_bool("add")?.unwrap_or(false) {
+            return Ok(json!({"added":false,"room":about}));
+        }
+        let edit =
+            found.edit(cut_out, deduct, style, a.opt_str("label")?.unwrap_or(""), a.opt_str("author")?.unwrap_or(super::comments::DEFAULT_AUTHOR));
+        let mut out = self.apply(a, on_layer(a, edit)?)?;
+        out["added"] = json!(true);
+        out["room"] = about;
+        Ok(out)
+    }
     pub(crate) fn measurement_info(&self, a: &Args) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance"))

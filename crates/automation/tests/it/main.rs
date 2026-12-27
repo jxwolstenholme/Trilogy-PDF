@@ -19,6 +19,7 @@ mod hostile_args;
 mod image_opacity;
 mod link_javascript;
 mod list_selection;
+mod measure_room;
 mod model_3d;
 mod model_render;
 mod office;
