@@ -676,6 +676,63 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "page", "path"],
             )),
+        t("stamp_words", "Add a stamp of words", "Stamp words of your own in a coloured frame, centred at at [x, y] (points from the top-left of the displayed page), upright as the page is displayed. show_name, show_date and show_time (all true unless given) add a line with the author, the date and the time now. A colour too pale to read is darkened. Undoable.")
+            .cmd("comment.stamp.words")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "at": point(),
+                    "words": { "type": "string", "minLength": 1, "maxLength": 60 },
+                    "color": color(),
+                    "show_name": { "type": "boolean" },
+                    "show_date": { "type": "boolean" },
+                    "show_time": { "type": "boolean" },
+                    "author": { "type": "string" },
+                }),
+                &["doc", "page", "at", "words"],
+            )),
+        t("stamp_set_list", "List a stamp set", "The stamps in a stamp set file (Add a stamp ▸ Save stamp set…): each one's category, name and kind (words or picture) and what it adds when it is placed. A damaged, oversized or unknown file is refused with the reason.")
+            .ro()
+            .with(schema(json!({ "path": { "type": "string" } }), &["path"])),
+        t("stamp_set_save", "Save a stamp set", "Write a stamp set file that Add a stamp ▸ Load stamp set… and stamp_set_place read: the stamps of the set files at paths, then stamps. Each of stamps is words (words, color, show_name, show_date, show_time as in stamp_words) or a picture (path: a PDF page, file_page default 1, or an image of at most 4 MB; name; line, as in stamp_custom), under a category. A stamp given twice is written once. At most 200 stamps and 22 MB of pictures.")
+            .cmd("comment.stamp.save_set")
+            .with(schema(
+                json!({
+                    "out": path_arg(),
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "stamps": { "type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "words": { "type": "string", "minLength": 1, "maxLength": 60 },
+                            "color": color(),
+                            "show_name": { "type": "boolean" },
+                            "show_date": { "type": "boolean" },
+                            "show_time": { "type": "boolean" },
+                            "category": { "type": "string" },
+                            "path": { "type": "string" },
+                            "name": { "type": "string" },
+                            "file_page": { "type": "integer", "minimum": 1 },
+                            "line": { "type": "string", "maxLength": 200 },
+                        },
+                        "additionalProperties": false,
+                    } },
+                }),
+                &["out"],
+            )),
+        t("stamp_set_place", "Add a stamp from a set", "Place the stamp called name (and category, if two share the name) from the stamp set file at path, centred at at [x, y] (points from the top-left of the displayed page), with its line filled in now. Undoable.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "at": point(),
+                    "path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "category": { "type": "string" },
+                    "author": { "type": "string" },
+                }),
+                &["doc", "page", "at", "path", "name"],
+            )),
         t("model_add", "Add a 3D model", "Add a 3D model (Acrobat: Rich Media ▸ Add 3D): the U3D or PRC file at path, recognised by its first bytes, as a 3D annotation in rect [x0, y0, x1, y1] (points from the top-left of the displayed page; each side 1–14400 pt; at most 256 MiB). Its poster, what prints and what readers show until the model is activated, is the picture at poster (a PDF page, poster_page default 1, or an image) fitted inside rect keeping its shape and centred; without poster, a frame labelled \"3D model\". activation: click (default), page_open or page_visible. name is its description (default: the file name). No views are added: readers open the model on its own default view. Undoable.")
             .with(schema(
                 json!({
@@ -1044,7 +1101,7 @@ pub fn tools() -> Vec<ToolDef> {
             "comment_add",
             "Add a comment",
             "Add a comment as Acrobat's commenting tools do. Geometry is in points with the origin at the top-left of the displayed page, y down (as in page_render images at 72 dpi and text_find rects). \
-             note: `at` [x, y] (icon top-left). stamp: `at` [x, y] (its centre) and `stamp`: approved, completed, confidential, draft, final, for comment, for public release, information only, not approved, not for public release, preliminary results, void, accepted, initial here, rejected, sign here, witness; dynamic: true for the dynamic approved/confidential/received/reviewed/revised stamps with a By … at … line. highlight/underline/strikeout/squiggly: `find` (text on the page to mark; every match with all: true) or `quads`. \
+             note: `at` [x, y] (icon top-left). stamp: `at` [x, y] (its centre) and `stamp`: approved, completed, confidential, draft, final, for comment, for public release, information only, not approved, not for public release, preliminary results, void, accepted, initial here, rejected, sign here, witness; dynamic: true for the dynamic approved/confidential/received/reviewed/revised stamps with a By … at … line; stamp_group: \"trilogy\" for the company's approved, approved with comments, revise and resubmit, for information, superseded, draft, received and paid, which all carry that line. highlight/underline/strikeout/squiggly: `find` (text on the page to mark; every match with all: true) or `quads`. \
              rectangle/oval/textbox: `rect` [x0, y0, x1, y1]. line/arrow: `from`, `to`. Optional `endings` (two names: start, end) for a line, arrow or polyline, or one name for a callout: None, Square, Circle, Diamond, OpenArrow, ClosedArrow, Butt, ROpenArrow, RClosedArrow, Slash. An arrow without endings is None then OpenArrow. ink: `strokes` [[[x, y], …], …]. \
              polygon/cloud/polyline (connected lines): `points` [[x, y], …]. callout: `rect` (its text box), `to` (the point the arrow touches), optional `knee`. caret (inserted text): `at`, the insertion point on the baseline. replace (Replace Text): `find` or `quads` like highlight, `contents` the replacement. attachment: `path` (the file), `at`, optional `icon` (PushPin, Paperclip, Graph, Tag). Undoable. Thai in a text box or callout is drawn from Trilogy PDF's built-in Thai face (a build without one refuses it). Other text a text box, callout or stamp draws in the standard fonts that they can't draw (Chinese, Greek) is saved as typed and drawn as `?`; `warnings` in the result says so.",
         )
@@ -1067,6 +1124,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "quads": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 8, "maxItems": 8 } },
                 "stamp": { "type": "string" },
                 "dynamic": { "type": "boolean" },
+                "stamp_group": { "type": "string", "enum": ["trilogy"] },
                 "strokes": { "type": "array", "items": { "type": "array", "items": point() } },
                 "icon": { "type": "string", "description": "note: Comment, Note, Help, Insert, Key, NewParagraph, Paragraph (the standard names), Check, Circle, Cross, CrossHairs, Star, RightArrow, UpArrow; attachment: PushPin, Paperclip, Graph, Tag." },
                 "color": color(),
