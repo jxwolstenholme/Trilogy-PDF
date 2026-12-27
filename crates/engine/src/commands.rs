@@ -370,6 +370,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("form.clear", "Clear form", EDIT, None, FillForms, "eraser"),
     c("comment.flatten", "Flatten comments", None, None, HasComments, "layers"),
     c("comment.import", "Import comments…", None, None, Import, "file-input"),
+    c("comment.merge", "Merge marked-up copies…", None, None, Annotate, "copy-plus"),
     c("comment.stamp", "Add a stamp", None, None, Annotate, "stamp"),
     c("comment.export", "Export all comments to data file…", None, None, HasCommentsCopying, "file-output"),
     c("comment.hide_all", "Hide all comments", None, None, Document, "eye_off"),

@@ -52,6 +52,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
         | Edit::PasteComments { .. }
+        | Edit::MergeMarkups(_)
         | Edit::AddCustomStamp { .. }
         | Edit::AddModel3d { .. }
         | Edit::DeleteAnnotation { .. }
@@ -796,6 +797,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
+        }
+        Edit::MergeMarkups(request) => {
+            let meta = cx.meta();
+            if crate::merge::merge_into(doc, request, &meta, &mut |_, _| true)?.added == 0 {
+                return Err(pdfcraft_xfdf::DataError::NothingImported.into());
+            }
         }
         Edit::PasteComments { xfdf, page, offset } => {
             // Names from the edit's own id generator: unique to this paste within the document.
