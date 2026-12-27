@@ -6469,6 +6469,7 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-geom",
  "pdfcraft-model",
+ "pdfcraft-testkit",
  "proptest",
  "thiserror 2.0.21",
 ]

@@ -9690,6 +9690,18 @@ evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_int
 notes = "Two revisions tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
 
 [[feature]]
+id = "misc.merge-markups"
+title = "Merge several people's marked-up copies into one drawing"
+area = "N"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["comment.merge"]
+tools = ["comments_merge"]
+evidence = ["crates/organize/src/merge/tests.rs::a_copy_gives_what_is_new_with_its_author_date_colour_replies_and_statuses", "crates/organize/src/merge/tests.rs::merging_the_same_copy_again_adds_nothing", "crates/organize/src/merge/tests.rs::layers_of_one_name_become_one_and_others_come_along", "crates/engine/src/merge_tests.rs::a_copy_is_merged_as_one_step_with_its_layer_measurement_group_reply_and_status", "crates/engine/src/merge_tests.rs::a_colour_for_each_person_is_theirs_alone_and_only_on_what_is_merged", "crates/engine/src/merge_tests.rs::a_restricted_drawing_refuses_and_a_signed_one_keeps_its_signature", "crates/organize/src/merge/tests.rs::recoloured_in_the_copy_or_on_both_sides_a_comment_is_still_the_same", "crates/organize/src/merge/tests.rs::comments_that_a_damaged_copy_lost_are_counted_and_the_damage_is_told", "crates/engine/src/merge_tests.rs::a_merge_warns_whenever_it_makes_a_signature_invalid_and_only_then", "crates/engine/src/merge_tests.rs::a_copy_that_shows_other_sheets_is_doubted_and_a_good_one_never_is", "crates/automation/tests/it/comments_merge.rs::copies_are_previewed_merged_once_and_undone_together", "crates/ui-egui/tests/it/merge_markups.rs::copies_are_counted_then_merged_in_one_undo_step", "crates/ui-egui/tests/it/merge_markups.rs::a_copy_with_other_pages_waits_for_the_persons_word"]
+notes = "Each copy's comments, measurements, replies and statuses go to the same page number in one undo step; what the drawing has is skipped, a version changed in a copy is kept beside it, and what can't come is listed with the reason. A preview counts comments per person first and holds back copies whose pages differ. A damaged copy, one that shows other sheets, and a merge that makes a signature invalid are warned of before. Matching is by page number and position only: a comment is not moved to follow content that shifted, and a comment deleted in a copy is not deleted from the drawing."
+
+[[feature]]
 id = "misc.compare-side-by-side"
 title = "Side-by-side compare view with synchronised scrolling"
 area = "N"

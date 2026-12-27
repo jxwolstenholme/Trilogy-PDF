@@ -317,6 +317,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 title: "Review",
                 items: &[
                     item("Comment list", "message-square-text", "comment.list", Ready),
+                    item("Merge marked-up copies", "copy-plus", "comment.merge", Ready),
                     item("Flatten comments", "layers", "comment.flatten", Ready),
                 ],
             },

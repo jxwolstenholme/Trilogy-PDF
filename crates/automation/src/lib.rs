@@ -29,6 +29,7 @@ mod links;
 pub mod mcp;
 mod measure;
 mod measure_groups;
+mod merge_markups;
 mod model3d;
 mod model_render;
 mod ocr_engines;

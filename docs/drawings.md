@@ -92,6 +92,32 @@ The result is a new PDF. Lines on both drawings turn dark; what stays in the old
 
 To compare the words in two documents instead, use **Compare files › Select files to compare**.
 
+## Merge everyone's markups
+
+When several people have each marked up their own copy of a drawing, you can bring all of it into one.
+
+1. Open the drawing that should receive the markups, then choose **Add comments › Merge marked-up copies**. It is also in the Comments panel's **More options** menu.
+2. Tick the copies that are open, or choose **Add files…**. Under each copy you see how many comments each person made. A reply or a status counts as a comment; a group counts as one, as it does in the Comments panel.
+3. Turn on **A colour for each person** if you want to tell people apart. The list shows who has which colour. It changes only what is being merged; highlights stay light enough to read through.
+4. Choose **Merge**. One **Undo** takes all of it out again.
+
+Everyone's name, dates, text, layers and measurements come along, and layers with the same name become one. A comment the drawing already has is skipped, so you can merge a copy again when someone has added to it. If someone changed a comment the drawing already has, both versions are kept and the window says so.
+
+- A copy with another number of pages, or pages of another size, gets a warning and is left out until you tick **Merge … all the same**. Each comment goes to the page with the same number and to the same place on it, so check those pages afterwards.
+- Some programs save comments without a name or the date they were made. If such a comment was changed in one copy, its reply can come in twice: once under each version. Two versions whose colour or opacity differs by half a percent or less count as the same.
+- Some programs may remove the notes this app keeps about merged comments. If copies go round through such a program, leave **A colour for each person** off, or comments may come in again as changed versions.
+- A copy with the same number and size of pages can still be the wrong one. If its pages look reordered, or their text is not the drawing's, the window says so and lists the pages. It checks the first 100 pages that have comments, and it can't tell for scans and pages with almost no text. Another sheet of the same project with the same title block may not be noticed either, as most of its text is the same: check the sheet number. The copy is merged unless you untick it.
+- A damaged copy is repaired as far as it can be, and the window says that comments may be missing. Those the file still lists but no longer holds are counted as not brought in. Ask for the copy again if you can.
+- Anything that can't be brought in is counted and listed with the reason.
+- Form fields, links and signatures in the copies are ignored.
+- Deleting a comment in a copy does not delete it from your drawing.
+- A copy that needs a password has to be open first; then tick it in the list.
+- You can merge up to 50 copies at a time, 1 GB together.
+
+The same rules apply as when you add a comment yourself: a drawing whose security settings don't allow comments can't be merged into, and a drawing with an ordinary signature keeps it valid when you add comments. Some merges do make a signature invalid: a copy that brings a layer or a measurement group the drawing doesn't have, and any comment at all when the drawing is certified to allow no changes, or form filling only. The window then warns you beside the **Merge** button before you merge. It doesn't stop you, and **Undo** brings the signature back.
+
+A copy whose security settings forbid copying text or pages can still be merged, as with **Import comments**.
+
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign`, `doc_overlay` and `comments_merge`. See [the tool reference](../crates/automation/README.md).

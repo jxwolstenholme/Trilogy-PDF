@@ -849,3 +849,44 @@ fn a_stored_fraction_group_is_written_without_decimal_places() {
         assert_eq!(matches!(plan.get(b"Frac"), Some(Object::Ref(_))), !extra.is_empty(), "the stored reference is kept");
     }
 }
+
+/// The annotation of the measurement at `at`.
+fn annotation(d: &Document, at: At) -> ObjRef {
+    on_pages(d).measurements.into_iter().find(|(_, a)| *a == at).map(|(r, _)| r).unwrap()
+}
+
+#[test]
+fn measurements_copied_from_another_document_keep_their_groups_by_name() {
+    let mut src = doc("", &[]);
+    let (a, b, c) = (measure(&mut src, 10.0), measure(&mut src, 20.0), measure(&mut src, 30.0));
+    let (site, extra) = (add_group(&mut src, "Site plan"), add_group(&mut src, "Extra"));
+    apply(&mut src, &GroupEdit::Assign { group: site, members: vec![a] }, &meta()).unwrap();
+    apply(&mut src, &GroupEdit::Assign { group: extra, members: vec![b] }, &meta()).unwrap();
+    // The copies: the same measurements drawn here, after one this document had.
+    let mut dst = doc("", &[]);
+    add_group(&mut dst, "Mine");
+    let here = add_group(&mut dst, "SITE PLAN");
+    measure(&mut dst, 5.0);
+    let copies = [measure(&mut dst, 10.0), measure(&mut dst, 20.0), measure(&mut dst, 30.0)];
+    let pairs: Vec<_> = [a, b, c].iter().zip(copies).map(|(s, d)| (annotation(&src, *s), annotation(&dst, d))).collect();
+    assert_eq!(carry(&mut dst, &src, &pairs, &meta()), Carried { grouped: 2, left_out: 0 });
+    let dst = reopen(&dst);
+    let of = |name: &str| groups(&dst).groups.into_iter().find(|g| g.name == name).map(|g| (g.id, g.members)).unwrap();
+    assert_eq!(of("SITE PLAN"), (here, vec![copies[0]]));
+    assert_eq!(of("Extra").1, vec![copies[1]]);
+    assert_eq!(members(&dst, DEFAULT_GROUP).len(), 2);
+}
+
+#[test]
+fn groups_that_cannot_be_changed_here_leave_copied_measurements_out_and_say_so() {
+    let mut src = doc("", &[]);
+    let a = measure(&mut src, 10.0);
+    let g = add_group(&mut src, "Plan");
+    apply(&mut src, &GroupEdit::Assign { group: g, members: vec![a] }, &meta()).unwrap();
+    let mut dst = doc("/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 9999 >> >> >>", &[]);
+    let b = measure(&mut dst, 10.0);
+    let before = dst.get(dst.root().unwrap());
+    let pairs = [(annotation(&src, a), annotation(&dst, b))];
+    assert_eq!(carry(&mut dst, &src, &pairs, &meta()), Carried { grouped: 0, left_out: 1 });
+    assert_eq!(dst.get(dst.root().unwrap()), before);
+}
