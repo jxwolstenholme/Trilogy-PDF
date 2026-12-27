@@ -1,0 +1,129 @@
+//! `comments_merge`: marked-up copies merged into the open drawing, from files and open documents.
+
+use std::path::{Path, PathBuf};
+
+use pdfcraft_automation::{Automation, Content};
+use pdfcraft_testkit::Pdf;
+use serde_json::{Value, json};
+
+fn folder(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pdfcraft-comments-merge-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("plan.pdf"), drawing(1)).unwrap();
+    std::fs::write(d.join("two.pdf"), drawing(2)).unwrap();
+    d
+}
+
+fn drawing(pages: usize) -> Vec<u8> {
+    let kids: String = (3..3 + pages).map(|i| format!("{i} 0 R ")).collect();
+    Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} /MediaBox [0 0 400 300] >>"))
+        .objs(vec!["<< /Type /Page /Parent 2 0 R >>"; pages])
+        .build()
+}
+
+fn auto(dir: &Path) -> Automation {
+    Automation::new().with_root(dir).unwrap().with_clock(|| 1_800_000_000)
+}
+
+fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
+    match a.call(tool, &args) {
+        Ok(mut c) => match c.remove(0) {
+            Content::Json(v) => v,
+            other => panic!("{tool}: expected JSON, got {other:?}"),
+        },
+        Err(e) => panic!("{tool} {args}: {e}"),
+    }
+}
+
+fn open(a: &mut Automation, path: &str) -> u64 {
+    ok(a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap()
+}
+
+/// `from` with a note by each of `people`, saved as `name`.
+fn reviewed(dir: &Path, from: &str, name: &str, people: &[&str]) {
+    let mut a = auto(dir);
+    let doc = open(&mut a, from);
+    for (i, who) in people.iter().enumerate() {
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "note", "at": [20 + 40 * i, 20], "contents": format!("by {who}"), "author": who }),
+        );
+    }
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": name }));
+}
+
+fn comments(a: &mut Automation, doc: u64) -> usize {
+    ok(a, "comment_list", json!({ "doc": doc }))["comments"].as_array().unwrap().len()
+}
+
+#[test]
+fn copies_are_previewed_merged_once_and_undone_together() {
+    let dir = folder("flow");
+    reviewed(&dir, "plan.pdf", "ana.pdf", &["Ana", "Ana"]);
+    reviewed(&dir, "plan.pdf", "ben.pdf", &["Ben"]);
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "plan.pdf");
+    let request = |preview: bool| json!({ "doc": doc, "paths": ["ana.pdf", "ben.pdf"], "colors": true, "preview": preview });
+    let seen = ok(&mut a, "comments_merge", request(true));
+    assert_eq!((seen["added"].as_u64(), seen["preview"].as_bool()), (Some(3), Some(true)), "{seen}");
+    assert_eq!(seen["copies"][0]["people"][0]["author"], "Ana");
+    assert_eq!(seen["copies"][0]["people"][0]["markups"], 2);
+    assert_eq!(comments(&mut a, doc), 0, "a preview changes nothing");
+    let done = ok(&mut a, "comments_merge", request(false));
+    assert_eq!((&done["added"], &done["copies"], &done["colors"]), (&seen["added"], &seen["copies"], &seen["colors"]));
+    let colours: Vec<_> = done["colors"].as_array().unwrap().iter().map(|c| c["color"].as_str().unwrap().to_owned()).collect();
+    assert!(colours.len() == 2 && colours[0] != colours[1], "{colours:?}");
+    let again = ok(&mut a, "comments_merge", request(false));
+    assert_eq!((again["added"].as_u64(), again["duplicates"].as_u64()), (Some(0), Some(3)));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "merged.pdf" }));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(comments(&mut a, doc), 0);
+    let saved = open(&mut a, "merged.pdf");
+    assert_eq!(comments(&mut a, saved), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_open_copy_with_other_pages_waits_for_a_decision() {
+    let dir = folder("differs");
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "plan.pdf");
+    let other = open(&mut a, "two.pdf");
+    for page in [1, 2] {
+        ok(&mut a, "comment_add", json!({ "doc": other, "page": page, "type": "note", "at": [20, 20], "contents": "x", "author": "Ana" }));
+    }
+    let held = ok(&mut a, "comments_merge", json!({ "doc": doc, "others": [other] }));
+    assert_eq!((held["added"].as_u64(), held["copies"][0]["status"].as_str()), (Some(0), Some("held_back")), "{held}");
+    assert_eq!(held["copies"][0]["differs"]["pages"], 2);
+    let done = ok(&mut a, "comments_merge", json!({ "doc": doc, "others": [other], "include_different": true }));
+    assert_eq!((done["added"].as_u64(), done["refused"].as_u64()), (Some(1), Some(1)), "{done}");
+    assert_eq!(done["refused_comments"][0]["page"], 2);
+    assert!(done["refused_comments"][0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_cannot_be_merged_is_said() {
+    let dir = folder("refuses");
+    std::fs::write(dir.join("junk.pdf"), b"no pdf").unwrap();
+    reviewed(&dir, "plan.pdf", "ana.pdf", &["Ana"]);
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "plan.pdf");
+    let mixed = ok(&mut a, "comments_merge", json!({ "doc": doc, "paths": ["junk.pdf", "ana.pdf"] }));
+    assert_eq!((mixed["copies"][0]["status"].as_str(), mixed["added"].as_u64()), (Some("unusable"), Some(1)), "{mixed}");
+    for bad in [
+        json!({ "doc": doc }),
+        json!({ "doc": doc, "others": [doc] }),
+        json!({ "doc": doc, "others": [999] }),
+        json!({ "doc": doc, "paths": ["missing.pdf"] }),
+        json!({ "doc": doc, "paths": ["ana.pdf"], "passwords": [] }),
+        json!({ "doc": doc, "paths": vec!["ana.pdf"; 51] }),
+    ] {
+        assert!(a.call("comments_merge", &bad).is_err(), "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
