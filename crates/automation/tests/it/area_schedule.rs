@@ -143,3 +143,116 @@ fn a_copied_area_stays_in_the_schedule_and_a_new_figure_is_said() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `points`, starting `from` corners further round.
+fn starting(points: [[f64; 2]; 4], from: usize) -> Value {
+    json!((0..4).map(|i| points[(i + from) % 4]).collect::<Vec<_>>())
+}
+fn block(x: f64, y: f64, w: f64, h: f64) -> [[f64; 2]; 4] {
+    [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+}
+fn scale(a: &mut Automation, doc: u64, page: usize, per_point: f64) {
+    ok(a, "measure_scale", json!({"doc":doc,"page":page,"units_per_point":per_point,"unit":"m"}));
+}
+/// The areas on `page`: what the schedule has and what the drawing says.
+fn read(a: &mut Automation, doc: u64, page: usize) -> Vec<(Value, Value)> {
+    let on = |all: &Value| all.as_array().unwrap().iter().filter(|m| m["page"] == page).cloned().collect::<Vec<_>>();
+    let rows = on(&ok(a, "measure_schedule", json!({"doc":doc}))["rows"]);
+    let drawn = on(&ok(a, "measure_list", json!({"doc":doc}))["measurements"]);
+    rows.iter().zip(drawn).map(|(r, m)| (r["m2"].clone(), m["reading"]["value"].clone())).collect()
+}
+
+#[test]
+fn an_area_that_starts_off_its_page_goes_by_the_page_scale() {
+    let mut a = Automation::new();
+    // A plain page, a turned one, and one whose crop box starts away from zero.
+    for (setup, w, h) in [
+        (None, 612.0, 792.0),
+        (Some(("page_rotate", json!({"degrees":90}))), 792.0, 612.0),
+        (Some(("page_set_box", json!({"margins":[50,40,30,20]}))), 532.0, 732.0),
+    ] {
+        // Each starts just over one edge; the last has every corner off the page.
+        for (edge, points, from) in [
+            ("left", block(-3.0, 50.0, 200.0, 100.0), 0),
+            ("top", block(50.0, -3.0, 200.0, 100.0), 0),
+            ("right", block(w - 197.0, 50.0, 200.0, 100.0), 1),
+            ("bottom", block(50.0, h - 97.0, 200.0, 100.0), 2),
+            ("all", block(-3.0, -3.0, w + 6.0, h + 6.0), 0),
+        ] {
+            let case = format!("{edge} of {w} x {h}");
+            let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":2}))["doc"].as_u64().unwrap();
+            if let Some((tool, args)) = &setup {
+                let mut args = args.clone();
+                args["doc"] = json!(doc);
+                ok(&mut a, tool, args);
+            }
+            let size = (points[1][0] - points[0][0]) * (points[2][1] - points[1][1]);
+            let expect = |got: &[(Value, Value)], at: usize, per_point: f64, what: &str| {
+                let want = size * per_point * per_point;
+                for v in [&got[at].0, &got[at].1] {
+                    assert!(v.as_f64().is_some_and(|v| (v - want).abs() < want * 1e-4), "{what}, {case}: {v} is not {want}");
+                }
+            };
+            // Drawn there.
+            scale(&mut a, doc, 1, 0.1);
+            ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":starting(points, from)}));
+            expect(&read(&mut a, doc, 1), 0, 0.1, "drawn");
+            // Pasted there, onto a page of another scale, which is said.
+            scale(&mut a, doc, 2, 0.2);
+            let copied = ok(&mut a, "comments_copy", json!({"doc":doc,"comments":[[1,1]]}))["xfdf"].clone();
+            let pasted = ok(&mut a, "comments_paste", json!({"doc":doc,"page":2,"xfdf":copied}));
+            expect(&read(&mut a, doc, 2), 0, 0.2, "pasted");
+            assert!(pasted["warnings"].to_string().contains("scale"), "{case}: {pasted}");
+            // The scale corrected.
+            scale(&mut a, doc, 1, 0.3);
+            ok(&mut a, "measure_rescale", json!({"doc":doc,"page":1}));
+            expect(&read(&mut a, doc, 1), 0, 0.3, "corrected");
+            // Moved there before its page has a scale.
+            let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":1}))["doc"].as_u64().unwrap();
+            if let Some((tool, args)) = &setup {
+                let mut args = args.clone();
+                args["doc"] = json!(doc);
+                ok(&mut a, tool, args);
+            }
+            if edge != "all" {
+                let inside = points.map(|[x, y]| [x - points[0][0] + 100.0, y - points[0][1] + 100.0]);
+                ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":starting(inside, from)}));
+                ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":1,"move":[points[0][0] - 100.0, points[0][1] - 100.0]}));
+                scale(&mut a, doc, 1, 0.1);
+                ok(&mut a, "measure_rescale", json!({"doc":doc}));
+                expect(&read(&mut a, doc, 1), 0, 0.1, "moved");
+            }
+        }
+    }
+}
+
+#[test]
+fn on_a_sheet_of_two_scales_an_area_goes_by_its_first_corner_on_the_page() {
+    let mut a = Automation::new();
+    let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":1}))["doc"].as_u64().unwrap();
+    for (rect, per_point) in [([0, 0, 306, 792], 0.1), ([306, 0, 612, 792], 0.2)] {
+        ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":per_point,"unit":"m","rect":rect}));
+    }
+    let across = block(206.0, 50.0, 200.0, 100.0);
+    for (at, (points, from, per_point)) in [
+        // On the page: the region of the first corner, as ever.
+        (across, 0, 0.1),
+        (across, 1, 0.2),
+        // Off it: the next corner that is on it.
+        (block(-3.0, 50.0, 200.0, 100.0), 0, 0.1),
+        (block(-3.0, 50.0, 400.0, 50.0), 0, 0.2),
+        (block(415.0, 50.0, 200.0, 100.0), 1, 0.2),
+        // Every corner off: the place on the page nearest to one.
+        (block(-9.0, -3.0, 624.0, 798.0), 0, 0.2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":starting(points, from)}));
+        let (counted, drawn) = read(&mut a, doc, 1)[at].clone();
+        let want = (points[1][0] - points[0][0]) * (points[2][1] - points[1][1]) * per_point * per_point;
+        for v in [counted, drawn] {
+            assert!((v.as_f64().unwrap() - want).abs() < want * 1e-4, "{points:?} from {from}: {v} is not {want}");
+        }
+    }
+}

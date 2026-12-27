@@ -552,10 +552,10 @@ impl<'a> MeasureTool<'a> {
 
     /// The live reading of the vertices with the pointer's point as the next one.
     fn refresh_reading(&mut self) {
-        if self.view.page.is_none() || self.view.points.is_empty() {
-            return;
-        }
+        let Some(page) = self.view.page.filter(|_| !self.view.points.is_empty()) else { return };
         let points = self.outline(self.vertices(true));
+        // The first corner on the page can still be to come, so the scale is looked up as the outline grows.
+        self.view.scale = scale_of(self.doc, page, &points, self.units).ok();
         // An angle or a circle reads nothing until it has its three points.
         if points.len() < self.tool.minimum() && !self.tool.closes() {
             self.view.reading = None;
@@ -590,11 +590,8 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.page = Some(page);
         }
         if self.view.points.is_empty() {
-            match self.doc.measurement_scale_or(page, point, self.units.per_point(), self.units.label()) {
-                Ok(scale) => {
-                    self.view.scale = Some(scale);
-                    self.view.error = None;
-                }
+            match scale_of(self.doc, page, &[point], self.units) {
+                Ok(_) => self.view.error = None,
                 Err(e) => {
                     self.view.error = Some(e);
                     return ToolAction::Done;
@@ -744,6 +741,11 @@ fn rectangle(doc: &Document, page: usize, points: &[Point]) -> Option<Vec<Point>
     [[ax, ay], [bx, ay], [bx, by], [ax, by]].into_iter().map(|corner| doc.measurement_to_user(page, corner).ok()).collect()
 }
 
+/// The scale an outline through `points` measures with; true size in the chosen unit where the page has none.
+fn scale_of(doc: &Document, page: usize, points: &[Point], units: crate::units::Unit) -> Result<Scale, String> {
+    doc.measurement_scale_for_or(page, points, units.per_point(), units.label())
+}
+
 /// The depth and deduction the panel holds, as far as `kind` takes them.
 fn extras(state: &MeasureView, tool: Tool, kind: Kind) -> measure::Extras {
     // A part being cut out reads as what it takes away.
@@ -777,41 +779,46 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &tool.minimum().to_string())]));
         return;
     }
-    if let Some(scale) = state.scale.clone() {
-        let kind = tool.kind();
-        let points = if tool.is_rectangle() { rectangle(doc, page, &state.points).unwrap_or_default() } else { state.points.clone() };
-        if tool.cuts() {
-            match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
-                Some((index, mut cutouts)) => {
-                    cutouts.push(points);
-                    state.cut_area = Some((page, index));
-                    *pending = Some(Edit::SetCutouts { page, index, cutouts });
-                }
-                None => state.error = Some(tl!("Draw it inside an area you have measured.").into()),
-            }
-            state.cancel();
+    let points = if tool.is_rectangle() { rectangle(doc, page, &state.points).unwrap_or_default() } else { state.points.clone() };
+    let scale = match scale_of(doc, page, &points, units) {
+        Ok(scale) => scale,
+        Err(e) => {
+            state.error = Some(e);
             return;
         }
-        let mut style = Style { color: state.color, width: state.width, ..Style::default() };
-        if kind == Kind::Count {
-            style.width = measure::COUNT_DOT;
+    };
+    let kind = tool.kind();
+    if tool.cuts() {
+        match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
+            Some((index, mut cutouts)) => {
+                cutouts.push(points);
+                state.cut_area = Some((page, index));
+                *pending = Some(Edit::SetCutouts { page, index, cutouts });
+            }
+            None => state.error = Some(tl!("Draw it inside an area you have measured.").into()),
         }
-        if kind.is_polygon() && state.fill {
-            style.fill = Some(state.color);
-            style.fill_opacity = Some(FILL_OPACITY);
-        }
-        *pending = Some(Edit::AddMeasurement(NewMeasurement {
-            page,
-            kind,
-            points,
-            scale,
-            style,
-            label: state.label.clone(),
-            author: author.into(),
-            extras: extras(state, tool, kind),
-        }));
         state.cancel();
+        return;
     }
+    let mut style = Style { color: state.color, width: state.width, ..Style::default() };
+    if kind == Kind::Count {
+        style.width = measure::COUNT_DOT;
+    }
+    if kind.is_polygon() && state.fill {
+        style.fill = Some(state.color);
+        style.fill_opacity = Some(FILL_OPACITY);
+    }
+    *pending = Some(Edit::AddMeasurement(NewMeasurement {
+        page,
+        kind,
+        points,
+        scale,
+        style,
+        label: state.label.clone(),
+        author: author.into(),
+        extras: extras(state, tool, kind),
+    }));
+    state.cancel();
 }
 
 /// Bring the saved measurements and their totals up to date after an edit.

@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::length::LengthUnit;
 use crate::{
-    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_at,
+    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_for,
 };
 
 const COUNT: &str = "Count";
@@ -278,8 +278,10 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if page.is_some_and(|p| p != m.page) || matches!(m.reading.kind, Kind::Angle | Kind::Count) {
             continue;
         }
-        let Some(at) = m.points.first() else { continue };
-        let scale = scale_at(doc, m.page, *at)?;
+        if m.points.is_empty() {
+            continue;
+        }
+        let scale = scale_for(doc, m.page, &m.points)?;
         if scale == m.scale {
             continue;
         }

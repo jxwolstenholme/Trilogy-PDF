@@ -439,6 +439,17 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at_or(&e.cos, page, at, per_point, unit).map_err(|e| e.to_string())
     }
+    /// The scale a measurement with corners `points` goes by: that of its first corner on the page, or of the
+    /// place on the page nearest to them when none is on it. Without one it measures true size, in inches.
+    pub fn measurement_scale_for(&self, page: usize, points: &[measure::Point]) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for(&e.cos, page, points).map_err(|e| e.to_string())
+    }
+    /// [`Self::measurement_scale_for`], with the unit [`Self::measurement_scale_or`] takes.
+    pub fn measurement_scale_for_or(&self, page: usize, points: &[measure::Point], per_point: f64, unit: &str) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for_or(&e.cos, page, points, per_point, unit).map_err(|e| e.to_string())
+    }
     /// The scale set on each page, taken at its middle; `None` for a page without one.
     pub fn measurement_page_scales(&self) -> Vec<Option<measure::Scale>> {
         self.editor.as_ref().map(|e| measure::page_scales(&e.cos)).unwrap_or_default()

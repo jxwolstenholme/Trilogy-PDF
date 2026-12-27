@@ -732,8 +732,8 @@ fn read_measurement(
     index: usize,
     scales: &mut Scales,
 ) -> Result<Measurement> {
-    // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
-    // point when it is read, which a viewport added since can change.
+    // An angle saved without `/Measure` takes its decimal mark from the scale in force where it
+    // starts when it is read, which a viewport added since can change.
     let saved = if kind == Kind::Count {
         Some(Scale::default())
     } else if kind == Kind::Angle && !d.contains(b"Measure") {
@@ -744,7 +744,7 @@ fn read_measurement(
     let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
-        None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
+        None => scale_point(doc, p, &points).and_then(|at| scale_on(doc, p, at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let extras = Extras::read(doc, d, kind)?;
     let reading = reading_with(kind, &points, &scale, &extras)?;
@@ -925,6 +925,34 @@ pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64,
 pub fn scale_set_at(doc: &Document, page_index: usize, at: Point) -> Result<Option<Scale>> {
     check_points(&[at])?;
     viewport_scale(doc, &page(doc, page_index)?, at)
+}
+/// The scale a measurement with corners `points` goes by: [`scale_at`] at the first of them that is
+/// on the page, or at the place on the page nearest to them when none is.
+pub fn scale_for(doc: &Document, page_index: usize, points: &[Point]) -> Result<Scale> {
+    scale_for_or(doc, page_index, points, 1.0 / 72.0, "in")
+}
+/// [`scale_for`], but outside every viewport the page measures true size, as [`scale_at_or`] has it.
+pub fn scale_for_or(doc: &Document, page_index: usize, points: &[Point], per_point: f64, unit: &str) -> Result<Scale> {
+    check_points(points)?;
+    let p = page(doc, page_index)?;
+    let at = scale_point(doc, &p, points).ok_or_else(|| invalid("a measurement needs points"))?;
+    scale_on(doc, &p, at, per_point, unit)
+}
+/// Where the scale of a measurement with corners `points` is looked up: the first corner on the page
+/// as it is shown. An outline can hang over its edge, where no scale is set; with every corner over
+/// it, the place on the page nearest to one of them.
+fn scale_point(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Option<Point> {
+    let shown = p.crop(doc);
+    if let Some(at) = points.iter().find(|at| within(&shown, **at)) {
+        return Some(*at);
+    }
+    // Just inside the edge: a scale set over the whole page can end a rounding error short of it.
+    let onto = |v: f64, low: f64, high: f64| {
+        let inset = ((high - low) / 2.0).min(0.01);
+        v.max(low + inset).min(high - inset)
+    };
+    let nearest = |at: &Point| [onto(at[0], shown[0], shown[2]), onto(at[1], shown[1], shown[3])];
+    points.iter().map(|at| (distance(*at, nearest(at)), nearest(at))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
 }
 /// [`scale_at_or`] on a page already found, so a listing walks the page tree once.
 fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64, unit: &str) -> Result<Scale> {

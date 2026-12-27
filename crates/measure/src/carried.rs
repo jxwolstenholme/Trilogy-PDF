@@ -55,6 +55,7 @@ pub struct Settled {
 /// scale gives is put right.
 pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Meta) -> Result<Settled> {
     let placed: HashSet<ObjRef> = placed.iter().copied().collect();
+    let sheets = pdfcraft_model::pages(doc);
     let pages = pages(doc);
     let mut out = Settled::default();
     for m in crate::list(doc).measurements {
@@ -63,7 +64,8 @@ pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Me
             continue;
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
-        let set = m.points.first().filter(|_| page_scale).and_then(|p| crate::scale_set_at(doc, m.page, *p).ok().flatten());
+        let page = sheets.get(m.page).filter(|_| page_scale);
+        let set = page.and_then(|p| crate::viewport_scale(doc, p, crate::scale_point(doc, p, &m.points)?).ok().flatten());
         let scale: Scale = set.unwrap_or_else(|| m.scale.clone());
         // One another program made keeps the figure it came with while its scale stays.
         let shown = crate::text(doc, &d, b"PCMeasureValue");

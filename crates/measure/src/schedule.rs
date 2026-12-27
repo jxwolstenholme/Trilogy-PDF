@@ -226,9 +226,11 @@ struct Pages {
     scales: HashMap<usize, Vec<crate::Viewport>>,
 }
 impl Pages {
-    /// The scale set on `page` over `at`; `None` too where it can't be read.
-    fn scale(&mut self, doc: &Document, page: usize, at: Point) -> Option<&Scale> {
+    /// The scale `page` has for `points`, by the rule of [`crate::scale_for`]; `None` where none is set or it can't
+    /// be read.
+    fn scale(&mut self, doc: &Document, page: usize, points: &[Point]) -> Option<&Scale> {
         let found = self.pages.get(page)?;
+        let at = crate::scale_point(doc, found, points)?;
         let set = self.scales.entry(page).or_insert_with(|| crate::viewports(doc, found));
         set.iter().find(|(b, _)| crate::within(b, at)).and_then(|(_, scale)| scale.as_ref())
     }
@@ -265,7 +267,7 @@ impl Pages {
 
 fn row(doc: &Document, m: &Measurement, pages: &mut Pages) -> Row {
     let saved = square_metres(m, &m.scale);
-    let page_scale = m.points.first().and_then(|at| pages.scale(doc, m.page, *at)).cloned();
+    let page_scale = pages.scale(doc, m.page, &m.points).cloned();
     let (status, area) = match &page_scale {
         Some(scale) => counted(square_metres(m, scale)),
         None if on_paper(&m.scale, pages.user_unit(doc, m.page)) => (Status::NoScale, None),
