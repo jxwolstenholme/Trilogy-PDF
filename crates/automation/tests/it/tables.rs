@@ -118,3 +118,75 @@ fn nothing_is_written_when_there_is_nothing_to_write() {
     }
     assert!(!dir.join("none.xlsx").exists() && !dir.join("none.csv").exists());
 }
+
+#[test]
+fn a_box_can_leave_the_other_tables_and_have_its_columns_parted() {
+    let (mut a, _) = opened("parted");
+    let found = call(&mut a, "doc_tables", json!({ "doc": 1, "join": false }));
+    let used = &found["tables"][0]["boxes"][0];
+    let columns = used["columns"].as_array().unwrap();
+    assert_eq!(columns.len(), 2);
+    // The first line taken away: the item and its reference share a cell.
+    let boxed = json!([{ "page": 1, "rect": used["rect"], "columns": [columns[1]] }]);
+    let listed = call(&mut a, "doc_tables", json!({ "doc": 1, "join": false, "boxes": boxed, "others": true }));
+    assert_eq!((&listed["count"], &listed["tables"][1]), (&json!(2), &found["tables"][1]), "{listed}");
+    assert_eq!(listed["tables"][0]["cells"][1], json!(["Demolition 001", "£120,000"]));
+    let alone = call(&mut a, "doc_tables", json!({ "doc": 1, "boxes": [{ "page": 1, "rect": used["rect"], "columns": [] }] }));
+    assert_eq!((&alone["count"], &alone["tables"][0]["columns"]), (&json!(1), &json!(1)));
+    for columns in [json!("left"), json!([1, "2"]), json!(vec![1; 201])] {
+        let args = json!({ "doc": 1, "boxes": [{ "page": 1, "rect": [0, 0, 9, 9], "columns": columns }] });
+        assert!(matches!(a.call("doc_tables", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+}
+
+/// A one-page document of `[x, y from the foot, text]`, opened.
+fn opened_page(test: &str, texts: &[(i32, i32, &str)]) -> (Automation, PathBuf) {
+    let (mut a, dir) = opened(test);
+    let content = texts.iter().fold(String::new(), |mut s, (x, y, t)| {
+        let _ = writeln!(s, "BT /F 10 Tf {x} {y} Td ({t}) Tj ET");
+        s
+    });
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 595 842] >>")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F 3 0 R >> >> >>")
+        .stream("", &content)
+        .build();
+    std::fs::write(dir.join("page.pdf"), pdf).unwrap();
+    call(&mut a, "doc_open", json!({ "path": "page.pdf" }));
+    (a, dir)
+}
+
+#[test]
+fn dates_are_written_as_dates_only_when_asked_and_doubtful_ones_counted() {
+    let texts = [(50, 700, "Expiry"), (200, 700, "Rent"), (50, 680, "25/12/2026"), (200, 680, "5,000"), (50, 660, "1.3.27"), (200, 660, "2,000")];
+    let (mut a, dir) = opened_page("dates", &texts);
+    let plain = call(&mut a, "doc_export_tables", json!({ "doc": 2, "path": "text.xlsx" }));
+    assert!(plain["warnings"][0].as_str().unwrap().contains("2 dates were left as text"), "{plain}");
+    assert_eq!(sheets(dir.join("text.xlsx"))[0].1[1][0], x::Value::text("25/12/2026"));
+    let asked = call(&mut a, "doc_export_tables", json!({ "doc": 2, "path": "dates.xlsx", "dates": "uk" }));
+    assert_eq!((&asked["dates_written"], &asked["dates_left_as_text"]), (&json!(1), &json!(1)), "{asked}");
+    let rows = &sheets(dir.join("dates.xlsx"))[0].1;
+    assert_eq!((&rows[1][0], &rows[2][0]), (&x::Value::Number(46_381.0), &x::Value::text("1.3.27")));
+    assert!(matches!(a.call("doc_export_tables", &json!({ "doc": 2, "path": "x.xlsx", "dates": "us" })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn figures_left_out_are_counted_and_warned_of() {
+    let texts = [
+        (50, 700, "Item"),
+        (200, 700, "Cost"),
+        (50, 684, "Fees"),
+        (200, 684, "5,000"),
+        (50, 668, "Works"),
+        (200, 668, "2,000"),
+        (75, 630, "Allow"),
+        (160, 630, "9,999"),
+        (300, 630, "for fees"),
+    ];
+    let (mut a, _) = opened_page("left", &texts);
+    let listed = call(&mut a, "doc_tables", json!({ "doc": 2 }));
+    assert_eq!(listed["tables"][0]["figure_lines_left_out"], 1, "{listed}");
+    assert!(listed["warnings"][0].as_str().unwrap().contains("in no table"), "{listed}");
+}

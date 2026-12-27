@@ -1,8 +1,7 @@
-//! Export to Excel: finds the tables on the chosen pages, or in the boxes the person drew, shows each one with a tick
-//! box and a preview, and writes those ticked to one workbook. The search runs on the host's job queue; a change of
-//! pages, boxes or document starts it again.
+//! Export to Excel: finds the tables on the chosen pages, with what is in the boxes the person drew in place of those
+//! they overlap, shows each one with a tick box and a preview, and writes those ticked to one workbook. The search runs
+//! on the host's job queue; a change of pages, boxes or document starts it again.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,7 +20,7 @@ use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog
 use craft::ui::display::{Shade, Spinner, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ListRow;
+use craft::ui::list::{CellStatus, ListRow};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
@@ -32,32 +31,51 @@ use craft::ui::text::NumberField;
 use egui::Ui;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::export::ExportSource;
-use pdfcraft_engine::tables::{self, Area, Found, Joined, MAX_AREAS, Note};
+use pdfcraft_engine::tables::{self, Area, Cell, Dates, Found, Joined, MAX_AREAS, Note};
 
 use super::job_count::JobCount;
+use super::table_columns::{self, Change, Picture};
 use crate::i18n::{current, fmt, trn};
 use crate::{PdfCraftApp, QuickTool};
 
-/// The rows and columns of a table the preview shows.
-const PREVIEW: (usize, usize) = (12, 16);
+/// The rows of a table in view at once in the preview, which scrolls to the rest, and the columns it shows.
+const PREVIEW: (u16, usize) = (12, 26);
+
+/// A table found: its page and box, which stay the same when others are found beside it.
+type Place = (usize, [f64; 4]);
 
 /// What the dialog searches and how it exports.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Choices {
     range: PageRange,
-    /// The boxes drawn round tables; with any, only what is in them is taken.
+    /// The boxes drawn round tables: each is a table, in place of those found that it overlaps.
     boxes: Vec<Area>,
     /// Join tables that carry on over pages.
     join: bool,
-    /// The tables left unticked, by their place among those found.
-    off: BTreeSet<usize>,
+    /// Write dates as dates, read day/month/year.
+    uk_dates: bool,
+    /// The tables left unticked.
+    off: Vec<Place>,
     /// Which table the preview shows.
     shown: usize,
+    /// The box whose table the preview goes to once it is found.
+    look_at: Option<usize>,
+}
+
+impl Choices {
+    fn dates(&self) -> Dates {
+        if self.uk_dates { Dates::DayFirst } else { Dates::Text }
+    }
+
+    /// What stays from one document to the next.
+    fn kept(&self) -> Self {
+        Self { join: self.join, uk_dates: self.uk_dates, ..Self::default() }
+    }
 }
 
 impl Default for Choices {
     fn default() -> Self {
-        Self { range: PageRange::default(), boxes: Vec::new(), join: true, off: BTreeSet::new(), shown: 0 }
+        Self { range: PageRange::default(), boxes: Vec::new(), join: true, uk_dates: false, off: Vec::new(), shown: 0, look_at: None }
     }
 }
 
@@ -79,7 +97,7 @@ struct Key {
 /// What the dialog closed for.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    Export(Vec<Joined>),
+    Export(Vec<Joined>, Dates),
     DrawBox,
 }
 
@@ -101,6 +119,28 @@ pub(crate) struct TablesDialog {
     found: Option<Result<Found, String>>,
     /// The found tables as they would go in the workbook, for the `join` they were worked out with.
     joined: Option<(bool, Vec<Joined>)>,
+    looks: Vec<Look>,
+    /// What was read in each box, kept while a change to it is searched for.
+    pictures: Vec<(Place, Picture)>,
+}
+
+/// What a table's cells become in the workbook.
+struct Look {
+    /// The cells with a date, and those with something like one that can't be read for sure.
+    dates: [usize; 2],
+    /// The columns with numbers, with dates as text and with dates as dates.
+    numeric: [Vec<bool>; 2],
+}
+
+impl Look {
+    fn of(table: &Joined) -> Self {
+        let numeric = [Dates::Text, Dates::DayFirst].map(|dates| {
+            let sheet = table.sheet(String::new(), dates);
+            let number = |c: usize| sheet.rows.iter().skip(table.headings).any(|r| matches!(r.cells.get(c), Some(Cell::Number(..))));
+            (0..table.rows.first().map_or(0, Vec::len)).map(number).collect()
+        });
+        Look { dates: table.dates(), numeric }
+    }
 }
 
 impl TablesDialog {
@@ -108,10 +148,6 @@ impl TablesDialog {
     fn update(&mut self, key: Key, source: impl FnOnce() -> ExportSource) {
         if self.key.as_ref() != Some(&key) {
             self.queue.reprioritize(|_, _| None);
-            // Ticks are of the tables that were found; new ones start ticked.
-            if self.key.is_some() {
-                self.choices.off.clear();
-            }
             self.key = Some(key.clone());
             self.found = None;
             self.joined = None;
@@ -130,6 +166,9 @@ impl TablesDialog {
         }
         while let Some(finished) = self.queue.try_recv() {
             if finished.key == self.serial {
+                if let (Ok(found), Some(key)) = (&finished.result, &self.key) {
+                    self.pictures = pictures(found, &key.boxes);
+                }
                 self.found = Some(finished.result);
                 self.joined = None;
             }
@@ -137,7 +176,13 @@ impl TablesDialog {
         if let Some(Ok(found)) = &self.found
             && self.joined.as_ref().is_none_or(|(join, _)| *join != self.choices.join)
         {
-            self.joined = Some((self.choices.join, tables::joined(&found.tables, self.choices.join)));
+            let joined = tables::joined(&found.tables, self.choices.join);
+            self.looks = joined.iter().map(Look::of).collect();
+            if let Some(i) = self.choices.look_at.take() {
+                let table = found.areas.get(i).and_then(|a| a.table);
+                self.choices.shown = joined.iter().position(|j| table.is_some_and(|t| j.parts.contains(&t))).unwrap_or(0);
+            }
+            self.joined = Some((self.choices.join, joined));
         }
     }
 
@@ -147,20 +192,34 @@ impl TablesDialog {
 
     /// The tables that go in the workbook.
     fn ticked(&self) -> Vec<Joined> {
-        self.tables().iter().filter(|t| is_on(&self.choices, t)).cloned().collect()
+        let Some(Ok(found)) = &self.found else { return Vec::new() };
+        self.tables().iter().filter(|t| is_on(&self.choices, found, t)).cloned().collect()
     }
 }
 
-fn is_on(choices: &Choices, table: &Joined) -> bool {
-    table.parts.iter().any(|p| !choices.off.contains(p))
+/// What was read in each of `boxes`.
+fn pictures(found: &Found, boxes: &[Area]) -> Vec<(Place, Picture)> {
+    let picture = |(area, read): (&Area, &tables::Marked)| {
+        let table = found.tables.get(read.table?)?;
+        Some(((area.page, area.rect), Picture { words: read.words.clone(), parts: table.parts.clone(), sideways: table.sideways }))
+    };
+    boxes.iter().zip(&found.areas).filter_map(picture).collect()
 }
 
-fn tick(choices: &mut Choices, table: &Joined, on: bool) {
-    for p in &table.parts {
-        if on {
-            choices.off.remove(p);
-        } else {
-            choices.off.insert(*p);
+/// Where the parts of `table` are.
+fn places<'a>(found: &'a Found, table: &'a Joined) -> impl Iterator<Item = Place> + 'a {
+    table.parts.iter().filter_map(|p| found.tables.get(*p)).map(|t| (t.page, t.rect))
+}
+
+fn is_on(choices: &Choices, found: &Found, table: &Joined) -> bool {
+    places(found, table).any(|p| !choices.off.contains(&p))
+}
+
+fn tick(choices: &mut Choices, found: &Found, table: &Joined, on: bool) {
+    for p in places(found, table) {
+        choices.off.retain(|o| *o != p);
+        if !on {
+            choices.off.push(p);
         }
     }
 }
@@ -182,6 +241,8 @@ impl StackDialog for TablesDialog {
             done: self.done.load(Ordering::Relaxed),
             found: self.found.as_ref(),
             tables: self.joined.as_ref().map_or(&[], |(_, t)| t),
+            looks: &self.looks,
+            pictures: &self.pictures,
         };
         let out = FormDialog::new(tl!("Export to Excel").to_owned(), Bind::bound(&mut self.choices))
             .ok_label(tl!("Export…").to_owned())
@@ -192,13 +253,13 @@ impl StackDialog for TablesDialog {
                 if draw && !measuring {
                     cx.request_close_as(CloseReason::Activated);
                 }
-                view.tables.iter().any(|t| is_on(choices, t))
+                matches!(view.found, Some(Ok(found)) if view.tables.iter().any(|t| is_on(choices, found, t)))
             });
         if draw && !measuring {
             return Some(DialogResult::Ok(Answer::DrawBox));
         }
         match out.closed {
-            Some(CloseReason::Activated) => Some(DialogResult::Ok(Answer::Export(self.ticked()))),
+            Some(CloseReason::Activated) => Some(DialogResult::Ok(Answer::Export(self.ticked(), self.choices.dates()))),
             Some(_) => Some(DialogResult::Cancel),
             None => None,
         }
@@ -213,19 +274,20 @@ struct View<'a> {
     done: usize,
     found: Option<&'a Result<Found, String>>,
     tables: &'a [Joined],
+    looks: &'a [Look],
+    pictures: &'a [(Place, Picture)],
 }
 
 /// The dialog's rows. Whether the person asked to draw a box.
 fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
     let mut draw = false;
     Stack::new().fill_width().show(ui, |ui, _| {
-        if choices.boxes.is_empty() {
-            let range = PageRangeOptions::new(tl!("Pages"), choices.range, view.count).choices(PageRangeChoices::CurrentFromTo);
-            if let Some(next) = range.current(view.page).show(ui).changed {
-                choices.range = next;
-            }
-        } else {
-            boxes(ui, &mut choices.boxes);
+        let range = PageRangeOptions::new(tl!("Pages"), choices.range, view.count).choices(PageRangeChoices::CurrentFromTo);
+        if let Some(next) = range.current(view.page).show(ui).changed {
+            choices.range = next;
+        }
+        if !choices.boxes.is_empty() {
+            boxes(ui, &mut choices.boxes, view.pictures);
         }
         Row::new().show(ui, |ui, _| {
             let more = choices.boxes.len() < MAX_AREAS;
@@ -233,7 +295,8 @@ fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
             let [width, height] = view.size;
             let whole = more && width > 0.0 && height > 0.0;
             if clicked(&Button::new(tl!("Take this whole page as one table").to_owned()).enabled(whole).show(ui)) {
-                choices.boxes.push(Area { page: view.page, rect: [0.0, 0.0, width, height] });
+                choices.look_at = Some(choices.boxes.len());
+                choices.boxes.push(Area { page: view.page, rect: [0.0, 0.0, width, height], parts: None });
             }
         });
         match view.found {
@@ -247,11 +310,11 @@ fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
                 Notice::new(Tone::Bad, fmt(tl!("Couldn't look for tables: {e}"), &[("e", e)])).layout(NoticeLayout::Inline).show(ui);
             }
             Some(Ok(found)) => {
-                for (tone, text) in notes(found, !choices.boxes.is_empty()) {
+                for (tone, text) in notes(found, &choices.boxes) {
                     Notice::new(tone, text).layout(NoticeLayout::Inline).show(ui);
                 }
                 if !view.tables.is_empty() {
-                    results(ui, choices, found, view.tables);
+                    results(ui, choices, found, view);
                 }
             }
         }
@@ -259,13 +322,20 @@ fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
     draw
 }
 
-/// The boxes drawn, each to be moved, sized or removed by its numbers.
-fn boxes(ui: &mut Ui, boxes: &mut Vec<Area>) {
+/// A name over the rows it is for.
+fn heading(ui: &mut Ui, text: &str) {
+    Text::new(text.to_owned()).role(TypeRole::BodyStrong).show(ui);
+}
+
+/// The boxes drawn, each to be moved, sized or removed by its numbers, with the lines between its columns.
+fn boxes(ui: &mut Ui, boxes: &mut Vec<Area>, pictures: &[(Place, Picture)]) {
     let mut remove = None;
     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
         for (i, a) in boxes.iter_mut().enumerate() {
             let title = fmt(tl!("Box {n} on page {page}"), &[("n", &(i + 1).to_string()), ("page", &(a.page + 1).to_string())]);
+            heading(ui, &title);
             FieldGroup::new(title.clone()).show(ui, |ui, _| {
+                let read = pictures.iter().find(|(p, _)| *p == (a.page, a.rect)).map(|(_, p)| p);
                 let [x0, y0, x1, y1] = a.rect;
                 Row::new().show(ui, |ui, _| {
                     let [left, top, right, bottom] = &mut a.rect;
@@ -274,6 +344,14 @@ fn boxes(ui: &mut Ui, boxes: &mut Vec<Area>) {
                     edge(ui, i, tl!("Right"), right, x0 + 1.0, f64::from(f32::MAX));
                     edge(ui, i, tl!("Bottom"), bottom, y0 + 1.0, f64::from(f32::MAX));
                 });
+                if let Some(read) = read {
+                    let parts = a.parts.clone().unwrap_or_else(|| read.parts.clone());
+                    match table_columns::show(ui, i + 1, a.rect, read, &parts, a.parts.is_some()) {
+                        Some(Change::Set(parts)) => a.parts = Some(parts),
+                        Some(Change::Found) => a.parts = None,
+                        None => {}
+                    }
+                }
                 if clicked(&Button::new(fmt(tl!("Remove box {n}"), &[("n", &(i + 1).to_string())])).show(ui)) {
                     remove = Some(i);
                 }
@@ -310,33 +388,64 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// What the person has to know about the pages searched.
-fn notes(found: &Found, boxed: bool) -> Vec<(Tone, String)> {
-    [Note::NoText, Note::NoTable, Note::PartlyRead, Note::UnknownLetters]
-        .into_iter()
-        .filter_map(|note| {
-            let pages: Vec<usize> = found.notes.iter().filter(|(_, n)| *n == note).map(|(p, _)| *p).collect();
-            if pages.is_empty() {
-                return None;
-            }
-            let (tone, text) = match note {
-                Note::NoText if boxed => (
-                    Tone::Warn,
-                    tl!("There is no text in the box on these pages: {pages}. If a page is a scan, recognize its text first (Recognize text)."),
-                ),
-                Note::NoText => {
-                    (Tone::Warn, tl!("These pages have no text: {pages}. If they are scans, recognize their text first (Recognize text)."))
-                }
-                Note::NoTable => (Tone::Info, tl!("No table was found on these pages: {pages}. Draw a box round a table to take it anyway.")),
-                Note::PartlyRead => {
-                    (Tone::Warn, tl!("These pages have too much on them to read in full: {pages}. A table, or part of one, may be missing."))
-                }
-                Note::UnknownLetters => (
-                    Tone::Warn,
-                    tl!("The file doesn't say what some letters are in the tables on these pages: {pages}. Check them against the page."),
-                ),
-            };
-            Some((tone, fmt(text, &[("pages", &page_list(&pages))])))
-        })
+fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
+    let empty: Vec<usize> = boxes.iter().zip(&found.areas).filter(|(_, m)| m.table.is_none()).map(|(a, _)| a.page).collect();
+    let on = |note: Note, in_box: bool| -> Vec<usize> {
+        let of = |p: &usize| note != Note::NoText || empty.contains(p) == in_box;
+        found.notes.iter().filter(|(_, n)| *n == note).map(|(p, _)| *p).filter(of).collect()
+    };
+    let said = [
+        (
+            Tone::Warn,
+            on(Note::NoText, true),
+            tl!("There is no text in the box on these pages: {pages}. If a page is a scan, recognize its text first (Recognize text)."),
+        ),
+        (
+            Tone::Warn,
+            on(Note::NoText, false),
+            tl!("These pages have no text: {pages}. If they are scans, recognize their text first (Recognize text)."),
+        ),
+        (
+            Tone::Warn,
+            on(Note::Damaged, false),
+            tl!("These pages are damaged in the file, so a table on them can't be read: {pages}. Ask for a new copy of the file."),
+        ),
+        (Tone::Info, on(Note::NoTable, false), tl!("No table was found on these pages: {pages}. Draw a box round a table to take it anyway.")),
+        (
+            Tone::Warn,
+            on(Note::PartlyRead, false),
+            tl!("These pages have too much on them to read in full: {pages}. A table, or part of one, may be missing."),
+        ),
+        (
+            Tone::Warn,
+            on(Note::UnknownLetters, false),
+            tl!("The file doesn't say what some letters are in the tables on these pages: {pages}. Check them against the page."),
+        ),
+        (
+            Tone::Warn,
+            on(Note::Crowded, false),
+            tl!(
+                "Some cells on these pages hold two or more figures, kept as text: {pages}. The columns or rows could not be told apart. Correct the columns, or draw a box."
+            ),
+        ),
+        (
+            Tone::Warn,
+            on(Note::LeftOut, false),
+            tl!(
+                "Lines with figures close to a table were left out on these pages: {pages}. One may be a total. Draw a box round all of the table to take them."
+            ),
+        ),
+        (
+            Tone::Warn,
+            on(Note::Marked, false),
+            tl!(
+                "Some figures on these pages have a footnote mark or a word in the same cell: {pages}. They stay as text, so Excel doesn't add them up."
+            ),
+        ),
+    ];
+    said.into_iter()
+        .filter(|(_, pages, _)| !pages.is_empty())
+        .map(|(tone, pages, text)| (tone, fmt(text, &[("pages", &page_list(&pages))])))
         .collect()
 }
 
@@ -354,37 +463,85 @@ fn title(table: &Joined) -> String {
 }
 
 /// The tables found, each with its tick box, and a preview of one.
-fn results(ui: &mut Ui, choices: &mut Choices, found: &Found, tables: &[Joined]) {
+fn results(ui: &mut Ui, choices: &mut Choices, found: &Found, view: &View<'_>) {
+    let tables = view.tables;
     // Whether joining changes anything.
     if tables.len() < found.tables.len() || !choices.join {
         Checkbox::new(Bind::bound(&mut choices.join)).label(tl!("Join tables that carry on over pages").to_owned()).show(ui);
     }
     let titles: Vec<String> = tables.iter().enumerate().map(|(i, t)| format!("{}. {}", i + 1, title(t))).collect();
+    heading(ui, tl!("Tables to export"));
     FieldGroup::new(tl!("Tables to export").to_owned()).show(ui, |ui, _| {
         if tables.len() > 1 {
-            let mut all = tables.iter().all(|t| is_on(choices, t));
+            let mut all = tables.iter().all(|t| is_on(choices, found, t));
             if Checkbox::new(Bind::bound(&mut all)).label(tl!("All tables").to_owned()).show(ui).value().is_some() {
                 for t in tables {
-                    tick(choices, t, all);
+                    tick(choices, found, t, all);
                 }
             }
         }
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             for (t, name) in tables.iter().zip(&titles) {
-                let mut on = is_on(choices, t);
+                let mut on = is_on(choices, found, t);
                 if Checkbox::new(Bind::bound(&mut on)).label(name.clone()).show(ui).value().is_some() {
-                    tick(choices, t, on);
+                    tick(choices, found, t, on);
                 }
             }
         });
     });
+    dates(ui, choices, found, view);
     choices.shown = choices.shown.min(tables.len().saturating_sub(1));
+    heading(ui, tl!("Preview"));
     if tables.len() > 1 {
         let entries: Vec<Entry<usize>> = titles.iter().enumerate().map(|(i, t)| Entry::new(i, t.clone())).collect();
         Select::new(tl!("Preview").to_owned(), Bind::bound(&mut choices.shown), &entries).show(ui);
     }
-    if let Some(table) = tables.get(choices.shown) {
-        preview(ui, table);
+    let Some((table, look)) = tables.get(choices.shown).zip(view.looks.get(choices.shown)) else { return };
+    let [text, dated] = &look.numeric;
+    preview(ui, table, if choices.uk_dates { dated } else { text });
+    // The parts of it that are not boxes yet.
+    let new: Vec<Area> = table
+        .parts
+        .iter()
+        .filter(|p| !found.areas.iter().any(|a| a.table == Some(**p)))
+        .filter_map(|p| found.tables.get(*p))
+        .map(|t| Area { page: t.page, rect: t.rect, parts: Some(t.parts.clone()) })
+        .collect();
+    if !new.is_empty() {
+        let room = choices.boxes.len() + new.len() <= MAX_AREAS;
+        if clicked(&Button::new(tl!("Correct the columns of this table").to_owned()).enabled(room).show(ui)) {
+            choices.look_at = Some(choices.boxes.len());
+            choices.boxes.extend(new);
+        }
+    }
+}
+
+/// The choice of dates as dates, when the tables ticked have any, and what stays text.
+fn dates(ui: &mut Ui, choices: &mut Choices, found: &Found, view: &View<'_>) {
+    let ticked = view.tables.iter().zip(view.looks).filter(|(t, _)| is_on(choices, found, t));
+    let [read, unread] = ticked.fold([0; 2], |n, (_, l)| [n[0] + l.dates[0], n[1] + l.dates[1]]);
+    if read + unread == 0 {
+        return;
+    }
+    Checkbox::new(Bind::bound(&mut choices.uk_dates)).label(tl!("UK dates (day/month/year)").to_owned()).show(ui);
+    if choices.uk_dates {
+        if unread > 0 {
+            let text = trn(
+                current(),
+                unread as u64,
+                "{n} date can't be read for sure, such as one with a two-figure year, and stays as text.",
+                "{n} dates can't be read for sure, such as those with a two-figure year, and stay as text.",
+            );
+            Notice::new(Tone::Warn, text).layout(NoticeLayout::Inline).show(ui);
+        }
+    } else {
+        let text = trn(
+            current(),
+            (read + unread) as u64,
+            "{n} date stays as text. Tick the box to write it as an Excel date.",
+            "{n} dates stay as text. Tick the box to write them as Excel dates.",
+        );
+        Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -410,27 +567,36 @@ impl DisplayOrder<usize> for Lines<'_> {
 
 impl ItemSource<usize> for Lines<'_> {}
 
-/// The first rows and columns of `table`, under the letters a spreadsheet gives its columns.
-fn preview(ui: &mut Ui, table: &Joined) {
-    let (rows, columns) = (table.rows.len(), table.rows.first().map_or(0, Vec::len));
-    let shown = table.rows.get(..rows.min(PREVIEW.0)).unwrap_or_default();
+/// `table`, under the letters a spreadsheet gives its columns, with the columns of numbers set right.
+fn preview(ui: &mut Ui, table: &Joined, numeric: &[bool]) {
+    let columns = table.rows.first().map_or(0, Vec::len);
     let keys: Vec<(ColumnKey, String)> = (0..).map(ColumnKey::index).zip(('A'..='Z').map(String::from)).take(columns.min(PREVIEW.1)).collect();
-    let specs = keys.iter().map(|(key, letter)| ColumnSpec::new(key.clone(), letter.clone(), ColumnWidth::Content)).collect();
-    Table::<usize>::new(tl!("Preview of the table").to_owned(), specs)
+    let numeric = |c: usize| numeric.get(c) == Some(&true);
+    let spec = |(c, (key, letter)): (usize, &(ColumnKey, String))| {
+        let spec = ColumnSpec::new(key.clone(), letter.clone(), ColumnWidth::Content);
+        if numeric(c) { spec.numeric() } else { spec }
+    };
+    Table::<usize>::new(tl!("Preview of the table").to_owned(), keys.iter().enumerate().map(spec).collect())
         .select(SelectMode::None)
         .sizing(Sizing::Content)
-        .natural_height(true)
+        .max_rows(PREVIEW.0)
         .striped(true)
-        .show_items(ui, &Lines(shown), &mut |at, icx| {
-            let Some(line) = shown.get(*at) else { return ListRow::new("") };
+        .show_items(ui, &Lines(&table.rows), &mut |at, icx| {
+            let Some(line) = table.rows.get(*at) else { return ListRow::new("") };
             let row = ListRow::new(line.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
-            keys.iter().zip(line).skip(1).fold(row, |row, ((key, _), text)| row.cell(key.clone(), text.clone()))
+            keys.iter().zip(line).enumerate().skip(1).fold(row, |row, (c, ((key, _), text))| {
+                // A figure that stays text among numbers is marked: it is in no sum.
+                if *at >= table.headings && numeric(c) && tables::stays_text(text) {
+                    row.cell_status(key.clone(), CellStatus::new(Tone::Warn, text.clone()).tip(tl!("This figure stays as text")))
+                } else {
+                    row.cell(key.clone(), text.clone())
+                }
+            })
         });
-    if rows > PREVIEW.0 || columns > PREVIEW.1 {
-        let sizes = [rows.min(PREVIEW.0), rows, columns.min(PREVIEW.1), columns].map(|n| n.to_string());
+    if columns > PREVIEW.1 {
         let text = fmt(
-            tl!("Showing {r} of {rows} rows and {c} of {columns} columns. All of them are exported."),
-            &[("r", &sizes[0]), ("rows", &sizes[1]), ("c", &sizes[2]), ("columns", &sizes[3])],
+            tl!("Showing {c} of {columns} columns. All of them are exported."),
+            &[("c", &PREVIEW.1.to_string()), ("columns", &columns.to_string())],
         );
         Text::new(text).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
@@ -447,7 +613,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
         return;
     }
     if app.tables.doc != Some(doc) {
-        app.tables = TablesState { choices: Choices { join: app.tables.choices.join, ..Choices::default() }, doc: Some(doc) };
+        app.tables = TablesState { choices: app.tables.choices.kept(), doc: Some(doc) };
     }
     reopen(app, doc);
 }
@@ -469,6 +635,8 @@ fn reopen(app: &mut PdfCraftApp, doc: DocId) {
         done: Arc::default(),
         found: None,
         joined: None,
+        looks: Vec::new(),
+        pictures: Vec::new(),
     };
     crate::dialogs::host::open(app, dialog);
 }
@@ -477,7 +645,7 @@ fn reopen(app: &mut PdfCraftApp, doc: DocId) {
 pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if let Some(result) = app.dialogs.take::<TablesDialog>() {
         match result {
-            DialogResult::Ok(Answer::Export(tables)) => export(app, tables),
+            DialogResult::Ok(Answer::Export(tables, dates)) => export(app, tables, dates),
             DialogResult::Ok(Answer::DrawBox) => {
                 app.quick_tool = QuickTool::TableBox;
                 app.notify_tr("Drag a box round the table");
@@ -498,11 +666,8 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     dialog.page = page;
     dialog.size = document.info.pages.get(page).map_or([0.0; 2], |p| [f64::from(p.width), f64::from(p.height)]);
     dialog.choices.boxes.retain(|a| a.page < count);
-    let key = Key {
-        generation: document.edit_generation(),
-        pages: if dialog.choices.boxes.is_empty() { dialog.choices.range.pages(count, page, &[]) } else { Vec::new() },
-        boxes: dialog.choices.boxes.clone(),
-    };
+    let key =
+        Key { generation: document.edit_generation(), pages: dialog.choices.range.pages(count, page, &[]), boxes: dialog.choices.boxes.clone() };
     dialog.update(key, || document.export_source());
 }
 
@@ -514,17 +679,16 @@ pub(crate) fn box_drawn(app: &mut PdfCraftApp, doc: DocId, page: usize, rect: [f
         return;
     }
     if app.tables.doc != Some(doc) {
-        app.tables = TablesState { choices: Choices { join: app.tables.choices.join, ..Choices::default() }, doc: Some(doc) };
+        app.tables = TablesState { choices: app.tables.choices.kept(), doc: Some(doc) };
     }
     let choices = &mut app.tables.choices;
-    choices.boxes.push(Area { page, rect: rect.map(f64::from) });
-    choices.off.clear();
-    choices.shown = 0;
+    choices.look_at = Some(choices.boxes.len());
+    choices.boxes.push(Area { page, rect: rect.map(f64::from), parts: None });
     reopen(app, doc);
 }
 
 /// Asks where, then writes `tables` to a workbook there.
-fn export(app: &mut PdfCraftApp, tables: Vec<Joined>) {
+fn export(app: &mut PdfCraftApp, tables: Vec<Joined>, dates: Dates) {
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_owned();
@@ -539,7 +703,7 @@ fn export(app: &mut PdfCraftApp, tables: Vec<Joined>) {
         app.export_jobs.submit(id, Priority::VISIBLE, move |_| {
             // Runs on a worker thread: the message is in the window's language.
             crate::i18n::set_current(lang);
-            let written = tables::workbook(&tables)
+            let written = tables::workbook_with(&tables, dates)
                 .and_then(|bytes| host.files().write(&path, &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string()));
             match written {
                 Ok(()) => {

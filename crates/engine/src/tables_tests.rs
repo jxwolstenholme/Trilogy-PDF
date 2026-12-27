@@ -8,7 +8,7 @@ use pdfcraft_testkit::Pdf;
 
 use crate::Session;
 use crate::export::ExportSource;
-use crate::tables::{Area, Found, Note, find, joined, workbook};
+use crate::tables::{Area, Dates, Found, Note, find, joined, workbook, workbook_with};
 
 /// A PDF with a page for each of `pages`: its dictionary entries and its content.
 fn pdf(pages: &[(&str, String)]) -> ExportSource {
@@ -83,7 +83,7 @@ fn a_table_reads_the_same_however_the_page_is_set_up() {
         for (t, (entries, _)) in found.tables.iter().zip(&turned) {
             assert!(is_rents(&t.rows), "{entries}, ruled {ruled}: {:#?}", t.rows);
             // Where it says the table is, a box drawn there takes the same table.
-            let again = find(&source, &[], &[Area { page: t.page, rect: t.rect }], |_| true).unwrap();
+            let again = find(&source, &[], &[Area { page: t.page, rect: t.rect, parts: None }], |_| true).unwrap();
             assert!(is_rents(&again.tables[0].rows), "marked, {entries}: {:#?}", again.tables);
         }
         assert_eq!(found.notes, []);
@@ -121,7 +121,7 @@ fn a_page_without_text_and_one_without_a_table_say_so() {
     assert_eq!(found.notes, [(0, Note::NoText), (1, Note::NoTable)]);
     assert_eq!(found.tables.iter().map(|t| t.page).collect::<Vec<_>>(), [2]);
     // A box round nothing.
-    let empty = find(&source, &[], &[Area { page: 2, rect: [10.0, 600.0, 90.0, 700.0] }], |_| true).unwrap();
+    let empty = find(&source, &[], &[Area { page: 2, rect: [10.0, 600.0, 90.0, 700.0], parts: None }], |_| true).unwrap();
     assert_eq!((empty.tables.len(), empty.notes), (0, vec![(2, Note::NoText)]));
 }
 
@@ -130,7 +130,108 @@ fn bad_requests_and_stopping_are_errors() {
     let source = pdf(&[(A4, rents(700.0, true))]);
     assert!(find(&source, &[1], &[], |_| true).is_err());
     for rect in [[f64::NAN, 0.0, 1.0, 1.0], [0.0, 0.0, f64::INFINITY, 1.0], [5.0, 0.0, 1.0, 1.0], [0.0; 4]] {
-        assert!(find(&source, &[], &[Area { page: 0, rect }], |_| true).is_err(), "{rect:?}");
+        assert!(find(&source, &[], &[Area { page: 0, rect, parts: None }], |_| true).is_err(), "{rect:?}");
     }
     assert!(find(&source, &[0], &[], |_| false).is_err());
+}
+
+/// Lines of `[left x, text]` pieces, the first at `top`.
+fn lines(top: f64, rows: &[&[(f64, &str)]]) -> String {
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        for (x, t) in *row {
+            say(&mut out, *x, top - 16.0 * i as f64, t);
+        }
+    }
+    out
+}
+
+fn area(page: usize, rect: [f64; 4]) -> Area {
+    Area { page, rect, parts: None }
+}
+
+#[test]
+fn a_box_takes_the_place_of_the_tables_it_overlaps_and_no_others() {
+    let source = pdf(&[(A4, rents(700.0, true) + &rents(400.0, true)), (A4, rents(700.0, true))]);
+    let before = all(&source);
+    assert_eq!(before.tables.len(), 3);
+    // The first two columns of the lower table on the first page.
+    let r = before.tables[1].rect;
+    let boxed = area(0, [r[0] - 5.0, r[1] - 5.0, r[0] + 170.0, r[3] + 5.0]);
+    let found = find(&source, &[0, 1], std::slice::from_ref(&boxed), |_| true).unwrap();
+    assert_eq!(found.tables.len(), 3);
+    assert_eq!((&found.tables[0], &found.tables[2]), (&before.tables[0], &before.tables[2]));
+    assert_eq!((found.tables[1].rows[0].len(), found.areas[0].table), (2, Some(1)));
+    assert!(found.areas[0].words.iter().any(|(_, w)| w == "Shop"));
+    // On a page that is not looked on, the box alone.
+    assert_eq!(find(&source, &[1], &[boxed], |_| true).unwrap().tables.len(), 2);
+}
+
+#[test]
+fn a_box_has_its_columns_where_the_person_parts_them() {
+    for turned in ["", "/Rotate 90", "/Rotate 180", "/Rotate 270"] {
+        let source = pdf(&[(&format!("{A4} {turned}"), rents(700.0, false))]);
+        let first = all(&source).tables.remove(0);
+        assert_eq!(first.parts.len(), 3, "{turned}");
+        let parted = |parts: &[f64]| {
+            let a = Area { page: 0, rect: first.rect, parts: Some(parts.to_vec()) };
+            find(&source, &[], &[a], |_| true).unwrap()
+        };
+        assert!(is_rents(&parted(&first.parts).tables[0].rows), "{turned}");
+        let two = parted(&first.parts[..1]);
+        assert_eq!(two.tables[0].rows[0], ["Unit", "Code Rent Share"], "{turned}");
+    }
+}
+
+#[test]
+fn what_could_not_be_told_apart_or_was_left_out_is_said() {
+    // Pairs of figures one space apart, a figure with a raised mark, and a line near the table.
+    let mut content = lines(700.0, &[&[(50.0, "Item"), (200.0, "Low"), (300.0, "High")], &[(50.0, "Fees"), (200.0, "1,250"), (300.0, "3,400")]]);
+    content += &lines(668.0, &[&[(50.0, "Works"), (200.0, "2,250"), (300.0, "5,400")], &[(50.0, "Total"), (200.0, "3,500"), (300.0, "8,800")]]);
+    content += "BT /F 5 Tf 325.3 673 Td (1) Tj ET\n";
+    content += &lines(605.0, &[&[(75.0, "Allow"), (260.0, "9,999"), (420.0, "for fees")]]);
+    let source = pdf(&[(A4, content)]);
+    let found = all(&source);
+    assert_eq!(found.tables.len(), 1, "{:#?}", found.tables);
+    assert_eq!(found.notes, [(0, Note::LeftOut), (0, Note::Marked)], "{:#?}", found.tables);
+    let whole = Area { page: 0, rect: [0.0, 0.0, 595.0, 842.0], parts: Some(vec![150.0]) };
+    assert!(find(&source, &[], &[whole], |_| true).unwrap().notes.contains(&(0, Note::Crowded)));
+}
+
+#[test]
+fn a_total_alone_on_the_next_page_is_part_of_the_table() {
+    let rows: [&[(f64, &str)]; 3] =
+        [&[(50.0, "Unit"), (200.0, "Rent")], &[(50.0, "Shop"), (200.0, "\u{a3}5,000")], &[(50.0, "Store"), (200.0, "\u{a3}2,000")]];
+    let total = |x: f64| lines(700.0, &[&[(x, "Total"), (x + 150.0, "\u{a3}7,000")]]);
+    let found = all(&pdf(&[(A4, lines(700.0, &rows)), (A4, total(50.0))]));
+    let j = joined(&found.tables, true);
+    assert_eq!((j.len(), j[0].rows.len(), found.notes.len()), (1, 4, 0), "{found:#?}");
+    // One that does not line up is said to be left out.
+    let found = all(&pdf(&[(A4, lines(700.0, &rows)), (A4, total(270.0))]));
+    assert!(found.notes.contains(&(0, Note::LeftOut)), "{found:#?}");
+}
+
+#[test]
+fn a_damaged_page_is_not_called_a_scan() {
+    let whole = pdf(&[(A4, rents(700.0, true)), (A4, "0 0 200 200 re f".into())]);
+    // The first page's content is not in the file any more.
+    let mut bytes = whole.bytes.to_vec();
+    let at = bytes.windows(7).position(|w| w == b"5 0 obj").unwrap();
+    bytes[at..at + 7].copy_from_slice(b"9 9 obx");
+    let mut s = Session::new();
+    let id = s.open_new("Schedule.pdf", Arc::new(bytes)).unwrap();
+    assert_eq!(all(&s.get(id).unwrap().export_source()).notes, [(0, Note::Damaged), (1, Note::NoText)]);
+}
+
+#[test]
+fn dates_reach_the_workbook_as_dates_when_asked() {
+    let rows: [&[(f64, &str)]; 3] =
+        [&[(50.0, "Expiry"), (200.0, "Rent")], &[(50.0, "25/12/2026"), (200.0, "5,000")], &[(50.0, "24/06/2031"), (200.0, "2,000")]];
+    let j = joined(&all(&pdf(&[(A4, lines(700.0, &rows))])).tables, true);
+    let first = |bytes: &[u8]| {
+        let doc = x::Document::read(bytes, &x::Limits::default()).unwrap();
+        doc.worksheets[0].as_ref().unwrap().rows[1].cells[0].value.resolve(&doc.shared_strings, false)
+    };
+    assert_eq!(first(&workbook(&j).unwrap()), x::Value::text("25/12/2026"));
+    assert_eq!(first(&workbook_with(&j, Dates::DayFirst).unwrap()), x::Value::Number(46_381.0));
 }

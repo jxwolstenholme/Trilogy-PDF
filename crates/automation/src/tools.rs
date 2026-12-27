@@ -54,11 +54,15 @@ fn table_boxes() -> Value {
         "maxItems": pdfcraft_engine::tables::MAX_AREAS,
         "items": {
             "type": "object",
-            "properties": { "page": { "type": "integer", "minimum": 1 }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } },
+            "properties": { "page": { "type": "integer", "minimum": 1 }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }, "columns": { "type": "array", "items": { "type": "number" }, "maxItems": 200 } },
             "required": ["page", "rect"]
         },
-        "description": "Take exactly what is in these boxes, a table each, in place of finding tables: rect is [left, top, right, bottom] in points from the top-left of the displayed page."
+        "description": "Take exactly what is in these boxes, a table each, in place of finding tables (with others, in place of just those found that they overlap): rect is [left, top, right, bottom] in points from the top-left of the displayed page. columns, when the columns come out wrong, is where they part and nowhere else: points from the left of the page, or from its top where the text runs up or down. doc_tables gives the places it used, to add to, move or remove."
     })
+}
+
+fn table_others() -> Value {
+    json!({ "type": "boolean", "default": false, "description": "With boxes: also find the other tables on pages." })
 }
 
 fn path_arg() -> Value {
@@ -1643,10 +1647,10 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_tables", "Find tables", "The tables on pages, ruled or lined up by white space only, as Export to Excel would write them: each one's number, pages, sizes, boxes and cells, as written on the page. A table that carries on over pages under the same columns is one, its repeated headings dropped, unless join is false. pages lists the pages with no text (scans: recognize the text first), with no table, or not read in full. Check the cells against the page: a table's layout is worked out from where its words and lines are.")
             .ro()
             .cmd("export.xlsx")
-            .with(schema(json!({ "doc": doc(), "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "join": { "type": "boolean", "default": true } }), &["doc"])),
-        t("doc_export_tables", "Export tables to Excel", "Write the tables on pages to an .xlsx file, a worksheet each, named by page. Finds what doc_tables lists; tables picks some of them by their numbers there (with the same pages, boxes and join). Amounts, percentages and negatives (£1,250, 12.5%, (3,400)) become numbers; dates, codes, leading zeros and anything unclear stay text as written, and no text becomes a formula. Fails, writing nothing, when there is no table.")
+            .with(schema(json!({ "doc": doc(), "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "others": table_others(), "join": { "type": "boolean", "default": true } }), &["doc"])),
+        t("doc_export_tables", "Export tables to Excel", "Write the tables on pages to an .xlsx file, a worksheet each, named by page. Finds what doc_tables lists; tables picks some of them by their numbers there (with the same pages, boxes, others and join). Amounts, percentages and negatives (£1,250, 12.5%, (3,400)) become numbers; dates (unless dates is uk), codes, leading zeros and anything unclear stay text as written, and no text becomes a formula. Check warnings: cells where two figures could not be told apart, and lines with figures left out, are counted there. Fails, writing nothing, when there is no table.")
             .cmd("export.xlsx")
-            .with(schema(json!({ "doc": doc(), "path": { "type": "string", "description": "The .xlsx file to write." }, "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "join": { "type": "boolean", "default": true }, "tables": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": "Numbers from doc_tables (default: all)." } }), &["doc", "path"])),
+            .with(schema(json!({ "doc": doc(), "path": { "type": "string", "description": "The .xlsx file to write." }, "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "others": table_others(), "join": { "type": "boolean", "default": true }, "dates": { "type": "string", "enum": ["text", "uk"], "description": "text (default) leaves dates as written; uk writes them as dates, read day/month/year, and counts those it could not read." }, "tables": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": "Numbers from doc_tables (default: all)." } }), &["doc", "path"])),
         t("pdfa_verify", "Verify PDF/A", "Standards ▸ Verify PDF/A compliance: the PDF/A-2b or 3b rules the document breaks (ISO 19005 clause, message, page, whether Save as PDF/A can fix it), plus what it declares. Fails, rather than reporting compliant, on a document whose objects could not be read.")
             .ro()
             .cmd("standards.pdfa")

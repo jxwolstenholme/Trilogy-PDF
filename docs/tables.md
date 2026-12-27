@@ -9,20 +9,41 @@ Rent schedules, tenancy schedules and cost plans in a PDF can be saved as an Exc
 
 Each table gets a worksheet of its own, named by its page. The PDF is not changed.
 
+## Check before you rely on the figures
+
+The app works out rows and columns from where the words and lines are on the page; a PDF does not say which cell a word belongs to. Check the preview against the page, scroll down to the totals, and check them again in Excel.
+
+In the preview, numbers are set to the right. The window warns you, with the page, when:
+
+- **a cell holds two or more figures**, because the columns or rows could not be told apart. They stay as text;
+- **lines with figures close to a table were left out**. One may be a total;
+- **a figure has a footnote mark or a word in its cell**, such as 125¹ or £50 pa. It stays as text, so Excel doesn't add it up;
+- a page is a scan, is damaged, or has too much on it to read in full.
+
+No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, and a line of small capitals close under a row can be read as part of it.
+
 ## When a table isn't found, or isn't right
 
-Choose **Draw a box round a table** and drag from one corner of the table to the other. Only what is in the box is taken, and all of it. You can draw more boxes, change a box by its numbers, or remove it. **Take this whole page as one table** does the same for a whole page.
+Choose **Draw a box round a table** and drag from one corner of the table to the other. All that is in the box becomes one table, in place of any table found there. The other tables stay in the list. You can draw more boxes, change a box by its numbers, or remove it. **Take this whole page as one table** does the same for a whole page.
 
-The app works out rows and columns from where the words and lines are on the page; a PDF does not say which cell a word belongs to. Check the preview, and check totals in Excel, before you rely on the figures.
+When the figures are under the wrong headings, or two columns share a cell, choose **Correct the columns of this table**. The window shows the words of the table with a line between each two columns:
+
+- drag a line to move it, or press Tab until it is marked and use the arrow keys (with Shift for bigger steps);
+- press Delete to take a line away;
+- choose **Add a column line** for one more, then move it into place;
+- choose **Find the columns again** to go back to what the app found.
+
+A box you have drawn shows the same lines.
 
 ## Tables over several pages
 
-A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. Untick **Join tables that carry on over pages** to keep each page apart.
+A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. A total alone at the top of the next page is added to its table when it lines up. Tables under different titles, such as Building A and Building B, stay apart even when their headings are the same. Untick **Join tables that carry on over pages** to keep each page apart.
 
 ## What becomes a number
 
 - Amounts, percentages and negatives become numbers and keep their look: £1,250,000, 12.5%, (3,400), -20.
-- Dates and codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down.
+- Codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down, and so does a column of item numbers such as 1.1, 1.2 to 1.10.
+- Dates stay as they are written, unless you tick **UK dates (day/month/year)**. They then become Excel dates, with 3/4/2026 read as 3 April. Dates that can't be read for sure, such as one with a two-figure year, stay as text, and the window says how many.
 - Anything unclear stays text, such as 1.250,00 or 12/3.
 - Text that looks like a formula stays text.
 
@@ -36,4 +57,4 @@ A file whose owner does not allow copying can't be exported.
 
 ## From the command line
 
-`pdfcraft-cli` has the tools `doc_tables`, which lists the tables with their cells, and `doc_export_tables`, which writes the Excel file. See [the tool reference](../crates/automation/README.md#tables-to-excel).
+`pdfcraft-cli` has the tools `doc_tables`, which lists the tables with their cells, and `doc_export_tables`, which writes the Excel file. Both take boxes and the places where columns part, and give the same warnings. See [the tool reference](../crates/automation/README.md#tables-to-excel).

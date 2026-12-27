@@ -87,12 +87,16 @@ impl Shell {
 
     /// The workbook the engine makes of the tables on `pages`, those at `keep` alone.
     fn expected(&self, pages: &[usize], areas: &[tables::Area], keep: &[usize]) -> Vec<u8> {
+        self.expected_with(pages, areas, keep, tables::Dates::Text)
+    }
+
+    fn expected_with(&self, pages: &[usize], areas: &[tables::Area], keep: &[usize], dates: tables::Dates) -> Vec<u8> {
         let mut s = Session::new();
         let id = s.open_new("rents.pdf", Arc::new(self.bytes.clone())).unwrap();
         let found = tables::find(&s.get(id).unwrap().export_source(), pages, areas, |_| true).unwrap();
         let kept: Vec<_> = tables::joined(&found.tables, true).into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, t)| t).collect();
         assert_eq!(kept.len(), keep.len());
-        tables::workbook(&kept).unwrap()
+        tables::workbook_with(&kept, dates).unwrap()
     }
 }
 
@@ -138,7 +142,7 @@ fn a_box_drawn_round_part_of_a_table_takes_just_that() {
     assert!(s.has("Box 1 on page 1") && s.has("Page 1 · 3 rows, 2 columns"));
     s.click("Export…");
     let written = s.files.file(Path::new("/out/rents.xlsx")).expect("a workbook");
-    let area = tables::Area { page: 0, rect: [40.0, 92.0, 300.0, 155.0] };
+    let area = tables::Area { page: 0, rect: [40.0, 92.0, 300.0, 155.0], parts: None };
     assert_eq!(written, s.expected(&[], &[area], &[0]));
 }
 
@@ -162,4 +166,116 @@ fn a_scan_points_to_text_recognition() {
     assert!(s.h.execute("export.xlsx"));
     s.settle();
     assert!(s.has("recognize their text first"));
+}
+
+#[test]
+fn a_box_leaves_the_other_tables_and_their_ticks() {
+    let mut s = Shell::open(schedule(&[RENTS, COSTS, RENTS]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    s.h.get_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Page 2 "))).expect("a tick box").click();
+    s.settle();
+    s.click("Take this whole page as one table");
+    assert!(s.has("Page 2 · 3 rows, 3 columns") && s.has("Page 3 · 4 rows, 3 columns"), "the others are still listed");
+    s.click("Export…");
+    let written = s.files.file(Path::new("/out/rents.xlsx")).expect("a workbook");
+    let area = tables::Area { page: 0, rect: [0.0, 0.0, 600.0, 800.0], parts: None };
+    assert_eq!(written, s.expected(&[0, 1, 2], &[area], &[0, 2]), "page 2 is still unticked");
+}
+
+#[test]
+fn the_lines_between_columns_are_moved_added_and_removed() {
+    let mut s = Shell::open(schedule(&[RENTS]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    s.click("Correct the columns of this table");
+    assert!(s.has("Box 1 on page 1") && s.has("Page 1 · 4 rows, 3 columns"));
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        s.h.render().unwrap().save(Path::new(&dir).join("tables-columns.png")).unwrap();
+    }
+    let place = |s: &Shell, label: &str| s.h.get_by_role_and_label(Role::Slider, label).accesskit_node().numeric_value().expect("a place");
+    let before = place(&s, "Column line 1 of box 1");
+    let focused = |s: &Shell| s.h.get_by_label("Column line 1 of box 1").is_focused();
+    for _ in 0..40 {
+        if !focused(&s) {
+            s.h.key_press(egui::Key::Tab);
+            s.h.run_steps(2);
+        }
+    }
+    assert!(focused(&s), "Tab reaches the line");
+    s.h.key_press(egui::Key::ArrowRight);
+    s.settle();
+    let after = place(&s, "Column line 1 of box 1");
+    assert!(after > before);
+    // By the pointer.
+    let line = s.h.get_by_label("Column line 1 of box 1").rect().center();
+    s.h.drag_at(line);
+    s.h.run_steps(1);
+    s.h.hover_at(line - egui::vec2(30.0, 0.0));
+    s.h.run_steps(1);
+    s.h.drop_at(line - egui::vec2(30.0, 0.0));
+    s.settle();
+    assert!(place(&s, "Column line 1 of box 1") < before);
+    s.h.get_by_label("Column line 1 of box 1").focus();
+    s.h.run_steps(2);
+    s.h.key_press(egui::Key::Delete);
+    s.settle();
+    assert!(s.has("Page 1 · 4 rows, 2 columns") && s.has("Shop 007"), "the first two columns share a cell");
+    assert!(s.h.query_by_label("Column line 2 of box 1").is_none());
+    s.click("Add a column line to box 1");
+    assert!(s.has("Page 1 · 4 rows, 3 columns"));
+    s.click("Find the columns of box 1 again");
+    assert!((place(&s, "Column line 1 of box 1") - before).abs() < 0.01);
+}
+
+#[test]
+fn the_preview_reaches_the_total() {
+    let names: Vec<String> = (1..=30).map(|n| format!("Suite {n:02}")).collect();
+    let mut rows: Vec<[&str; 3]> = vec![["Unit", "Ref", "Rent"]];
+    rows.extend(names.iter().map(|n| [n.as_str(), "A", "£1,250"]));
+    rows.push(["Total", "", "£37,500"]);
+    let mut s = Shell::open(schedule(&[&rows]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    assert!(!s.has("£37,500"), "the total is below the rows in view");
+    let over = s.h.get_all_by_label_contains("Suite 05").last().expect("a row").rect().center();
+    s.h.hover_at(over);
+    s.h.run_steps(1);
+    for _ in 0..20 {
+        let (unit, delta) = (egui::MouseWheelUnit::Point, egui::vec2(0.0, -200.0));
+        s.h.event(egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        s.h.run_steps(1);
+    }
+    s.settle();
+    assert!(s.has("£37,500"));
+}
+
+#[test]
+fn dates_are_written_as_dates_when_asked() {
+    let rows: &[[&str; 3]] = &[["Unit", "Expiry", "Rent"], ["Shop", "25/12/2026", "£31,250"], ["Store", "1/3/27", "£9,500"]];
+    let mut s = Shell::open(schedule(&[rows]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    assert!(s.has("2 dates stay as text"));
+    s.click("UK dates (day/month/year)");
+    assert!(s.has("1 date can't be read for sure"));
+    s.click("Export…");
+    let written = s.files.file(Path::new("/out/rents.xlsx")).expect("a workbook");
+    assert_eq!(written, s.expected_with(&[0], &[], &[0], tables::Dates::DayFirst));
+}
+
+#[test]
+fn figures_left_out_of_a_table_are_said() {
+    let rows: &[[&str; 3]] =
+        &[["Unit", "Ref", "Rent"], ["Shop", "A", "£31,250"], ["Store", "B", "£9,500"], ["", "", ""], ["   Allow", "          £9,999", "for repairs"]];
+    let mut s = Shell::open(schedule(&[rows]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    assert!(s.has("Lines with figures close to a table were left out on these pages: 1"));
 }

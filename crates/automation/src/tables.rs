@@ -1,23 +1,30 @@
 //! Tables on pages: listing them, and writing them to an Excel file.
 
-use pdfcraft_engine::tables::{self, Area, Found, Joined, MAX_AREAS, Note};
+use pdfcraft_engine::tables::{self, Area, Dates, Found, Joined, MAX_AREAS, Note, Table};
 use serde_json::{Value, json};
 
 use crate::json::{Args, one_based};
 use crate::{Automation, Result, ToolError, failed, write_atomic};
 
+/// The most lines between columns one box takes.
+const MAX_COLUMN_LINES: usize = 200;
 /// The most characters of cells one answer lists.
 const MAX_LISTED: usize = 400_000;
 
 impl Automation {
-    /// The tables that `doc`, `pages`, `boxes` and `join` ask for, and what was found on the way.
+    /// The tables that `doc`, `pages`, `boxes`, `others` and `join` ask for, and what was found
+    /// on the way.
     fn wanted_tables(&self, a: &Args) -> Result<(Vec<Joined>, Found)> {
         let doc = self.doc_to_copy(a)?;
         let count = doc.info.pages.len();
         let areas = areas(a, count)?;
+        let others = a.opt_bool("others")?.unwrap_or(false);
         let pages = match a.opt_ints("pages")? {
-            Some(_) if !areas.is_empty() => return Err(ToolError::InvalidArgs("give pages or boxes, not both".into())),
+            Some(_) if !areas.is_empty() && !others => {
+                return Err(ToolError::InvalidArgs("give pages or boxes, not both, unless others is true".into()));
+            }
             Some(_) => self.pages(a, "pages")?,
+            None if !areas.is_empty() && !others => Vec::new(),
             None => (0..count).collect(),
         };
         let join = a.opt_bool("join")?.unwrap_or(true);
@@ -33,8 +40,13 @@ impl Automation {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let mut v = about(i, t);
-                v["boxes"] = t.parts.iter().filter_map(|p| found.tables.get(*p)).map(|p| json!({ "page": p.page + 1, "rect": p.rect })).collect();
+                let mut v = about(i, t, &found.tables);
+                v["boxes"] = t
+                    .parts
+                    .iter()
+                    .filter_map(|p| found.tables.get(*p))
+                    .map(|p| json!({ "page": p.page + 1, "rect": p.rect, "columns": p.parts }))
+                    .collect();
                 let size: usize = t.rows.iter().flatten().map(|c| c.len() + 4).sum();
                 if size <= left {
                     left -= size;
@@ -57,8 +69,13 @@ impl Automation {
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
             return Err(ToolError::InvalidArgs("path must end in .xlsx".into()));
         }
+        let dates = match a.opt_str("dates")? {
+            None | Some("text") => Dates::Text,
+            Some("uk") => Dates::DayFirst,
+            Some(_) => return Err(Args::wrong("dates", "\"text\" or \"uk\"")),
+        };
         let (tables, found) = self.wanted_tables(a)?;
-        let warnings = warnings(&found);
+        let mut warnings = warnings(&found);
         if tables.is_empty() {
             return Err(failed(if warnings.is_empty() { "no table was found".to_owned() } else { warnings.join(" ") }));
         }
@@ -77,14 +94,31 @@ impl Automation {
         if picked.is_empty() {
             return Err(ToolError::InvalidArgs("tables must list at least one table".into()));
         }
-        let about: Vec<Value> = picked.iter().map(|(i, t)| about(*i, t)).collect();
-        let bytes = tables::workbook(&picked.into_iter().map(|(_, t)| t).collect::<Vec<_>>()).map_err(failed)?;
+        let about: Vec<Value> = picked.iter().map(|(i, t)| about(*i, t, &found.tables)).collect();
+        let picked: Vec<Joined> = picked.into_iter().map(|(_, t)| t).collect();
+        let [read, unread] = picked.iter().map(Joined::dates).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        match dates {
+            Dates::DayFirst if unread > 0 => warnings.push(format!(
+                "{unread} cells look like dates but do not say which day for sure (a year of two figures, no day or no year), so they were left as text."
+            )),
+            Dates::Text if read + unread > 0 => {
+                warnings.push(format!("{} dates were left as text. dates: \"uk\" writes them as dates, read day/month/year.", read + unread));
+            }
+            _ => {}
+        }
+        let bytes = tables::workbook_with(&picked, dates).map_err(failed)?;
         write_atomic(&path, &bytes)?;
-        Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes.len(), "tables": about, "pages": page_notes(&found), "warnings": warnings }))
+        let mut out =
+            json!({ "path": path.to_string_lossy(), "bytes": bytes.len(), "tables": about, "pages": page_notes(&found), "warnings": warnings });
+        if dates == Dates::DayFirst {
+            out["dates_written"] = json!(read);
+            out["dates_left_as_text"] = json!(unread);
+        }
+        Ok(out)
     }
 }
 
-/// `boxes`: `[{page, rect: [left, top, right, bottom]}]`.
+/// `boxes`: `[{page, rect: [left, top, right, bottom], columns?: [place, ...]}]`.
 fn areas(a: &Args, count: usize) -> Result<Vec<Area>> {
     let Some(value) = a.get("boxes") else { return Ok(Vec::new()) };
     let wrong = || Args::wrong("boxes", "a list of {page, rect: [left, top, right, bottom]} in points from the top left of the page");
@@ -104,12 +138,22 @@ fn areas(a: &Args, count: usize) -> Result<Vec<Area>> {
             if !(rect[0] < rect[2] && rect[1] < rect[3]) {
                 return Err(wrong());
             }
-            Ok(Area { page, rect })
+            let parts = match b.get("columns").filter(|c| !c.is_null()) {
+                None => None,
+                Some(c) => {
+                    let places: Option<Vec<f64>> = c.as_array().and_then(|c| c.iter().map(Value::as_f64).collect());
+                    Some(places.filter(|p| p.len() <= MAX_COLUMN_LINES).ok_or_else(|| {
+                        Args::wrong("columns", "a list of at most 200 places where the columns part, in points from the left of the page (from its top where the text runs up or down)")
+                    })?)
+                }
+            };
+            Ok(Area { page, rect, parts })
         })
         .collect()
 }
 
-fn about(at: usize, t: &Joined) -> Value {
+fn about(at: usize, t: &Joined, found: &[Table]) -> Value {
+    let sum = |of: fn(&Table) -> usize| t.parts.iter().filter_map(|p| found.get(*p)).map(of).sum::<usize>();
     json!({
         "table": at + 1,
         "first_page": t.pages[0] + 1,
@@ -118,6 +162,9 @@ fn about(at: usize, t: &Joined) -> Value {
         "columns": t.rows.first().map_or(0, Vec::len),
         "heading_rows": t.headings,
         "repeated_heading_rows_dropped": t.repeated,
+        "cells_with_two_figures": sum(Table::crowded),
+        "figure_lines_left_out": sum(|t| t.left_out),
+        "figures_kept_as_text": sum(Table::marked),
     })
 }
 
@@ -128,9 +175,16 @@ fn page_notes(found: &Found) -> Value {
 fn warnings(found: &Found) -> Vec<String> {
     [
         (Note::NoText, "has no text to take. If it is a scan, recognize its text first (ocr_recognize)."),
+        (Note::Damaged, "is damaged in the file: its content is missing or can't be read, so there may have been a table on it."),
         (Note::NoTable, "has no table that could be found. Give a box to take part of a page as a table."),
         (Note::PartlyRead, "has more on it than can be read in full: a table, or part of one, may be missing."),
         (Note::UnknownLetters, "has letters in its tables that the file does not say the meaning of: check them against the page."),
+        (
+            Note::Crowded,
+            "has cells holding two or more figures, kept as text: columns or rows that could not be told apart. Give a box with columns to part them.",
+        ),
+        (Note::LeftOut, "has lines with figures close to a table that are in no table, such as a total: give a box round all of it to take them."),
+        (Note::Marked, "has figures with a footnote mark (125\u{b9}) or a word (\u{a3}50 pa) in the same cell, kept as text: Excel does not add them up."),
     ]
     .into_iter()
     .filter_map(|(note, text)| {
