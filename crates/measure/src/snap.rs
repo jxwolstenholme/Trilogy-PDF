@@ -5,6 +5,10 @@ use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 use serde::Serialize;
 use std::collections::HashSet;
 
+mod ink;
+use ink::Ink;
+pub(crate) use ink::Look;
+
 /// Open subpaths remembered for a fill, which closes each of them.
 const MAX_OPEN_SUBPATHS: usize = Limits::DEFAULT.segments;
 /// How much of a page extraction reads and keeps.
@@ -49,6 +53,8 @@ pub struct Geometry {
     pub unreadable: usize,
     limits: Limits,
     grid: Grid,
+    /// How the segments are painted: each entry holds from its segment up to the next entry's.
+    looks: Vec<(u32, Look)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,6 +142,26 @@ impl Geometry {
     /// The segments, in drawing order.
     pub fn segments(&self) -> impl ExactSizeIterator<Item = [Point; 2]> + '_ {
         self.segs.iter().map(seg)
+    }
+    /// The segments with how each is painted, in drawing order.
+    pub(crate) fn painted(&self) -> impl Iterator<Item = ([Point; 2], Look)> + '_ {
+        let mut runs = self.looks.iter().peekable();
+        let mut look = Look::default();
+        self.segs.iter().enumerate().map(move |(i, s)| {
+            while let Some((_, next)) = runs.next_if(|(from, _)| *from as usize <= i) {
+                look = *next;
+            }
+            (seg(s), look)
+        })
+    }
+    /// Take in a painted path, whose segments all look like `look`.
+    fn paint(&mut self, path: &mut Self, look: Look) {
+        if !path.segs.is_empty() && self.looks.last().is_none_or(|(_, last)| *last != look) {
+            self.looks.push((self.segs.len() as u32, look));
+        }
+        self.segs.append(&mut path.segs);
+        self.tgts.append(&mut path.tgts);
+        self.truncated |= path.truncated;
     }
     /// Snap endpoints: each edge's or curve's two ends, in drawing order.
     pub fn endpoints(&self) -> impl Iterator<Item = Point> + '_ {
@@ -270,6 +296,8 @@ struct Walker<'a> {
     budget: DecodeBudget,
     streams: usize,
     limits: Limits,
+    /// The pen and brush a content stream starts with: a form takes over those it is drawn with.
+    ink: Ink,
 }
 impl Walker<'_> {
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
@@ -324,6 +352,7 @@ impl Walker<'_> {
     fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
         self.streams = self.streams.saturating_add(1);
         let mut matrix = initial;
+        let mut ink = self.ink;
         let mut stack = Vec::new();
         let mut start = None;
         let mut current = None;
@@ -346,7 +375,7 @@ impl Walker<'_> {
             match String::from_utf8_lossy(&op.op).as_ref() {
                 "q" => {
                     if stack.len() < 256 {
-                        stack.push(matrix);
+                        stack.push((matrix, ink));
                     } else {
                         // Later transforms can't be tracked reliably; keep what was found.
                         self.geometry.truncated = true;
@@ -354,7 +383,7 @@ impl Walker<'_> {
                     }
                 }
                 "Q" => {
-                    matrix = stack.pop().unwrap_or(initial);
+                    (matrix, ink) = stack.pop().unwrap_or((initial, self.ink));
                 }
                 "cm" => {
                     if let Some(m) = Matrix::from_operands(&op.operands) {
@@ -449,9 +478,7 @@ impl Walker<'_> {
                     {
                         path.edge(a, b);
                     }
-                    self.geometry.segs.append(&mut path.segs);
-                    self.geometry.tgts.append(&mut path.tgts);
-                    self.geometry.truncated |= path.truncated;
+                    self.geometry.paint(&mut path, ink.look(&paint, matrix));
                     closures.clear();
                     current = None;
                     start = None;
@@ -491,7 +518,9 @@ impl Walker<'_> {
                                 if let Some(r) = r {
                                     self.seen.insert(r);
                                 }
+                                let outer = std::mem::replace(&mut self.ink, ink);
                                 self.walk(o, res, m, depth + 1)?;
+                                self.ink = outer;
                                 // A form that hit a bound ends this walk too: more `Do`s would
                                 // only repeat the work of copying its resources.
                                 if self.geometry.truncated {
@@ -504,7 +533,7 @@ impl Walker<'_> {
                         }
                     }
                 }
-                _ => {}
+                other => ink.set(other, &op),
             }
         }
         Ok(())
@@ -535,6 +564,7 @@ pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -
         budget: DecodeBudget::new(limits.bytes, usize::MAX),
         streams: 0,
         limits,
+        ink: Ink::default(),
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
