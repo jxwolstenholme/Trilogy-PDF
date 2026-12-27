@@ -52,6 +52,13 @@ fn says(h: &Rig, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
+/// Saves the window in `PDFCRAFT_SHOTS`, to look at, when that is set.
+fn shot(h: &mut Rig, name: &str) {
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        h.h.render().unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
+    }
+}
+
 fn can_merge(h: &Rig) -> bool {
     !h.get_all_by_role_and_label(Role::Button, "Merge").last().unwrap().accesskit_node().is_disabled()
 }
@@ -100,8 +107,10 @@ fn a_colour_for_each_person_is_off_at_first_and_lists_who_has_which() {
     h.get_by_role_and_label(Role::CheckBox, "A colour for each person").click();
     h.steps(4);
     assert!(says(&h, "Colour of Ana") && says(&h, "Colour of Ben"));
+    shot(&mut h, "merge-before.png");
     press(&mut h, "Merge");
     h.steps(2);
+    shot(&mut h, "merge-after.png");
     let app = h.state();
     let colours: Vec<_> = app.session.get(app.views[0].id).unwrap().info.annotations.iter().map(|a| a.color).collect();
     assert!(colours.len() == 2 && colours[0] != colours[1], "{colours:?}");
@@ -131,4 +140,18 @@ fn copies_open_in_other_tabs_are_offered_unticked() {
     press(&mut h, "Merge");
     h.steps(2);
     assert_eq!(authors(h.state()), ["Ana"]);
+}
+
+#[test]
+fn merge_stays_on_screen_with_many_copies_and_many_people() {
+    let people: Vec<String> = (0..40).map(|i| format!("Person {i}")).collect();
+    let people: Vec<&str> = people.iter().map(String::as_str).collect();
+    let names: Vec<String> = (0..20).map(|i| format!("/copies/{i}.pdf")).collect();
+    let files: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), copy(1, &people))).collect();
+    let mut h = window(&files);
+    h.get_by_role_and_label(Role::CheckBox, "A colour for each person").click();
+    h.steps(4);
+    shot(&mut h, "merge-many.png");
+    let button = h.get_all_by_role_and_label(Role::Button, "Merge").last().unwrap().rect();
+    assert!(h.ctx.content_rect().contains_rect(button), "{button:?}");
 }
