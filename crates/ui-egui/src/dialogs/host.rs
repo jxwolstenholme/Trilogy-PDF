@@ -113,6 +113,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::a11y_ui::pass(ctx, app);
     crate::actions_ui::pass(app);
     crate::export_ui::pass(ctx, app);
+    crate::workflows::tables_ui::pass(app, ctx);
     crate::compare_ui::pass(app, ctx);
     crate::overlay_ui::pass(app, ctx);
     // Shell.

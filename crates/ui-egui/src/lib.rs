@@ -822,6 +822,8 @@ pub struct PdfCraftApp {
     /// A running export's progress.
     export_status: Option<std::sync::Arc<JobCount>>,
     pub(crate) export_jobs: export_ui::ExportJobs,
+    /// Export to Excel: the choices last made.
+    pub(crate) tables: workflows::tables_ui::TablesState,
     /// The saved Fill & Sign signature and initials (drawn, typed or an image).
     pub signature: Option<craft::review::SavedSignature>,
     pub initials: Option<craft::review::SavedSignature>,

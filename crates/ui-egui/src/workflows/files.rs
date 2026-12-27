@@ -784,7 +784,7 @@ pub(crate) fn strip_pdf(name: &str) -> &str {
 }
 
 /// The folder holding the document at `path`, where a save picker starts the first time.
-fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
+pub(super) fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
     path.and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf)
 }
 
