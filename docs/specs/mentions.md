@@ -11,9 +11,14 @@
 5. The Comments panel can show only comments that mention me, or mention a chosen person, and how many are still open.
 6. Opening a file with open comments that mention me says so, with a way to step through them.
 7. "Me" is the name used on new comments. When no name is set, the app says so. Two people with the same name can be told apart in the list.
-8. The app sends nothing. The window says that the person mentioned sees it when they open the file.
-9. Automation tools can add a mention and list the comments that mention someone.
+8. For colleagues only, the app can prepare a Teams message that names the file, the page and the comment. It opens in Teams as a draft, and the person presses Send themselves. The app sends nothing on its own.
+9. A colleague is someone whose email address in the team list is at one of the company's own domains, which are set in Preferences and shared with the list. Anyone else can be mentioned, but no message is offered and the window says why. A commenter's name in a PDF alone never counts as a colleague.
+10. The draft says that the PDF has to be shared separately. The message is shown before Teams opens, and only the names, file name, page and comment text go into it.
+11. When Teams can't be opened, the app says so and lets the person copy the message.
+12. Automation tools can add a mention, list the comments that mention someone, and return the prepared message without opening it.
 
-## To decide
+## Notes
 
-- Whether a mention should also prepare an email or a Teams message to the person, with the file's name and page. If so, the person sends it themselves, and the team list needs email addresses.
+- Decided: Teams messages, for internal people only. No email.
+- Teams opens a draft chat from a link (`https://teams.microsoft.com/l/chat/0/0?users=...&message=...`), so no sign-in or server is needed: <https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/deep-link-teams#deep-link-to-start-a-new-chat>
+- Real addresses and domains stay in the team list. They don't go in this repository, which is public.
