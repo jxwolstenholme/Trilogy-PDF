@@ -15,7 +15,7 @@ use pdfcraft_engine::{
 };
 
 mod panel;
-pub(crate) use panel::{command, layer_field, panel};
+pub(crate) use panel::{command, layer_field, panel, scale_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -265,6 +265,12 @@ impl Default for MeasureView {
             listing: None,
             hover: None,
         }
+    }
+}
+impl MeasureView {
+    /// The document's scales were changed elsewhere: the scale fields show the one of the page in view again.
+    pub(crate) fn scale_changed(&mut self) {
+        self.seeded_page = None;
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it

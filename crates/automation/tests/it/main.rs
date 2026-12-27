@@ -29,6 +29,7 @@ mod portfolio_info;
 mod redact_after_stray_q_form;
 mod redact_text_after_q;
 mod render_warnings;
+mod scale_suggest;
 mod separation_info;
 mod sign_certify_first;
 mod suggest_outline;

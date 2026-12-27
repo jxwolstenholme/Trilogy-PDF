@@ -17,6 +17,29 @@ Every page keeps its own scale. In a bundled set, go to a page and set its scale
 
 A single sheet with details at different scales can have a scale for each part: see **More scale options**. If you correct a scale after measuring, tick **Correct existing measurements too**.
 
+### Read the scales from the title blocks
+
+**Suggest scales from title blocks…** reads the scale each sheet states and lists it for you to check. Nothing is set until you choose **Set scales**.
+
+- **Pages**: leave it blank for all pages, or type some, such as `1-4, 7`.
+- **What the sheet says** shows the words the scale came from. If the sheet says `1:100 @ A1` and the page is A3, the list offers 1:200 and says why.
+- A page starts ticked only when its scale is in the title block together with its paper size, such as `1:100 @ A1`. All others start unticked with a warning sign, and so does a page whose title block is too small to read. A page with a view clearly titled at another scale, such as `Section A-A 1:20`, usually starts unticked too, but not every such view is noticed. If places on the sheet give paper sizes and scales that disagree, such as `1:100 @ A1` in the title block and `1:1250 @ A3` under a site plan, the page gets no suggestion and both scales are named. Read the reason, check a printed dimension, then tick the page if the scale is right.
+- **Set now** shows the scales a page already has, and says if one covers only part of the page. Such a page starts unticked. Ticking it sets the new scale over the whole page, including that part.
+- Existing measurements keep their values unless you tick **Correct existing measurements too**.
+- All the pages are set as one step, so one **Undo** takes them all back.
+
+Some sheets get no suggestion, with the reason: "NTS" anywhere on the sheet, "As shown", "Varies", several scales, a "Scale" box that is blank or can't be read, a page cropped to part of its sheet, or a paper size that does not match the page. Set those by hand. A scan has no text to read, so choose **Recognize text…** first.
+
+It reads scales written as a ratio, such as `1:100` or `1/100`, and A sizes from A0 to A6. It does not read imperial scales (`1/4" = 1'-0"`) or scale bars. If the sheet gives no paper size, the scale is offered unticked with a warning, because it is wrong on a reduced print.
+
+**Prints that were shrunk to fit the paper are not noticed.** "Fit to page" often prints an A1 sheet on A3 at about 94% of the right size. The page still looks like an ordinary A3 print, so the scale is offered, ticked, and every length comes out about 6% short. Only checking a printed dimension shows this.
+
+**Look for views at other scales yourself.** A detail named only by a word such as ramp, fall, drain or concrete, with a scale like 1:10, is taken for a slope or a mix and gives no warning. If the sheet's main scale can't be read, the scale of a location plan can be offered in its place, even ticked.
+
+**Two sheets side by side on one page can't be told from one larger sheet.** Two A2 drawings on an A1 page look like an A1 page whose title block says `1:100 @ A2`. The scale is then adjusted as if one A2 sheet had been enlarged, and is offered, ticked, at 1:71 in place of 1:100. Do not use the suggestion for such a page: set its scale by hand or from a known dimension.
+
+A file that does not allow its text to be copied can't be read. Set its scales by hand in the Measure panel.
+
 Always check one printed dimension before you rely on the results.
 
 ## Measure
@@ -71,4 +94,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

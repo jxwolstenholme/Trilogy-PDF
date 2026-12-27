@@ -120,6 +120,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 item("Calibrate", "ruler", "measure.calibrate", Ready),
                 item("Recalculate measurements", "ruler", "measure.rescale", Ready),
                 item("Drawing scale", "ruler", "measure.scale", Ready),
+                item("Suggest scales from title blocks", "ruler", "measure.suggest_scales", Ready),
                 item("Measurement information", "ruler", "measure.info", Ready),
                 item("Snapping", "ruler", "measure.snap", Ready),
                 item("Export measurements", "file-output", "measure.export", Ready),
