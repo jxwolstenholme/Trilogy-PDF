@@ -39,11 +39,11 @@ fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn open(h: &mut Harness<'static, PdfCraftApp>, last_page: usize) {
+/// Opens the dialog and waits for its list, which comes when all the pages are read.
+fn open(h: &mut Harness<'static, PdfCraftApp>) {
     assert!(h.execute("measure.suggest_scales"));
-    let row = format!("Page {last_page}");
     let until = Instant::now() + Duration::from_secs(60);
-    while h.query_all_by_label_contains(&row).count() == 0 {
+    while h.query_all_by_label("What the sheet says").count() == 0 {
         assert!(Instant::now() < until, "the pages were not read");
         std::thread::sleep(Duration::from_millis(20));
         h.run_steps(1);
@@ -73,7 +73,7 @@ fn undo(h: &mut Harness<'static, PdfCraftApp>) {
 #[test]
 fn ticked_scales_are_set_as_one_step_after_confirming() {
     let mut h = harness(sheets(&["SCALE 1:100 @ A1", "Scale 1:50 @ A3", "Scale NTS", ""]));
-    open(&mut h, 4);
+    open(&mut h);
     assert!(ticked(&h, 1) && ticked(&h, 2));
     assert_eq!(h.query_all_by_label(&tick(3)).count() + h.query_all_by_label(&tick(4)).count(), 0, "nothing to tick without a suggestion");
     for said in ["1:200", "1:100 @ A1", "NTS", "Recognize text first", "Check one printed dimension"] {
@@ -91,14 +91,14 @@ fn ticked_scales_are_set_as_one_step_after_confirming() {
 #[test]
 fn a_page_with_a_scale_starts_unticked_and_cancel_changes_nothing() {
     let mut h = harness(sheets(&["Scale 1:100 @ A3", "Scale 1:50 @ A3"]));
-    open(&mut h, 2);
+    open(&mut h);
     h.get_by_role_and_label(Role::CheckBox, &tick(2)).click();
     h.run_steps(3);
     h.get_by_label("Set 1 scale").click();
     h.run_steps(5);
     assert_eq!(set(&h), [1, 0], "only the page left ticked");
 
-    open(&mut h, 2);
+    open(&mut h);
     assert!(!ticked(&h, 1) && ticked(&h, 2));
     h.key_press(egui::Key::Escape);
     h.run_steps(5);
@@ -130,7 +130,7 @@ fn measurements_change_only_when_that_is_ticked() {
     let before = value(&h);
 
     for (correct, wanted) in [(false, before), (true, before * 2.0)] {
-        open(&mut h, 1);
+        open(&mut h);
         h.get_by_role_and_label(Role::CheckBox, &tick(1)).click();
         h.run_steps(2);
         if correct {
@@ -144,4 +144,28 @@ fn measurements_change_only_when_that_is_ticked() {
             undo(&mut h);
         }
     }
+}
+
+#[test]
+fn the_dialog_works_by_keyboard_alone() {
+    let mut h = harness(sheets(&["Scale 1:100 @ A3", "Scale 1:50 @ A3", "SCALE 1:100 @ A1", "Scale 1:50 1:20 As shown", ""]));
+    open(&mut h);
+    // From the pages field to the list, down to the second page and untick it.
+    for key in [egui::Key::Tab, egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::Space] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    assert_eq!([1, 2, 3].map(|page| ticked(&h, page)).iter().filter(|on| !**on).count(), 1);
+    // On to the button that sets the others.
+    let on_ok = |h: &Harness<'static, PdfCraftApp>| h.query_by(|n| n.is_focused() && n.label().as_deref() == Some("Set 2 scales")).is_some();
+    for _ in 0..8 {
+        if !on_ok(&h) {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+        }
+    }
+    assert!(on_ok(&h), "Tab reaches the button");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    assert_eq!(set(&h).iter().sum::<usize>(), 2);
 }

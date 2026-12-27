@@ -7,13 +7,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use craft::behavior::overlay::MinWidth;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::host::Wake;
 use craft::host::queue::{Cancel, JobQueue, Priority, QueueOptions};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn,
+    Bind, CollectionEvent, ColumnSpec, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SpaceAction,
+    ToggleColumn,
 };
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Spinner, Text};
@@ -35,6 +37,8 @@ const PAGE: ColumnKey = ColumnKey::new("page");
 const SCALE: ColumnKey = ColumnKey::new("scale");
 const NOW: ColumnKey = ColumnKey::new("now");
 const FROM: ColumnKey = ColumnKey::new("from");
+/// Wide enough for a reason to be read beside its page.
+const MIN_WIDTH: f32 = 680.0;
 /// Rows shown before the list scrolls.
 const ROWS_SHOWN: u16 = 10;
 
@@ -228,8 +232,11 @@ fn table(ui: &mut Ui, lines: &[Line]) -> Vec<(usize, bool)> {
         ColumnSpec::new(FROM, tl!("What the sheet says"), ColumnWidth::fill(1.0)),
     ];
     let source = Lines(lines);
-    let out =
-        Table::<usize>::new(tl!("Suggested scales"), columns).select(SelectMode::None).max_rows(ROWS_SHOWN).show_items(ui, &source, &mut |_, icx| {
+    let out = Table::<usize>::new(tl!("Suggested scales"), columns)
+        .select(SelectMode::None)
+        .space(SpaceAction::ToggleCell)
+        .max_rows(ROWS_SHOWN)
+        .show_items(ui, &source, &mut |_, icx| {
             let Some(line) = lines.get(icx.at) else { return ListRow::new("") };
             let name = crate::i18n::fmt(tl!("Page {page}"), &[("page", &line.page.saturating_add(1).to_string())]);
             let row = ListRow::new(name)
@@ -274,7 +281,7 @@ impl StackDialog for ScaleSuggestDialog {
             .ok_enabled(count > 0 && reading.is_none())
             .ok_reason(tl!("Tick the pages to set.").to_owned())
             .enter_confirms(false)
-            .shaped(|d| d.roomy(true).resizable(true))
+            .shaped(|d| d.roomy(true).resizable(true).overlay(|o| o.min_width(MinWidth::Points(MIN_WIDTH))))
             .show(ui, |ui, _, draft| {
                 Field::new(tl!("Pages")).id_salt("suggest-scales-pages").show(ui, |ui, _| {
                     TextField::new(tl!("Pages"), Bind::bound(&mut draft.pages)).placeholder(tl!("All pages")).show(ui);
