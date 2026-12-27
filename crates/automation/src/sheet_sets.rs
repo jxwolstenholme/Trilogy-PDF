@@ -103,6 +103,7 @@ fn listing(old: &DrawingSet, new: &DrawingSet, pairing: &Pairing) -> Value {
             let doubt = number.and_then(|n| n.doubt.as_ref()).map(|doubt| match doubt {
                 Doubt::Unfinished => "it looks like only part of a number".to_owned(),
                 Doubt::Weak => "it may be a level, a revision or a project number".to_owned(),
+                Doubt::Apart => "it is away from the caption, and may be another box's number".to_owned(),
                 Doubt::Named(source, other) => format!("the {} says {other}", source_name(*source)),
                 Doubt::Rival(other) => format!("the title block gives {other} too"),
             });

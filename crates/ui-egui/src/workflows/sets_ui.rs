@@ -213,6 +213,7 @@ fn why(doubt: &Doubt) -> String {
     match doubt {
         Doubt::Unfinished => tl!("looks like only part of a number").to_owned(),
         Doubt::Weak => tl!("may be a level, revision or project number").to_owned(),
+        Doubt::Apart => tl!("may be the number of another box").to_owned(),
         Doubt::Named(NumberSource::FileName, other) => with(tl!("the file name says {number}"), other),
         Doubt::Named(NumberSource::Bookmark, other) => with(tl!("the bookmark says {number}"), other),
         Doubt::Named(_, other) => with(tl!("the page label says {number}"), other),

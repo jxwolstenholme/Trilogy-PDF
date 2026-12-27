@@ -476,8 +476,9 @@ fn a_number_in_the_middle_or_at_the_right_of_its_box_is_read() {
             for align in [0.0, 0.5, 1.0] {
                 for number in ["A-100", "2205-100", "2205/100", "A101"] {
                     let read = full(Clues { frames: &boxes(width, &[number], align, REV, ruled), ..Clues::default() });
-                    let said = (read.number.as_str(), read.revision.as_deref(), read.doubt);
-                    assert_eq!(said, (number, Some("P02"), None), "{ruled} {width} {align}");
+                    let said = (read.number.as_str(), read.revision.as_deref());
+                    assert_eq!(said, (number, Some("P02")), "{ruled} {width} {align}");
+                    assert!(read.doubt.is_none() || !ruled && !has_letter(number), "{number} {ruled} {width} {align}: {:?}", read.doubt);
                 }
             }
         }
@@ -488,10 +489,12 @@ fn a_number_in_the_middle_or_at_the_right_of_its_box_is_read() {
             }
         }
     }
-    // Figures alone could be anything when no lines show whose they are.
-    let figures = |ruled| full(Clues { frames: &boxes(200.0, &["100"], 0.5, REV, ruled), ..Clues::default() });
-    assert_eq!(figures(true).doubt, None);
-    assert_eq!(figures(false).doubt, Some(Doubt::Weak));
+    // Figures alone could be another box's job number when no lines show whose they are.
+    for number in ["100", "2205-100", "2205/100"] {
+        let figures = |ruled| full(Clues { frames: &boxes(200.0, &[number], 0.5, REV, ruled), ..Clues::default() });
+        assert_eq!(figures(true).doubt, None, "{number}");
+        assert_eq!(figures(false).doubt, Some(Doubt::Apart), "{number}");
+    }
 }
 
 #[test]
@@ -552,4 +555,113 @@ fn a_type_in_brackets_or_between_spaces_belongs_to_the_number() {
     assert_eq!(read("3 of 20"), None);
     assert_ne!(read("101 of 200"), some("101-OF-200", None));
     assert_eq!(read("2205 P02"), some("2205", Some("P02")));
+}
+
+#[test]
+fn a_sheet_number_of_a_few_figures_is_no_rival_to_the_drawing_number() {
+    let with = |sheet_no: &str, number: &str| {
+        let block = [
+            (2050.0, 1550.0, 5.0, "Sheet No."),
+            (2050.0, 1558.0, 12.0, sheet_no),
+            (2150.0, 1550.0, 5.0, "Drawing No."),
+            (2150.0, 1558.0, 12.0, number),
+        ];
+        full(Clues { frames: &sheet(&block), ..Clues::default() })
+    };
+    for count in ["1", "01", "20", "120"] {
+        for number in ["A-101", "2205-101", "A101"] {
+            let read = with(count, number);
+            assert_eq!((read.number.as_str(), read.doubt), (number, None), "{count}");
+        }
+        assert_eq!(with(count, "4711").doubt, Some(Doubt::Rival(count.into())), "figures against figures");
+    }
+    assert_eq!(with("S-101", "A-101").doubt, Some(Doubt::Rival("S-101".into())));
+}
+
+/// Rows of boxes, each value with its caption under it (or over it), on lines 30 apart, without ruled lines.
+fn rows(rows: &[&[(f64, &str, &str)]], under: bool) -> [Frame; 1] {
+    let mut all = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let top = 1440.0 + 30.0 * i as f64;
+        for (x, caption, value) in *row {
+            let (small, large) = if under { (top + 21.0, top + 8.0) } else { (top + 3.0, top + 11.0) };
+            all.push((2050.0 + x, small, 5.0, *caption));
+            if !value.is_empty() {
+                all.push((2050.0 + x + 20.0, large, 11.0, *value));
+            }
+        }
+    }
+    sheet(&all)
+}
+
+#[test]
+fn a_number_with_its_caption_under_it_is_not_taken_from_the_next_row() {
+    let read = |all: &[&[(f64, &str, &str)]], under| {
+        read_number(&Clues { frames: &rows(all, under), label: "1", ..Clues::default() }).map(|n| (n.number, n.revision, n.doubt))
+    };
+    let title: &[(f64, &str, &str)] = &[(0.0, "Title", "Ground Floor Plan")];
+    let job: &[(f64, &str, &str)] = &[(0.0, "Job No.", "2205"), (120.0, "Scale", "1:100"), (200.0, "Date", "Mar 24")];
+    let file: &[(f64, &str, &str)] = &[(0.0, "CAD file", "2205-M-201"), (200.0, "Scale", "1:100")];
+    let number = |n: &'static str| [(0.0, "Drawing No.", n), (200.0, "Rev", "P02")];
+    let whole = |n: &str| Some((n.to_owned(), Some("P02".to_owned()), None));
+    for next in [job, file] {
+        for under in [true, false] {
+            for wanted in ["A-101", "1234-ABC-XX-01-DR-A-1001"] {
+                assert_eq!(read(&[title, &number(wanted), next], under), whole(wanted), "{under} {next:?}");
+                assert_eq!(read(&[title, next, &number(wanted)], under), whole(wanted), "{under} {next:?}");
+            }
+            for all in [[title, &number(""), next], [title, next, &number("")]] {
+                assert_eq!(read(&all, under), None, "an empty box: {under} {all:?}");
+            }
+        }
+    }
+    let clear = |under| title_of(&rows(&[title, &number("A-101"), job], under));
+    assert_eq!((clear(true).as_deref(), clear(false).as_deref()), (Some("Ground Floor Plan"), Some("Ground Floor Plan")));
+}
+
+fn title_of(frames: &[Frame; 1]) -> Option<String> {
+    super::title(&frames[0])
+}
+
+#[test]
+fn an_empty_box_stays_empty_whatever_is_in_the_row_below() {
+    let [mut frame] = boxes(200.0, &[], 0.0, REV, true);
+    // Its box ends above the next row, whose value has no caption.
+    frame.rules.push([2050.0, 1565.0, 2344.0, 1565.0]);
+    frame.words.extend(line(2105.0, 1515.0, 9.0, "HG"));
+    frame.words.extend(line(2100.0, 1572.0, 12.0, "B-310"));
+    assert_eq!(read_number(&Clues { frames: &[frame], label: "1", ..Clues::default() }), None);
+}
+
+#[test]
+fn a_value_under_a_caption_of_its_own_is_not_the_drawing_number() {
+    let [mut frame] = boxes(150.0, &[], 0.0, [(0.0, 1544.0, 5.0, "Rev"), (5.0, 1553.0, 5.0, "File")], false);
+    // At the right of its box, so that it starts before the caption over it does.
+    frame.words.extend(line(2195.0, 1562.0, 12.0, "B-310"));
+    assert_eq!(read_number(&Clues { frames: &[frame], label: "1", ..Clues::default() }), None);
+}
+
+#[test]
+fn a_reference_with_the_captions_of_its_parts_under_them_is_read_whole() {
+    let mut all = Vec::new();
+    let captions = ["Project", "Originator", "Zone", "Level", "Type", "Role", "Number"];
+    for (i, (caption, part)) in captions.into_iter().zip(["1234", "ABC", "ZZ", "01", "DR", "A", "1001"]).enumerate() {
+        let x = 2053.0 + 40.0 * i as f64;
+        all.extend([(x, 1512.0, 4.0, caption), (x + 4.0, 1501.0, 8.0, part), (x + 4.0, 1532.0, 8.0, "S2")]);
+    }
+    assert_eq!(title_block(&all), some("1234-ABC-ZZ-01-DR-A-1001", None));
+}
+
+#[test]
+fn figures_away_from_the_caption_stay_doubtful_however_many_sheets_count_up_in_them() {
+    let mut all: Vec<SheetNumber> = (301..309)
+        .map(|i| {
+            full(Clues {
+                frames: &boxes(150.0, &[], 0.0, [(10.0, 1555.0, 12.0, &format!("2205-{i}")), (90.0, 1544.0, 5.0, "Rev")], false),
+                ..Clues::default()
+            })
+        })
+        .collect();
+    trust_style(&mut all.iter_mut().collect::<Vec<_>>());
+    assert!(all.iter().all(|n| n.doubt.is_some()), "{all:?}");
 }

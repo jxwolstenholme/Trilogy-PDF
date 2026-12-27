@@ -100,6 +100,12 @@ Check the matches yourself when numbers have changed:
 - **Sheets renumbered within a set**: each number is matched with the same number in the other set, although it is now another drawing. The note *These may be different drawings* points out most of these. It can miss floors with the same text on them, when the title block has no **Title** caption to tell them apart.
 - **A new numbering style**: when `A-101` has become `1234-ABC-ZZ-01-DR-A-1001`, every sheet appears as one removed and one added. Match them by hand.
 
+Check the numbers themselves, in the same list, when a title block is one of these:
+
+- **Captions printed below their values**: these are recognised when at least two rows of the block show it, and the captions are smaller than the values. In a smaller block the number can be missed or taken from the next row.
+- **Two drawing numbers**, for example *Client Drawing No.* and *Consultant Drawing No.*: either can be the one that is read, or neither.
+- **No ruled lines around the boxes**: a number in the middle of a wide box, under a row of other boxes, can be missed. One made only of figures, such as `2205-100`, is marked as doubtful.
+
 A set can have at most 3,000 sheets. Large sets take time, because every sheet is drawn and checked closely.
 
 ## Compare the words

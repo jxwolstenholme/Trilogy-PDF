@@ -697,6 +697,7 @@ fn why(doubt: &Doubt) -> String {
     match doubt {
         Doubt::Unfinished => "it looks like only part of a number".into(),
         Doubt::Weak => "it may be a level, a revision or a project number".into(),
+        Doubt::Apart => "it is away from the caption, and may be another box's number".into(),
         Doubt::Named(NumberSource::FileName, other) => format!("the file name says {other}"),
         Doubt::Named(NumberSource::Bookmark, other) => format!("the bookmark says {other}"),
         Doubt::Named(_, other) => format!("the page label says {other}"),
