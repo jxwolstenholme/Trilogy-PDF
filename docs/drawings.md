@@ -28,6 +28,7 @@ Choose a tool, then click on the drawing.
 | Distance | two clicks |
 | Perimeter | click along a route; Enter or a double click finishes |
 | Area | click each corner; click the first one again, or press Enter, to finish |
+| Room area | click inside a room, check the outline, click in it again to add it |
 | Rectangle | click two opposite corners |
 | Cut out rectangle | click two opposite corners of each column or core inside an area |
 | Cut out shape | click round each part; click the first corner or press Enter to finish it |
@@ -36,6 +37,23 @@ Choose a tool, then click on the drawing.
 | Angle, Radius, Diameter | follow the hint in the panel |
 
 Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
+
+### Measure a room with one click
+
+On a drawing exported from CAD, set the scale, choose **Room area** and click inside a room. The outline follows the inside faces of the walls. Nothing is added yet: check it, then click in it again, press Enter or choose **Add room area**. Click somewhere else to try another room; Escape or **Discard outline** drops it. Once added it is an ordinary area: select it and drag a corner to change it.
+
+- **Widest opening to close**: doors and other openings up to this width are closed with a straight line, shown in green. It starts at 1.2 m; raise it for double doors.
+- **Take off columns and closed shapes**: takes closed shapes standing free in the room off the area. A square table looks just like a column on a drawing, so check what is marked. A column against a wall is always left out of the outline.
+- **Single lines are walls**: by default a line with no second line beside it, such as a grid or dimension line, isn't taken for a wall unless nothing else closes the room. Tick this if the outline runs through a wall that is drawn as one line. The panel tells you when lines were ignored or used this way.
+
+If the room is open, or you click on a wall or outside the building, the panel says so and nothing is added. A scan has no lines to follow, and past 300,000 lines round the room the tool stops: use **Area** there.
+
+The outline is only as good as the lines. Check it closely where:
+
+- walls are drawn as one line, or are thicker than 0.7 m;
+- a worktop, a wardrobe or another long line runs beside a wall, close enough to look like its other face;
+- a bay or a wide opening has no wall ends facing each other;
+- the wall has several layers: the outline stops at the innermost line.
 
 ### Take columns and cores out of an area
 
@@ -71,4 +89,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_room`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

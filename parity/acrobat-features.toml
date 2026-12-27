@@ -4663,6 +4663,18 @@ evidence = ["crates/automation/tests/it/automation.rs::columns_and_cores_come_ou
 notes = "Any number of outlines per area or volume; its value, caption, totals and CSV give what is left. Kept in a private key, so another program shows the outline and the net value but can't edit the cut-outs."
 
 [[feature]]
+id = "comment.measure-room"
+title = "Measure a room from one click inside it"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["measure.room"]
+tools = ["measure_room"]
+evidence = ["crates/measure/src/rooms/tests.rs::a_room_follows_the_inside_of_its_walls_and_closes_its_doors", "crates/measure/src/rooms/tests.rs::outside_and_open_rooms_say_so", "crates/automation/tests/it/measure_room.rs::a_room_is_reported_first_and_added_as_one_step_when_asked", "crates/ui-egui/tests/it/room_area.rs::a_room_is_shown_then_added_on_the_layer_by_a_second_click"]
+notes = "Follows vector lines only: a scan is refused. The outline is shown before it is added. Openings up to a chosen width are closed straight across; door swings, dashed lines, hatching, text and single lines are not taken for walls (single lines are when nothing else closes the room, or on request). Closed shapes inside can be cut out. Stops at 300,000 lines round the point. Which lines are walls is judged from geometry, line width and dashes; layer names are not read, and lines on hidden layers count."
+
+[[feature]]
 id = "comment.layers"
 title = "Markups and measurements on named layers"
 area = "E"
