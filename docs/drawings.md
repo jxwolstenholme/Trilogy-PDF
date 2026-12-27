@@ -40,21 +40,36 @@ Points snap to the lines of the drawing when it was exported from CAD; a scan ha
 
 ### Measure a room with one click
 
-On a drawing exported from CAD, set the scale, choose **Room area** and click inside a room. The outline follows the inside faces of the walls. Nothing is added yet: check it, then click in it again, press Enter or choose **Add room area**. Click somewhere else to try another room; Escape or **Discard outline** drops it. Once added it is an ordinary area: select it and drag a corner to change it.
+On a drawing exported from CAD, set the scale, choose **Room area** and click inside a room. The outline follows the inside faces of the walls. Nothing is added yet: check it, then click in it again, press Enter or choose **Add room area**. Click somewhere else to try another room; Escape or **Discard outline** drops it. Once added it is an ordinary area, and you can drag its corners: see **Correct an area** below.
 
 - **Widest opening to close**: doors and other openings up to this width are closed with a straight line, shown in green. It starts at 1.2 m; raise it for double doors.
 - **Take off columns and closed shapes**: takes closed shapes standing free in the room off the area. A square table looks just like a column on a drawing, so check what is marked. A column against a wall is always left out of the outline.
-- **Single lines are walls**: by default a line with no second line beside it, such as a grid or dimension line, isn't taken for a wall unless nothing else closes the room. Tick this if the outline runs through a wall that is drawn as one line. The panel tells you when lines were ignored or used this way.
+- **Single lines are walls**: by default a line with no second line beside it, such as a grid or dimension line, isn't taken for a wall unless nothing else closes the room, or it carries on from a wall, as round a chimney breast. Tick this if the outline runs through a wall that is drawn as one line.
 
-If the room is open, or you click on a wall or outside the building, the panel says so and nothing is added. A scan has no lines to follow, and past 300,000 lines round the room the tool stops: use **Area** there.
+If the room is open, or you click on a wall, on a column or outside the building, the panel says so and nothing is added. A scan has no lines to follow. Where a sheet is too crowded to be sure, or has more than 300,000 lines round the room, the tool stops and says so: use **Area** there.
 
-The outline is only as good as the lines. Check it closely where:
+#### When the panel says the area may be wrong
 
-- walls are drawn as one line, or are thicker than 0.7 m;
-- a worktop, a wardrobe or another long line runs beside a wall, close enough to look like its other face;
-- a bay or a wide opening has no wall ends facing each other;
-- the wall has several layers: the outline stops at the innermost line;
+On a drawing a wall and a cupboard can be the same two lines. Where the lines can be read more than one way the panel says **This area may be wrong** and why. Look at the outline before you add it, all the more if the figure goes into an area schedule or a valuation:
+
+- **Something drawn against a wall was counted as part of the room**: a worktop, wardrobe, desk or bed that touches a wall. Right for furniture, too large if it is a duct or a wall.
+- **Lines inside the outline could be walls**: a partition drawn as one line, a row of shelves, a grid line.
+- **Several lines run close together along the walls**: the outline stops at the innermost, which may be a skirting, a pipe, a glazed screen or a cupboard front. A wall drawn in layers gives this too, and is measured right.
+- **Something that stands on its own was taken for a wall**: a short partition with a door at each end, or a screen.
+- **The outline runs on through a wide opening**: raise **Widest opening to close** if the room ends there.
+- **Single lines were taken for walls**: nothing else closed the room.
+- **Small enough to be a cupboard, a shaft or a piece of furniture**: check that you clicked where you meant to.
+
+No warning is not a promise. Compare the outline with the drawing every time, above all where:
+
+- a cupboard or a row of units drawn with double lines, as walls are, fills a side of the room;
+- walls are thicker than 0.7 m, or a bay or a wide opening has no wall ends facing each other;
+- a view on the sheet is cut off along a slanted or curved edge: lines just past such an edge may be followed though you can't see them. Those cut off along straight upright edges are left out;
 - layers of the drawing are hidden: their lines are followed all the same.
+
+### Correct an area
+
+Choose the **Select** tool and click the edge of an area or a volume. Drag a corner to where it belongs: the area is worked out again and the figure on the drawing changes. The corners of what is cut out of it can be dragged too, and a thin line joins them to the outline while it is selected. The scale, layer, description and colour stay as they are, and each drag is one step for **Undo**.
 
 ### Take columns and cores out of an area
 
@@ -90,4 +105,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_room`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_room`, `measure_volume`, `measure_reshape`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
