@@ -128,6 +128,23 @@ fn xfdf_takes_measurements_to_another_file_and_back_again() {
 }
 
 #[test]
+fn fdf_takes_measurements_to_another_file_but_not_their_layer() {
+    let mut session = Session::new();
+    let id = every_kind(&mut session);
+    let file = session.export_data(id, DataFormat::Fdf, true, false).unwrap();
+    let other = open(&mut session, "other.pdf");
+    import(&mut session, other, file);
+    let (was, now) = (all(&session, id), all(&session, other));
+    assert_eq!(now.len(), 9);
+    assert!(was.iter().any(|m| m.layer.is_some()));
+    for (a, mut b) in was.iter().zip(now) {
+        assert_eq!(b.layer, None);
+        b.layer.clone_from(&a.layer);
+        same(a, &b, [0.0; 2]);
+    }
+}
+
+#[test]
 fn a_paste_onto_a_page_of_another_scale_reads_by_that_page_and_says_so() {
     let mut session = Session::new();
     let id = every_kind(&mut session);

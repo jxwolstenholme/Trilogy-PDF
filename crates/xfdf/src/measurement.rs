@@ -1,6 +1,8 @@
 //! What a measurement is besides its outline, carried through XFDF in PdfCraft's own attribute: its
 //! scale (`/Measure`, ISO 32000-2 §12.9), its `/PCMeasure…` keys and the name of its layer. XFDF
 //! has no attribute for any of them, and without them a measured area comes back as a plain polygon.
+//! (FDF needs none of this: it carries the comment's own dictionary, scale and all. The layer is an
+//! object of the file it came from, so there it is lost.)
 //!
 //! They travel in one attribute, so a copy has all of them or none: an area without its cut-outs
 //! would read too large. A file is not trusted: the scale is built again from the entries §12.9

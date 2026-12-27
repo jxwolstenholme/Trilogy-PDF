@@ -60,12 +60,13 @@ How the figures are made:
 - GIA, NIA and GEA are totalled separately and never added together. Areas with no basis have a total of their own.
 - Totals add the exact areas, so they can differ in the last decimal from the rounded figures above them. Sq ft is converted from the exact m² (1 m² = 10.7639 sq ft).
 - Each area uses the scale its page has now. If the drawing shows a different figure, the schedule says so. Check which scale is right: **Recalculate measurements** makes the drawing follow the page's scale.
-- Areas on a page with no scale are listed as "No scale" and left out of the totals, also after the page is resized.
+- An area that hangs over the edge of its page goes by the scale at its first corner on the page.
+- Areas on a page with no scale are listed as "No scale" and left out of the totals, also after the page is resized. If another program or an earlier version resized the page, set the page's scale before you rely on the schedule: the change of size is not recorded there.
 - Net to gross is blank when GIA or NIA is missing, when a GIA or NIA area had to be left out, or when an area in the file could not be read, because the percentage would be wrong. When some floors have only GIA or only NIA, a note beside the overall percentage says so.
 - An area on a hidden layer still counts, with a note.
-- Circles and rectangles measured in another program are not listed. A note says which pages they are on.
+- Circles and rectangles measured in another program are not listed, and are in neither the totals nor the net to gross percentage. A note says which pages they are on.
 
-Copied and pasted areas, and areas sent through a comment data file (XFDF), keep their scale, cut-outs, layer and details. An area pasted on a page with another scale takes that page's scale, and a message gives the old and the new figure. When a file has an area without a usable scale and the document has the same area with one, the document's is kept.
+Copied and pasted areas, and areas sent through a comment data file (XFDF), keep their scale, cut-outs, layer and details. An FDF file keeps all of these but the layer. An area pasted on a page with another scale takes that page's scale, and a message gives the old and the new figure. When a file has an area without a usable scale and the document has the same area with one, the document's is kept.
 
 ## Layers
 
