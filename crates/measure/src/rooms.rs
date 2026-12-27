@@ -20,7 +20,7 @@ mod outline;
 mod planar;
 
 /// The most line pieces of a drawing looked at round one point.
-pub const MAX_LINES: usize = 400_000;
+pub const MAX_LINES: usize = 300_000;
 /// The widest opening closed unless asked otherwise, in metres: a door, not a double one.
 pub const DEFAULT_GAP: f64 = 1.2;
 /// Ends closer than this were meant to meet, in metres.
@@ -71,7 +71,7 @@ pub enum NoRoom {
     SheetEdge,
     #[error("That is on a line or inside a wall. Click in the open part of the room.")]
     OnWall,
-    #[error("There are too many lines here to follow (the limit is 400,000). Use the Area tool.")]
+    #[error("There are too many lines here to follow (the limit is 300,000). Use the Area tool.")]
     TooMany,
     #[error("The outline can't be told from the lines here. Use the Area tool.")]
     Unclear,
@@ -217,6 +217,9 @@ impl Search {
                     if parts.last().is_some_and(|p| p.whole) {
                         break;
                     }
+                    // Most of the sheet takes as long to look at as all of it.
+                    let most = all.iter().filter(|d| clip(d.ends, self.area(reach)).is_some()).count() > all.len() / 2;
+                    let reach = if most && all.len() > 50_000 { f64::MAX } else { reach };
                     parts.push(self.part(all, reach)?);
                 }
                 let Some(part) = parts.get(n) else { break };
@@ -236,10 +239,15 @@ impl Search {
         Err(if why == NoRoom::Open && all.len() < 12 { NoRoom::NoLines } else { why })
     }
 
+    /// The part of the page up to `reach` from the click.
+    fn area(&self, reach: f64) -> [Point; 2] {
+        let [low, high] = self.page;
+        [[low[0].max(-reach), low[1].max(-reach)], [high[0].min(reach), high[1].min(reach)]]
+    }
+
     /// The lines up to `reach` from the click.
     fn part(&self, all: &[Drawn], reach: f64) -> Result<Part, NoRoom> {
-        let [low, high] = self.page;
-        let area = [[low[0].max(-reach), low[1].max(-reach)], [high[0].min(reach), high[1].min(reach)]];
+        let area = self.area(reach);
         let whole = area == self.page;
         let mut drawn = Vec::new();
         for d in all {

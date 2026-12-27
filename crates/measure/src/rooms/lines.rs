@@ -479,18 +479,42 @@ pub(super) fn text(plan: &mut Planar, pt: f64) {
     let size = |b: &[f64; 4]| (b[2] - b[0]).max(b[3] - b[1]);
     let mut small: Vec<(usize, [f64; 4])> = boxes.into_iter().filter(|(_, b)| size(b) <= most && size(b) > 0.0).collect();
     small.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]).then(a.0.cmp(&b.0)));
-    let widest = small.iter().map(|(_, b)| b[2] - b[0]).fold(0.0, f64::max);
     let apart = |b: &[f64; 4], o: &[f64; 4]| {
         let gap = |k: usize| (at(o, k) - at(b, k + 2)).max(at(b, k) - at(o, k + 2)).max(0.0);
         gap(0).hypot(gap(1))
     };
-    // The shapes about as big as the one at `i` within `reach` of it.
+    // By size, a step for each time as large again as makes two alike, and by place in cells of a few times that size.
+    const ALIKE: f64 = 1.7;
+    let step = |size: f64| size.log(ALIKE).floor() as i32;
+    let cell = |step: i32| 6.0 * ALIKE.powi(step);
+    let mut cells: Quick<(i32, i64, i64), Vec<u32>> = Quick::default();
+    for (i, (_, b)) in small.iter().enumerate() {
+        let n = step(size(b));
+        let place = |k: usize| ((at(b, k) + at(b, k + 2)) * 0.5 / cell(n)).floor() as i64;
+        cells.entry((n, place(0), place(1))).or_default().push(i as u32);
+    }
+    // The shapes about as big as the one at `i` within `reach`, at most its own size, of it.
     let beside = |i: usize, reach: f64| {
         let b = at(&small, i).1;
         let own = size(&b);
-        let first = small.partition_point(|(_, o)| o[0] < b[0] - widest - reach);
-        let near = small.iter().enumerate().skip(first).take(4000).take_while(move |(_, (_, o))| o[0] <= b[2] + reach);
-        near.filter(move |(j, (_, o))| *j != i && (own / 1.7..=own * 1.7).contains(&size(o)) && apart(&b, o) <= reach).map(|(j, _)| j)
+        let n = step(own);
+        let (cells, small) = (&cells, &small);
+        let near = (n.saturating_sub(1)..=n.saturating_add(1)).flat_map(move |n| {
+            let range = |k: usize| {
+                let middle = (at(&b, k) + at(&b, k + 2)) * 0.5;
+                let far = own * (1.0 + (1.0 + ALIKE) * 0.5);
+                ((middle - far) / cell(n)).floor() as i64..=((middle + far) / cell(n)).floor() as i64
+            };
+            let rows = range(1);
+            range(0).flat_map(move |x| rows.clone().filter_map(move |y| cells.get(&(n, x, y)))).flatten()
+        });
+        near.map(|j| *j as usize)
+            .take(4000)
+            .filter(move |&j| {
+                let o = at(small, j).1;
+                j != i && (own / ALIKE..=own * ALIKE).contains(&size(&o)) && apart(&b, &o) <= reach
+            })
+            .take(64)
     };
     let mut row: Vec<usize> = Vec::new();
     for (i, (group, b)) in small.iter().enumerate() {
