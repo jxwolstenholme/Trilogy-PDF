@@ -46,6 +46,23 @@ The area you are cutting is outlined in green. If areas overlap, select the one 
 
 **Deduct from the total** is different: it measures the void as an item of its own and takes it off the layer's total, not off one area. **Totals by layer** adds everything up, and **Export totals as CSV** and **Export measurements as CSV** open in a spreadsheet.
 
+## Area schedule
+
+Turn measured areas into a GIA and NIA table.
+
+1. Select one or more areas on the page. **Area details** in the Measure panel takes a **Name**, **Floor**, **Use** and **Basis** (GIA, NIA, GEA or none). Each is saved when you press Enter or leave the field, and a change is made to every area selected. All are optional and can be changed later.
+2. Choose **Area schedule…**. It lists each area with its page, m² and sq ft, then the totals by basis, floor and use, and net to gross (NIA divided by GIA). To change several areas at once, pick their rows and choose **Edit details of selected**.
+3. **Export to Excel…** or **Export to CSV…** saves the same table.
+
+How the figures are made:
+
+- Cut-outs are already off each area, and areas marked **Deduct from the total** subtract.
+- GIA, NIA and GEA are totalled separately and never added together. Areas with no basis have a total of their own.
+- Totals add the exact areas, so they can differ in the last decimal from the rounded figures above them. Sq ft is converted from the exact m² (1 m² = 10.7639 sq ft).
+- Each area uses the scale its page has now. If the drawing still shows an older figure, the schedule says so; **Recalculate measurements** updates the drawing.
+- Areas on a page with no scale are listed as "No scale" and left out of the totals.
+- Net to gross is blank when GIA or NIA is missing, or when a GIA or NIA area had to be left out, because the percentage would be wrong.
+
 ## Layers
 
 Before you measure or mark up, type or choose a **Layer**, such as `GIA` or `Glazing`. New work goes on it. You can hide or show each layer, and move what you have selected to another one.
@@ -71,4 +88,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `measure_details`, `measure_schedule`, `measure_schedule_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

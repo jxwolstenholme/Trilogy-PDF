@@ -115,6 +115,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(area) = primary.or(state.cut_area.filter(|_| cutting)).and_then(|at| saved_area(state, at)).filter(|m| !m.extras.cutouts.is_empty()) {
         Section::new(tl!("Cut-outs")).show(ui, |ui, _| cutouts_section(ui, area, doc.allows_annotation(), &mut asked));
     }
+    let chosen = app.views[index].session.comments.selection();
+    let state = &mut app.views[index].session.measure;
+    let details =
+        Section::new(tl!("Area details")).show(ui, |ui, _| super::schedule::details_section(ui, state, &chosen, doc.allows_annotation())).inner;
     Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
     if doc.info.pages.len() > 1 {
         Section::new(tl!("Scales in this file")).show(ui, |ui, _| scales_section(ui, state, page, &mut asked));
@@ -156,6 +160,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     if let Some((page, index, cutouts)) = asked.cutouts {
         edit = Some(Edit::SetCutouts { page, index, cutouts });
+    }
+    let details = details.unwrap_or_default();
+    edit = edit.or(details.edit);
+    if details.open {
+        super::schedule::open(app);
     }
     if let Some(to) = asked.page {
         app.views[index].go_to_page(to);
@@ -766,7 +775,7 @@ fn listing_section(ui: &mut egui::Ui, state: &MeasureView, asked: &mut Asked) {
 }
 
 /// Rows of the panel's lists as an item source, keyed by position.
-struct PanelRows(usize);
+pub(super) struct PanelRows(pub(super) usize);
 
 impl DisplayOrder<usize> for PanelRows {
     fn len(&self) -> usize {
@@ -790,6 +799,9 @@ pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
         if id == "measure.rescale" {
             app.views[index].session.pending_edit = Some(Edit::RescaleMeasurements { page: None });
         }
+    }
+    if id == "measure.schedule" {
+        super::schedule::open(app);
     }
     if id == "measure.export" {
         export_csv(app, false);

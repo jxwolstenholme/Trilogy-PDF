@@ -15,7 +15,9 @@ use pdfcraft_engine::{
 };
 
 mod panel;
+mod schedule;
 pub(crate) use panel::{command, layer_field, panel};
+pub(crate) use schedule::pass as schedule_pass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -196,6 +198,8 @@ pub struct MeasureView {
     pub(crate) aligned: Option<(usize, [Point; 2])>,
     /// The totals by layer, as last worked out.
     pub(crate) totals: Vec<measure::Total>,
+    /// What the selected areas are for, as typed so far.
+    details: schedule::Draft,
     /// The area, by page and index, that parts are cut out of before any other they fall in: the one selected when the
     /// tool was taken up, then the one last cut.
     cut_area: Option<(usize, usize)>,
@@ -255,6 +259,7 @@ impl Default for MeasureView {
             calibration: None,
             aligned: None,
             totals: Vec::new(),
+            details: schedule::Draft::default(),
             cut_area: None,
             scales: Vec::new(),
             scales_at: None,
