@@ -1,17 +1,28 @@
 //! Drawing scales from the title blocks: what each page says, and setting the chosen ones in one step.
 use crate::{Args, Automation, Result, ToolError, failed};
-use pdfcraft_engine::scale_suggest::{self, PageScale};
+use pdfcraft_engine::scale_suggest::{self, PageScale, ViewportScale};
 use serde_json::{Value, json};
 
 /// What `measure_scale_suggest` says beside every answer.
 const CHECK: &str = "These are read from the sheets and can be wrong. Check one printed dimension on each page before relying on its scale.";
 
-fn found(page: &PageScale, set: &[Option<pdfcraft_engine::measure::Scale>]) -> Value {
+fn found(page: &PageScale, set: &[ViewportScale]) -> Value {
+    let set: Vec<Value> = set
+        .iter()
+        .map(|s| {
+            let mut one = json!(s.scale);
+            if let Some(one) = one.as_object_mut() {
+                one.insert("part_of_page".into(), json!(s.part));
+            }
+            one
+        })
+        .collect();
     let mut out = json!({ "page": page.page.saturating_add(1), "already_set": set });
     match &page.finding {
         Ok(s) => {
             let notes: Vec<String> = s.notes().iter().map(ToString::to_string).collect();
-            out["suggestion"] = json!({ "ratio": s.ratio, "stated": s.stated, "adjusted": s.adjusted(), "words": s.words, "notes": notes });
+            out["suggestion"] =
+                json!({ "ratio": s.ratio, "stated": s.stated, "adjusted": s.adjusted(), "confident": s.certain(), "words": s.words, "notes": notes });
         }
         Err(why) => {
             out["reason"] = json!(why.to_string());
@@ -40,7 +51,7 @@ fn chosen(a: &Args) -> Result<Vec<(usize, f64)>> {
 
 impl Automation {
     pub(crate) fn scales_suggested(&self, a: &Args) -> Result<Value> {
-        let doc = self.doc_to_copy(a)?;
+        let doc = self.doc(a)?;
         let pages = if a.opt_ints("pages")?.is_some() { self.pages(a, "pages")? } else { Vec::new() };
         let set = scale_suggest::scales_set(doc);
         let pages = doc.suggest_scales(&pages).map_err(failed)?;

@@ -8,7 +8,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
-/// A3 pages, each with one of `texts` near the bottom right corner; an empty one has no text.
+/// The headings of a title block round the texts of [`sheets`].
+const BLOCK: &str = "BT /F1 6 Tf 850 110 Td (Project) Tj 0 -15 Td (Drawing title) Tj 0 -65 Td (Drawn) Tj 60 0 Td (Date) Tj ET";
+
+/// A3 pages, each with one of `texts` in a title block near the bottom right corner; an empty one has no text.
 fn sheets(texts: &[&str]) -> Vec<u8> {
     let kids: Vec<String> = (0..texts.len()).map(|i| format!("{} 0 R", 4 + i * 2)).collect();
     let mut pdf = pdfcraft_testkit::Pdf::new()
@@ -20,7 +23,7 @@ fn sheets(texts: &[&str]) -> Vec<u8> {
         ))
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     for (i, text) in texts.iter().enumerate() {
-        let content = if text.is_empty() { String::new() } else { format!("BT /F1 10 Tf 850 60 Td ({text}) Tj ET") };
+        let content = if text.is_empty() { String::new() } else { format!("{BLOCK} BT /F1 10 Tf 850 60 Td ({text}) Tj ET") };
         pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + i * 2)).stream("", &content);
     }
     pdf.build()
@@ -137,6 +140,8 @@ fn measurements_change_only_when_that_is_ticked() {
             h.query_all_by_role_and_label(Role::CheckBox, "Correct existing measurements too").last().unwrap().click();
             h.run_steps(2);
         }
+        let warned = h.query_all_by_label_contains("1 of the ticked pages has measurements. They keep their values").count() > 0;
+        assert_eq!(warned, !correct);
         h.get_by_label("Set 1 scale").click();
         h.run_steps(5);
         assert!((value(&h) - wanted).abs() < 0.01, "{} for {wanted}", value(&h));
@@ -168,4 +173,97 @@ fn the_dialog_works_by_keyboard_alone() {
     h.key_press(egui::Key::Enter);
     h.run_steps(5);
     assert_eq!(set(&h).iter().sum::<usize>(), 2);
+}
+
+/// What the last notification says.
+fn notice(h: &Harness<'static, PdfCraftApp>) -> String {
+    crate::support::shown_notice(h).unwrap_or_default()
+}
+
+fn set_ticked(h: &mut Harness<'static, PdfCraftApp>, button: &str) {
+    h.get_by_label(button).click();
+    h.run_steps(5);
+}
+
+#[test]
+fn a_scale_without_a_paper_size_starts_unticked_and_says_why() {
+    let mut h = harness(sheets(&["Scale 1:100", "Scale 1:50 @ A3", "Scale 1:20"]));
+    open(&mut h);
+    assert!(!ticked(&h, 1) && ticked(&h, 2) && !ticked(&h, 3));
+    assert_eq!(h.query_all_by_label_contains("does not say what paper size").count(), 2);
+    // It can still be chosen.
+    h.get_by_role_and_label(Role::CheckBox, &tick(1)).click();
+    h.run_steps(3);
+    set_ticked(&mut h, "Set 2 scales");
+    assert_eq!(set(&h), [1, 1, 0]);
+    assert!(notice(&h).contains("pages 1 and 2"), "{}", notice(&h));
+}
+
+#[test]
+fn a_scale_over_part_of_a_page_is_listed_as_that() {
+    let mut h = harness(sheets(&["Scale 1:100 @ A3"]));
+    let id = h.state().active_ids().unwrap().1;
+    let part = pdfcraft_engine::scale_suggest::PageRatio {
+        page: 0,
+        name: "Detail",
+        paper: (1.0, pdfcraft_engine::measure::PageUnit::Mm),
+        real: (0.02, "m"),
+        precision: 2,
+        part: Some([50.0, 50.0, 200.0, 200.0]),
+    };
+    let edit = part.edit(h.state().session.get(id).unwrap()).unwrap();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, edit));
+    open(&mut h);
+    assert!(!ticked(&h, 1));
+    for said in ["1:20 on part of the page", "over the whole page"] {
+        assert!(h.query_all_by_label_contains(said).count() > 0, "{said} is shown");
+    }
+    h.get_by_role_and_label(Role::CheckBox, &tick(1)).click();
+    h.run_steps(3);
+    set_ticked(&mut h, "Set 1 scale");
+    assert!(notice(&h).contains("on page 1."), "{}", notice(&h));
+}
+
+#[test]
+fn a_document_changed_while_the_list_is_open_is_read_again_before_anything_is_set() {
+    let mut h = harness(sheets(&["Scale 1:100 @ A3", "Scale 1:50 @ A3"]));
+    open(&mut h);
+    let id = h.state().active_ids().unwrap().1;
+    // Confirmed in the moment the second page goes.
+    h.get_by_label("Set 2 scales").click();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0] }));
+    h.run_steps(2);
+    assert_eq!(set(&h), [0], "what was read before the change is not set");
+    let until = Instant::now() + Duration::from_secs(60);
+    while h.query_all_by_label_contains("1:50 @ A3").count() == 0 {
+        assert!(Instant::now() < until, "the pages were not read again");
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    assert_eq!(h.query_all_by_label(&tick(2)).count(), 0, "the page that went is not listed");
+    set_ticked(&mut h, "Set 1 scale");
+    let doc = h.state().session.get(id).unwrap();
+    let scale = doc.measurement_scale(0, [100.0, 100.0]).unwrap();
+    assert!((scale.x - 50.0 * 0.0254 / 72.0).abs() < 1e-9, "the second page's own scale: {scale:?}");
+}
+
+#[test]
+fn a_file_that_does_not_allow_copying_says_what_to_do_instead() {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(sheets(&["Scale 1:100 @ A3"]))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b100100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let mut h = harness(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    h.execute("measure.suggest_scales");
+    h.run_steps(5);
+    let said = notice(&h);
+    assert!(said.contains("copied") && said.contains("by hand"), "{said}");
 }

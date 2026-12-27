@@ -14,7 +14,10 @@ fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
     }
 }
 
-/// An A3 page with each text on it, near the bottom right corner; an empty one has no text at all.
+/// The headings of a title block round the texts of [`sheets`].
+const BLOCK: &str = "BT /F1 6 Tf 850 110 Td (Project) Tj 0 -15 Td (Drawing title) Tj 0 -65 Td (Drawn) Tj 60 0 Td (Date) Tj ET";
+
+/// An A3 page with each text on it in a title block, near the bottom right corner; an empty one has no text at all.
 fn sheets(texts: &[&str]) -> Vec<u8> {
     let kids: Vec<String> = (0..texts.len()).map(|i| format!("{} 0 R", 4 + i * 2)).collect();
     let mut pdf = pdfcraft_testkit::Pdf::new()
@@ -26,7 +29,7 @@ fn sheets(texts: &[&str]) -> Vec<u8> {
         ))
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     for (i, text) in texts.iter().enumerate() {
-        let content = if text.is_empty() { String::new() } else { format!("BT /F1 10 Tf 850 60 Td ({text}) Tj ET") };
+        let content = if text.is_empty() { String::new() } else { format!("{BLOCK} BT /F1 10 Tf 850 60 Td ({text}) Tj ET") };
         pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + i * 2)).stream("", &content);
     }
     pdf.build()
@@ -140,4 +143,40 @@ fn measurements_keep_their_values_unless_rescale_is_asked_for() {
     assert!((value(&mut a) - before).abs() < 1e-6);
     ok(&mut a, "measure_scale_apply", change(50, true));
     assert!((value(&mut a) - before / 2.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_doubtful_scale_and_one_over_part_of_a_page_are_marked() {
+    let dir = Dir::new("doubt");
+    let (mut a, doc) = open(&dir, &["SCALE 1:100 @ A1", "Scale 1:50"]);
+    let part = json!({ "doc": doc, "page": 1, "rect": [50, 50, 200, 200], "page_distance": 1, "page_unit": "mm", "distance": 0.02, "unit": "m" });
+    ok(&mut a, "measure_scale", part);
+    let found = ok(&mut a, "measure_scale_suggest", json!({ "doc": doc }));
+    assert_eq!(
+        (found["pages"][0]["suggestion"]["confident"].as_bool(), found["pages"][1]["suggestion"]["confident"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert!(found["pages"][1]["suggestion"]["notes"][0].as_str().unwrap().contains("paper size"));
+    assert_eq!(found["pages"][0]["already_set"][0]["part_of_page"], true);
+}
+
+#[test]
+fn a_file_that_does_not_allow_copying_says_what_to_do_instead() {
+    let dir = Dir::new("nocopy");
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(sheets(&["SCALE 1:100 @ A3"]))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b100100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let path = dir.path("locked.pdf");
+    std::fs::write(&path, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
+    let mut a = Automation::new();
+    let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].clone();
+    let refused = a.call("measure_scale_suggest", &json!({ "doc": doc })).unwrap_err().to_string();
+    assert!(refused.contains("by hand"), "{refused}");
 }

@@ -21,7 +21,7 @@ use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog
 use craft::ui::display::{Shade, Spinner, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
-use craft::ui::list::{ListRow, RowInk, ToggleCell, ToggleState};
+use craft::ui::list::{CellStatus, ListRow, RowInk, ToggleCell, ToggleState};
 use craft::ui::notices::Notice;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::table::Table;
@@ -57,6 +57,8 @@ struct Draft {
 struct Already {
     /// The scales set on each page, as they are worded.
     scales: Vec<Vec<String>>,
+    /// The pages with a scale for a part of them.
+    parts: BTreeSet<usize>,
     /// The pages with measurements.
     measured: BTreeSet<usize>,
 }
@@ -64,6 +66,10 @@ struct Already {
 impl Already {
     fn on(&self, page: usize) -> &[String] {
         self.scales.get(page).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    fn in_part(&self, page: usize) -> bool {
+        self.parts.contains(&page)
     }
 }
 
@@ -172,6 +178,8 @@ impl ScaleSuggestDialog {
 struct Line {
     page: usize,
     ratio: Option<f64>,
+    /// Whether nothing speaks against it.
+    certain: bool,
     ticked: bool,
     scale: String,
     now: String,
@@ -186,7 +194,7 @@ fn said(message: &Message) -> String {
 
 fn line(page: usize, finding: &Result<Suggestion, Reason>, already: &Already, ticks: &BTreeMap<usize, bool>) -> Line {
     let now = already.on(page);
-    let (ratio, scale, from) = match finding {
+    let (ratio, scale, mut from) = match finding {
         Ok(s) => {
             let mut from = vec![format!("\u{201c}{}\u{201d}", s.words)];
             from.extend(s.notes().iter().map(said));
@@ -194,9 +202,18 @@ fn line(page: usize, finding: &Result<Suggestion, Reason>, already: &Already, ti
         }
         Err(why) => (None, tl!("No suggestion").to_owned(), said(&why.message())),
     };
-    // A page that has a scale is only changed when somebody says so.
-    let ticked = ratio.is_some() && ticks.get(&page).copied().unwrap_or(now.is_empty());
-    Line { page, ratio, ticked, scale, now: if now.is_empty() { tl!("Not set").to_owned() } else { now.join(", ") }, from }
+    let certain = finding.as_ref().is_ok_and(Suggestion::certain);
+    // A page that has a scale is only changed when somebody says so, and a scale with a doubt only set then.
+    let ticked = ratio.is_some() && ticks.get(&page).copied().unwrap_or(certain && now.is_empty());
+    if ratio.is_some() && !now.is_empty() {
+        from.push('\n');
+        from.push_str(if already.in_part(page) {
+            tl!("Ticking it sets this scale over the whole page, the part that has its own scale included.")
+        } else {
+            tl!("Ticking it replaces the scale that is set.")
+        });
+    }
+    Line { page, ratio, certain, ticked, scale, now: if now.is_empty() { tl!("Not set").to_owned() } else { now.join(", ") }, from }
 }
 
 /// The lines as the table's rows, keyed by page.
@@ -239,12 +256,12 @@ fn table(ui: &mut Ui, lines: &[Line]) -> Vec<(usize, bool)> {
         .show_items(ui, &source, &mut |_, icx| {
             let Some(line) = lines.get(icx.at) else { return ListRow::new("") };
             let name = crate::i18n::fmt(tl!("Page {page}"), &[("page", &line.page.saturating_add(1).to_string())]);
-            let row = ListRow::new(name)
-                .cells(icx.cells())
-                .state(icx.row.clone())
-                .cell(SCALE, line.scale.clone())
-                .cell(NOW, line.now.clone())
-                .cell_lines(FROM, line.from.clone());
+            let row = ListRow::new(name).cells(icx.cells()).state(icx.row.clone()).cell(NOW, line.now.clone()).cell_lines(FROM, line.from.clone());
+            let row = if line.ratio.is_some() && !line.certain {
+                row.cell_status(SCALE, CellStatus::new(Tone::Warn, line.scale.clone()).tip(tl!("Check this one before you tick it.")))
+            } else {
+                row.cell(SCALE, line.scale.clone())
+            };
             if line.ratio.is_some() {
                 row.toggle(ToggleCell::check(USE, ToggleState::of(line.ticked), tl!("Set the scale of {row}")))
             } else {
@@ -306,9 +323,14 @@ impl StackDialog for ScaleSuggestDialog {
                 Checkbox::new(Bind::bound(&mut draft.rescale)).label(tl!("Correct existing measurements too")).show(ui);
                 let kept = chosen(&draft.ticks).iter().filter(|(page, _)| already.measured.contains(page)).count();
                 if kept > 0 && !draft.rescale {
-                    Text::new(crate::i18n::fmt(tl!("Pages with measurements that keep the values they have: {n}"), &[("n", &kept.to_string())]))
-                        .shade(Shade::Muted)
-                        .show(ui);
+                    let kept = match kept {
+                        1 => tl!("1 of the ticked pages has measurements. They keep their values unless you tick the box above.").to_owned(),
+                        n => crate::i18n::fmt(
+                            tl!("{n} of the ticked pages have measurements. They keep their values unless you tick the box above."),
+                            &[("n", &n.to_string())],
+                        ),
+                    };
+                    Text::new(kept).shade(Shade::Muted).show(ui);
                 }
                 Notice::new(
                     Tone::Warn,
@@ -333,8 +355,8 @@ impl PdfCraftApp {
     /// Opens Suggest scales for the active document, which starts reading its pages.
     pub(crate) fn open_scale_suggest(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
-        if let Some(Err(why)) = self.session.get(id).map(pdfcraft_engine::Document::check_copying) {
-            self.notify_error(why.to_string());
+        if self.session.get(id).is_some_and(|doc| !doc.allows_copying()) {
+            self.notify_error(tl!(scale_suggest::COPY_REFUSED));
             return;
         }
         let wake = self.wake.clone();
@@ -361,9 +383,18 @@ impl PdfCraftApp {
                 scale.and_then(|s| crate::measure_ui::scale_name(doc, page, s, units)).unwrap_or_else(|| tl!("A scale that can't be read").to_owned())
             };
             let scales = scale_suggest::scales_set(doc).into_iter().enumerate();
-            let scales = scales.map(|(page, set)| set.into_iter().map(|s| name(page, s)).collect::<BTreeSet<_>>().into_iter().collect()).collect();
+            let mut parts = BTreeSet::new();
+            let mut named = |page: usize, set: scale_suggest::ViewportScale| {
+                let name = name(page, set.scale);
+                if !set.part {
+                    return name;
+                }
+                parts.insert(page);
+                crate::i18n::fmt(tl!("{scale} on part of the page"), &[("scale", &name)])
+            };
+            let scales = scales.map(|(page, set)| set.into_iter().map(|s| named(page, s)).collect::<BTreeSet<_>>().into_iter().collect()).collect();
             let measured = doc.measurements().map(|l| l.measurements.iter().map(|m| m.page).collect()).unwrap_or_default();
-            dialog.start_over(doc.edit_generation(), doc.info.pages.len(), Already { scales, measured });
+            dialog.start_over(doc.edit_generation(), doc.info.pages.len(), Already { scales, parts, measured });
         }
         dialog.update(|| doc.export_source());
     }
@@ -381,13 +412,58 @@ impl PdfCraftApp {
                     // The panel shows the new scale of the page in view.
                     self.views[view].session.measure.scale_changed();
                     let pages: Vec<usize> = chosen.scales.iter().map(|(page, _)| *page).collect();
-                    self.notify_fmt(
-                        "Scale set on pages {pages}. Check one printed dimension on each before you measure.",
-                        &[("pages", &craft::pages::format_pages(&pages))],
-                    );
+                    let number = |page: &usize| page.saturating_add(1).to_string();
+                    match pages.as_slice() {
+                        [one] => self
+                            .notify_fmt("Scale set on page {page}. Check one printed dimension on it before you measure.", &[("page", &number(one))]),
+                        [a, b] => self.notify_fmt(
+                            "Scale set on pages {a} and {b}. Check one printed dimension on each before you measure.",
+                            &[("a", &number(a)), ("b", &number(b))],
+                        ),
+                        _ => self.notify_fmt(
+                            "Scale set on pages {pages}. Check one printed dimension on each before you measure.",
+                            &[("pages", &craft::pages::format_pages(&pages))],
+                        ),
+                    }
                 }
             }
             Err(why) => self.notify_error(why),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scales_read_before_a_change_are_not_set_after_it() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&ctx, "language", "en").unwrap();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 1190.55 841.89] >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .build();
+        app.open_bytes(&ctx, "set.pdf", None, bytes).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        let chosen = |app: &PdfCraftApp| Chosen {
+            doc: id,
+            generation: app.session.get(id).map(pdfcraft_engine::Document::edit_generation),
+            scales: vec![(0, 100.0)],
+            rescale: false,
+        };
+        let set = |app: &PdfCraftApp| scale_suggest::scales_set(app.session.get(id).unwrap()).iter().filter(|p| !p.is_empty()).count();
+
+        let before = chosen(&app);
+        // The page that was first has gone: its scale would land on the next one.
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0] }));
+        app.set_suggested_scales(&ctx, &before);
+        assert_eq!(set(&app), 0);
+        let now = chosen(&app);
+        app.set_suggested_scales(&ctx, &now);
+        assert_eq!(set(&app), 1);
     }
 }

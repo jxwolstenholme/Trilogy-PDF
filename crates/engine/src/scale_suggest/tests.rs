@@ -6,18 +6,18 @@ use super::{PageScale, Reason, Suggestion};
 use crate::{DocId, Edit, Session};
 use pdfcraft_testkit::Pdf;
 
-const A1: (f64, f64) = (841.0, 594.0);
-const A2: (f64, f64) = (594.0, 420.0);
-const A3: (f64, f64) = (420.0, 297.0);
+pub(super) const A1: (f64, f64) = (841.0, 594.0);
+pub(super) const A2: (f64, f64) = (594.0, 420.0);
+pub(super) const A3: (f64, f64) = (420.0, 297.0);
 
-fn pt(mm: f64) -> f64 {
+pub(super) fn pt(mm: f64) -> f64 {
     mm * 72.0 / 25.4
 }
 
 /// Words on a sheet: from the left and the top as parts of the page, in points high.
-type Item<'a> = (&'a str, f64, f64, f64);
+pub(super) type Item<'a> = (&'a str, f64, f64, f64);
 
-fn content((w, h): (f64, f64), items: &[Item], turned: bool) -> String {
+pub(super) fn content((w, h): (f64, f64), items: &[Item], turned: bool) -> String {
     let mut out = String::new();
     for (text, x, y, size) in items {
         let (px, py) = (pt(w) * x, pt(h) * (1.0 - y));
@@ -29,7 +29,7 @@ fn content((w, h): (f64, f64), items: &[Item], turned: bool) -> String {
 }
 
 /// A document with a page for each (size in mm, page entries, content).
-fn pages(list: &[((f64, f64), &str, String)]) -> Arc<Vec<u8>> {
+pub(super) fn pages(list: &[((f64, f64), &str, String)]) -> Arc<Vec<u8>> {
     let kids: Vec<String> = (0..list.len()).map(|i| format!("{} 0 R", 4 + i * 2)).collect();
     let mut pdf = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
@@ -42,18 +42,18 @@ fn pages(list: &[((f64, f64), &str, String)]) -> Arc<Vec<u8>> {
     Arc::new(pdf.build())
 }
 
-fn open(bytes: Arc<Vec<u8>>) -> (Session, DocId) {
+pub(super) fn open(bytes: Arc<Vec<u8>>) -> (Session, DocId) {
     let mut s = Session::new();
     let id = s.open_new("set.pdf", bytes).unwrap();
     (s, id)
 }
 
-fn read(bytes: Arc<Vec<u8>>) -> Vec<PageScale> {
+pub(super) fn read(bytes: Arc<Vec<u8>>) -> Vec<PageScale> {
     let (s, id) = open(bytes);
     s.get(id).unwrap().suggest_scales(&[]).unwrap()
 }
 
-fn sheet(size: (f64, f64), items: &[Item]) -> Result<Suggestion, Reason> {
+pub(super) fn sheet(size: (f64, f64), items: &[Item]) -> Result<Suggestion, Reason> {
     read(pages(&[(size, "", content(size, items, false))])).remove(0).finding
 }
 
@@ -65,7 +65,7 @@ fn ratio(size: (f64, f64), items: &[Item]) -> f64 {
     }
 }
 
-fn close(a: f64, b: f64) -> bool {
+pub(super) fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6 * b
 }
 
@@ -375,7 +375,33 @@ fn a_scale_over_part_of_a_page_counts_as_set() {
     let (mut s, id) = open(pages(&[(A1, "", String::new())]));
     let scale = crate::measure::Scale::new(0.1, "m", 2).unwrap();
     s.apply(id, Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 50.0, 50.0], name: "Detail".into(), scale }).unwrap();
-    assert_eq!(super::scales_set(s.get(id).unwrap())[0].len(), 1);
+    let set = super::scales_set(s.get(id).unwrap()).remove(0);
+    assert!(set.len() == 1 && set[0].part, "{set:?}");
+    let edit = super::scale_edit(s.get(id).unwrap(), &[(0, 50.0)], false).unwrap();
+    s.apply(id, edit).unwrap();
+    let set = super::scales_set(s.get(id).unwrap()).remove(0);
+    assert!(set.len() == 2 && !set[1].part, "one over all of it is not a part: {set:?}");
+}
+
+#[test]
+fn a_file_that_does_not_allow_copying_says_what_to_do_instead() {
+    let bytes = pages(&[(A1, "", content(A1, &[("SCALE 1:100 @ A1", 0.7, 0.9, 10.0)], false))]);
+    let mut doc = pdfcraft_cos::Document::open(bytes).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b100100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let (mut s, id) = open(Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()));
+    let refused = s.get(id).unwrap().suggest_scales(&[]).unwrap_err().to_string();
+    assert!(refused.contains("copied") && refused.contains("by hand") && refused.contains("Measure"), "{refused}");
+    // Setting one by hand is a comment, which it does allow.
+    let edit = super::scale_edit(s.get(id).unwrap(), &[(0, 50.0)], false).unwrap();
+    s.apply(id, edit).unwrap();
 }
 
 #[test]

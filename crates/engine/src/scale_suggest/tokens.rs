@@ -28,6 +28,12 @@ pub(super) enum Tok {
     NotToScale,
     /// "As shown", "varies".
     Varies,
+    /// "Unless noted otherwise": the scale before it, but not everywhere.
+    Unless,
+    /// "Half size", said of the paper size after it.
+    Half,
+    /// What belongs to the next cell, close to this one: a date, a sheet's number, a status code.
+    Apart,
     /// A ratio or a size that can't be read for certain.
     Bad,
     Word,
@@ -105,10 +111,47 @@ fn denominator(chars: &[char], at: usize) -> (Option<f64>, usize) {
     (n, end)
 }
 
+/// The end of the date at `at`: "14/03/2024", "14.03.24", "2024-03-14", "03/24".
+fn date(chars: &[char], at: usize) -> Option<usize> {
+    let mut parts: Vec<usize> = Vec::new();
+    let mut mark = None;
+    let mut end = at;
+    loop {
+        let next = digits(chars, end);
+        parts.push(next.saturating_sub(end));
+        end = next;
+        let Some(&c) = chars.get(end).filter(|c| parts.len() < 3 && mark.is_none_or(|m| m == **c) && (is_slash(**c) || matches!(c, '-' | '.')))
+        else {
+            break;
+        };
+        if !chars.get(end.saturating_add(1)).is_some_and(char::is_ascii_digit) {
+            break;
+        }
+        mark = Some(c);
+        end = end.saturating_add(1);
+    }
+    let whole = chars.get(end).is_none_or(|c| !c.is_alphanumeric() && !is_colon(*c) && !matches!(c, '"' | '%'));
+    let month_and_year = mark.is_some_and(is_slash) && matches!(parts.as_slice(), [2, 2] | [1 | 2, 4]);
+    (whole && (month_and_year || matches!(parts.as_slice(), [1 | 2, 1 | 2, 2 | 4] | [4, 2, 2]))).then_some(end)
+}
+
+/// The end of a number out of another at `at`, such as a sheet's: "1/20".
+fn one_of(chars: &[char], at: usize) -> Option<usize> {
+    let mark = digits(chars, at);
+    let from = mark.saturating_add(1);
+    let end = digits(chars, from);
+    let ends = chars.get(end).is_none_or(|c| c.is_whitespace());
+    (mark > at && chars.get(mark).is_some_and(|c| is_slash(*c)) && end > from && ends).then_some(end)
+}
+
 /// Whether what follows a ratio at `end` shows it to be part of something longer.
 fn runs_on(chars: &[char], end: usize) -> bool {
     let at = skip(chars, end);
     let Some(&c) = chars.get(at) else { return false };
+    // The next cell's.
+    if at > end && (date(chars, at).is_some() || one_of(chars, at).is_some()) {
+        return false;
+    }
     if is_colon(c) || matches!(c, '%' | '=' | '"' | '\'' | '\u{2032}' | '\u{2033}' | '\u{2019}' | '\u{201d}') || c.is_ascii_digit() {
         return true;
     }
@@ -184,7 +227,8 @@ fn word(text: &str) -> Tok {
     match text {
         "scale" | "scales" => Tok::Scale,
         "nts" => Tok::NotToScale,
-        "varies" | "various" | "variable" | "varying" | "multiple" | "mixed" | "unless" | "uno" => Tok::Varies,
+        "varies" | "various" | "variable" | "varying" | "multiple" | "mixed" | "unless" => Tok::Varies,
+        "uno" => Tok::Unless,
         "at" => Tok::At,
         "size" => Tok::SizeWord,
         "sheet" | "paper" | "original" | "on" | "iso" | "and" | "or" | "bar" | "drawing" | "drg" | "dwg" | "plot" | "print" | "printed"
@@ -195,7 +239,7 @@ fn word(text: &str) -> Tok {
 
 /// The words at the start of `words` that together say something about the scale: what, and how many they are.
 fn phrase(words: &[&str]) -> Option<(Tok, usize)> {
-    const LIST: [(&[&str], Tok); 14] = [
+    const LIST: [(&[&str], Tok); 20] = [
         (&["do", "not", "scale"], Tok::Word),
         (&["don't", "scale"], Tok::Word),
         (&["not", "to", "scale"], Tok::NotToScale),
@@ -203,6 +247,12 @@ fn phrase(words: &[&str]) -> Option<(Tok, usize)> {
         (&["no", "scale"], Tok::NotToScale),
         (&["n", "t", "s"], Tok::NotToScale),
         (&["to", "scale"], Tok::Word),
+        (&["u", "n", "o"], Tok::Unless),
+        (&["unless", "noted", "otherwise"], Tok::Unless),
+        (&["unless", "otherwise", "noted"], Tok::Unless),
+        (&["unless", "stated", "otherwise"], Tok::Unless),
+        (&["unless", "otherwise", "stated"], Tok::Unless),
+        (&["half", "size"], Tok::Half),
         (&["as", "shown"], Tok::Varies),
         (&["as", "indicated"], Tok::Varies),
         (&["as", "noted"], Tok::Varies),
@@ -230,7 +280,8 @@ pub(super) fn read(chars: &[char]) -> Vec<Token> {
         let tok = if c.is_ascii_digit() {
             // A digit before the ratio, with a point or a stroke between, makes it part of a longer number.
             let glued = (joined && !matches!(last, Some(Tok::Scale | Tok::Size(_)))) || after_number(chars, at);
-            match ratio(chars, at, glued) {
+            let next = date(chars, at).filter(|_| !glued).map(|end| (Tok::Apart, end));
+            match next.or_else(|| ratio(chars, at, glued)) {
                 Some((tok, end)) => {
                     at = end;
                     tok
@@ -250,7 +301,13 @@ pub(super) fn read(chars: &[char]) -> Vec<Token> {
             while chars.get(at).is_some_and(|c| c.is_alphabetic() || matches!(c, '\'' | '\u{2019}')) {
                 at = at.saturating_add(1);
             }
-            let text = chars.get(from..at).unwrap_or_default().iter().collect::<String>().to_lowercase().replace('\u{2019}', "'");
+            let text_end = at;
+            // "Scale(s)"
+            let plural = skip(chars, at);
+            if matches!(chars.get(plural..plural.saturating_add(3)), Some(['(', 's' | 'S', ')'])) {
+                at = plural.saturating_add(3);
+            }
+            let text = chars.get(from..text_end).unwrap_or_default().iter().collect::<String>().to_lowercase().replace('\u{2019}', "'");
             let tok = word(&text);
             words.push((out.len(), text));
             tok
@@ -266,6 +323,14 @@ pub(super) fn read(chars: &[char]) -> Vec<Token> {
     }
     join_phrases(&mut out, &words);
     check_sizes(&mut out, chars);
+    // "1:100 1/20": nobody writes two scales two ways.
+    let first = out.iter().position(|t| matches!(t.tok, Tok::Ratio { slash: false, .. })).unwrap_or(out.len());
+    for token in out.iter_mut().skip(first) {
+        let spaced = token.from.checked_sub(1).and_then(|i| chars.get(i)).is_some_and(|c| c.is_whitespace());
+        if spaced && matches!(token.tok, Tok::Ratio { slash: true, .. }) {
+            token.tok = Tok::Apart;
+        }
+    }
     out
 }
 
