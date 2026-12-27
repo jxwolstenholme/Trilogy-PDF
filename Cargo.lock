@@ -6609,6 +6609,7 @@ dependencies = [
 name = "pdfcraft-engine"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "craft-cms",
  "craft-docpath",
@@ -6647,6 +6648,8 @@ dependencies = [
  "pdfcraft-xfa",
  "pdfcraft-xfdf",
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "url",

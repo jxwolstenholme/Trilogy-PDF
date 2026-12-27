@@ -1,0 +1,393 @@
+//! Stamps people keep and share: ones made of words, or of a picture. The window and the
+//! automation tools place them, and write and read a stamp set's file, through this module.
+
+use std::sync::Arc;
+
+use pdfcraft_annot::{NewAnnotation, Shape, StampKind, Style, readable_ink, stamp_line_fits, words_stamp_size};
+use pdfcraft_render::PageInfo;
+use serde::{Deserialize, Serialize};
+
+use crate::{Edit, MAX_STAMP_LINE, MarkFile, Rgb, Session, guard, mark_source};
+
+/// The largest picture a stamp keeps, in bytes.
+pub const MAX_PICTURE_BYTES: usize = 4 << 20;
+/// The largest stamp set file, in bytes. A set is never written larger, so every saved set loads.
+pub const MAX_SET_BYTES: usize = 32 << 20;
+/// How many stamps a person keeps, and how many a set holds.
+pub const MAX_STAMPS: usize = 200;
+/// How many bytes of pictures all of a person's stamps hold together: what fits one set as base64.
+pub const MAX_LIBRARY_BYTES: usize = 22 << 20;
+/// The most words on a stamp, and the longest name or category, in characters.
+pub const MAX_WORDS: usize = 60;
+pub const MAX_NAME: usize = 255;
+/// The version of the set's file this build writes and the newest it reads.
+const SET_VERSION: u64 = 1;
+
+/// A stamp of someone's own words: what it says, its colour, and what it adds when it is placed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StampWords {
+    pub words: String,
+    /// Red, green and blue, 0 to 1.
+    pub color: Rgb,
+    #[serde(default)]
+    pub name: bool,
+    #[serde(default)]
+    pub date: bool,
+    #[serde(default)]
+    pub time: bool,
+}
+
+/// A stamp of the person's own: words, or a picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomStamp {
+    pub category: String,
+    pub name: String,
+    /// The picture's file name; empty for a stamp of words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// The page of a PDF (0-based).
+    #[serde(default)]
+    pub page: usize,
+    /// The picture: a PDF or an image; empty for a stamp of words.
+    #[serde(default, with = "b64", skip_serializing_if = "no_bytes")]
+    pub data: Arc<Vec<u8>>,
+    /// A line under the picture, filled in when the stamp is placed (#1741): `{name}`,
+    /// `{date}` and `{time}` become the author and now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// What a stamp of words says; `None` for a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<StampWords>,
+}
+
+fn no_bytes(data: &Arc<Vec<u8>>) -> bool {
+    data.is_empty()
+}
+
+mod b64 {
+    use std::sync::Arc;
+
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(v.as_slice()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        let s = String::deserialize(d)?;
+        base64::engine::general_purpose::STANDARD.decode(s).map(Arc::new).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Why a stamp, or a set of them, can't be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StampError {
+    #[error("that file is too large to be a stamp set (at most {} MB)", MAX_SET_BYTES >> 20)]
+    TooLarge,
+    #[error("that file is not a stamp set")]
+    NotASet,
+    #[error("that stamp set is damaged")]
+    Damaged,
+    #[error("that stamp set was made by a newer version of Trilogy PDF")]
+    Newer,
+    #[error("there are no stamps in the set")]
+    Empty,
+    #[error("that is more than {MAX_STAMPS} stamps")]
+    TooMany,
+    #[error("the stamps' pictures are more than {} MB together", MAX_LIBRARY_BYTES >> 20)]
+    TooHeavy,
+    #[error("the stamp \"{name}\" can't be used: {reason}")]
+    Stamp { name: String, reason: StampProblem },
+}
+
+/// What is wrong with one stamp.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StampProblem {
+    #[error("it needs a name and a category of at most {MAX_NAME} characters")]
+    Name,
+    #[error("it needs between 1 and {MAX_WORDS} characters of words")]
+    Words,
+    #[error("its colour isn't one")]
+    Colour,
+    #[error("its line is longer than {MAX_STAMP_LINE} characters")]
+    Line,
+    #[error("its picture is larger than {} MB", MAX_PICTURE_BYTES >> 20)]
+    Large,
+    #[error("its picture can't be read ({0})")]
+    Picture(String),
+}
+
+impl StampWords {
+    /// The words as a stamp shows them: on one line, without control characters or space around.
+    fn tidy(&self) -> String {
+        one_line(&self.words)
+    }
+
+    fn check(&self) -> Result<(), StampProblem> {
+        if self.tidy() != self.words || !(1..=MAX_WORDS).contains(&self.words.chars().count()) {
+            return Err(StampProblem::Words);
+        }
+        if !self.color.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err(StampProblem::Colour);
+        }
+        Ok(())
+    }
+
+    /// The colour the stamp is drawn in: its own, darkened if it is too pale to read.
+    pub fn ink(&self) -> Rgb {
+        readable_ink(self.color)
+    }
+}
+
+impl CustomStamp {
+    /// A stamp of `words`, filed under `category` and named by what it says; refused when the words or colour won't do.
+    pub fn from_words(category: &str, words: StampWords) -> Result<Self, StampError> {
+        let words = StampWords { words: words.tidy(), ..words };
+        let stamp = Self {
+            category: one_line(category),
+            name: words.words.clone(),
+            file: String::new(),
+            page: 0,
+            data: Arc::default(),
+            line: None,
+            words: Some(words),
+        };
+        stamp.check().map(|()| stamp)
+    }
+
+    /// Whether the stamp can be placed: its texts within the limits, and its picture one that placing it can read.
+    pub fn check(&self) -> Result<(), StampError> {
+        let bad = |reason| StampError::Stamp { name: self.name.chars().take(MAX_WORDS).collect(), reason };
+        let label = |s: &str| !s.trim().is_empty() && s.chars().count() <= MAX_NAME && !s.contains(char::is_control);
+        if !label(&self.name) || !label(&self.category) {
+            return Err(bad(StampProblem::Name));
+        }
+        if let Some(words) = &self.words {
+            return words.check().map_err(bad);
+        }
+        if self.line.as_ref().is_some_and(|l| l.chars().count() > MAX_STAMP_LINE) {
+            return Err(bad(StampProblem::Line));
+        }
+        if self.data.len() > MAX_PICTURE_BYTES {
+            return Err(bad(StampProblem::Large));
+        }
+        readable_picture(&self.picture()).map_err(|e| bad(StampProblem::Picture(e)))
+    }
+
+    /// Whether a stamp kept in the settings is worth keeping: [`Self::check`] without reading the picture, which
+    /// takes too long for every start.
+    pub fn could_be_placed(&self) -> bool {
+        match &self.words {
+            Some(words) => words.check().is_ok(),
+            None => !self.data.is_empty() && self.data.len() <= MAX_PICTURE_BYTES,
+        }
+    }
+
+    fn picture(&self) -> MarkFile {
+        MarkFile { name: self.file.clone(), bytes: self.data.clone(), page: self.page }
+    }
+
+    /// Whether `other` is the same stamp. The picture's file name doesn't count: it is never shown.
+    fn same(&self, other: &Self) -> bool {
+        self.category == other.category
+            && self.name == other.name
+            && self.page == other.page
+            && self.line == other.line
+            && self.words == other.words
+            && self.data == other.data
+    }
+
+    /// The line the stamp takes when `author` places it now, if it has one.
+    pub fn filled_line(&self, session: &Session, author: &str) -> Option<String> {
+        match (&self.words, &self.line) {
+            (Some(words), _) => session.stamp_signature(author, words.name, words.date, words.time),
+            (None, line) => line.as_deref().filter(|l| !l.trim().is_empty()).map(|l| session.stamp_line(l, author)),
+        }
+    }
+
+    /// The edit that places the stamp centred at `at` (view space) on `page`, with its `line` already filled in.
+    pub fn edit(&self, info: &PageInfo, page: usize, at: [f64; 2], line: Option<String>, author: &str) -> Edit {
+        match &self.words {
+            Some(words) => {
+                let shape = Shape::WordStamp {
+                    rect: centred(info, at, words_stamp_size(&words.words, line.as_deref())),
+                    words: words.words.clone(),
+                    by: line,
+                };
+                let style = Style { color: words.ink(), ..Style::default_for(&shape) };
+                Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: String::new(), author: author.to_owned() })
+            }
+            None => {
+                let [x, y] = info.view_to_user_f64(at[0], at[1]);
+                Edit::AddCustomStamp { page, rect: [x, y, x, y], name: self.name.clone(), file: self.picture(), author: author.to_owned(), line }
+            }
+        }
+    }
+}
+
+/// The edit that places a built-in stamp centred at `at` (view space) on `page`, with the line `by` already filled in.
+pub fn builtin_edit(info: &PageInfo, page: usize, at: [f64; 2], stamp: StampKind, by: Option<String>, author: &str) -> Edit {
+    let shape = builtin_shape(info, at, stamp, by);
+    Edit::AddAnnotation(NewAnnotation { page, style: Style::default_for(&shape), shape, contents: String::new(), author: author.to_owned() })
+}
+
+/// A built-in stamp centred at `at` (view space); `by` is left out of one that isn't signed.
+pub fn builtin_shape(info: &PageInfo, at: [f64; 2], stamp: StampKind, by: Option<String>) -> Shape {
+    let by = by.filter(|_| stamp.signed());
+    Shape::Stamp { rect: centred(info, at, stamp.size_with(by.as_deref())), stamp, by }
+}
+
+/// The user-space box of a stamp `size` large as the page is shown, centred at `at` in view space, so it is upright
+/// however the page is turned.
+fn centred(info: &PageInfo, at: [f64; 2], (w, h): (f64, f64)) -> [f64; 4] {
+    let a = info.view_to_user_f64(at[0] - w / 2.0, at[1] - h / 2.0);
+    let b = info.view_to_user_f64(at[0] + w / 2.0, at[1] + h / 2.0);
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
+/// `text` on one line: runs of space and control characters become one space, and none is left at the ends.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+impl Session {
+    /// The line of a stamp that says who placed it and when, such as "By Ada at 2:14 pm, Oct 02, 2026", with the
+    /// parts asked for. `None` when nothing is left to say, as when only the name is wanted and there is none. A name
+    /// too long for the stamp is cut, never the date and time.
+    pub fn stamp_signature(&self, author: &str, name: bool, date: bool, time: bool) -> Option<String> {
+        let (day, clock) = self.stamp_date_time();
+        let who = if name { one_line(author) } else { String::new() };
+        let when = |by: bool| match (time, date) {
+            (true, true) => format!("{}{clock}, {day}", if by { " at " } else { "" }),
+            (true, false) => format!("{}{clock}", if by { " at " } else { "" }),
+            (false, true) => format!("{}{day}", if by { ", " } else { "" }),
+            (false, false) => String::new(),
+        };
+        if who.is_empty() {
+            return Some(when(false)).filter(|w| !w.is_empty());
+        }
+        let when = when(true);
+        let whole = format!("By {who}{when}");
+        if whole.chars().count() <= MAX_STAMP_LINE && stamp_line_fits(&whole) {
+            return Some(whole);
+        }
+        let mut kept: Vec<char> = who.chars().take(MAX_STAMP_LINE).collect();
+        loop {
+            kept.pop();
+            let line = format!("By {}…{when}", kept.iter().collect::<String>().trim_end());
+            if kept.is_empty() || stamp_line_fits(&line) {
+                return Some(line);
+            }
+        }
+    }
+}
+
+/// Whether placing the stamp could read its picture, brought in the way placing does.
+fn readable_picture(file: &MarkFile) -> Result<(), String> {
+    guard(|| {
+        let mut doc = pdfcraft_create::blank(100.0, 100.0, 1).map_err(|e| e.to_string())?;
+        let (w, h) = mark_source(&mut doc, file).map_err(|e| e.to_string())?.size;
+        if w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() { Ok(()) } else { Err("it has no size".to_owned()) }
+    })?
+}
+
+#[derive(Serialize)]
+struct SetOut<'a> {
+    trilogy_stamp_set: u64,
+    stamps: &'a [CustomStamp],
+}
+
+#[derive(Deserialize)]
+struct SetHead {
+    trilogy_stamp_set: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SetIn {
+    stamps: Vec<CustomStamp>,
+}
+
+/// `stamps` as a stamp set's file. Refused when a colleague couldn't load the result.
+pub fn write_set(stamps: &[CustomStamp]) -> Result<Vec<u8>, StampError> {
+    check_all(stamps)?;
+    let bytes = serde_json::to_vec(&SetOut { trilogy_stamp_set: SET_VERSION, stamps }).map_err(|_| StampError::Damaged)?;
+    if bytes.len() > MAX_SET_BYTES { Err(StampError::TooLarge) } else { Ok(bytes) }
+}
+
+/// The stamps of a set's file, all of them or none: the file can come from anyone.
+pub fn read_set(bytes: &[u8]) -> Result<Vec<CustomStamp>, StampError> {
+    if bytes.len() > MAX_SET_BYTES {
+        return Err(StampError::TooLarge);
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let head: SetHead = serde_json::from_slice(bytes).map_err(|_| {
+        // One that starts as a set was one; anything else isn't.
+        if bytes.starts_with(b"{\"trilogy_stamp_set\"") { StampError::Damaged } else { StampError::NotASet }
+    })?;
+    match head.trilogy_stamp_set {
+        None => return Err(StampError::NotASet),
+        Some(v) if v > SET_VERSION => return Err(StampError::Newer),
+        Some(_) => {}
+    }
+    let set: SetIn = serde_json::from_slice(bytes).map_err(|_| StampError::Damaged)?;
+    check_all(&set.stamps)?;
+    Ok(set.stamps)
+}
+
+/// The set in the file at `path`; the outer error is the file system's own.
+pub fn read_set_file(path: &std::path::Path) -> std::io::Result<Result<Vec<CustomStamp>, StampError>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    // One byte past the limit is enough to refuse it, whatever size the file says it is.
+    std::fs::File::open(path)?.take(MAX_SET_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(read_set(&bytes))
+}
+
+fn check_all(stamps: &[CustomStamp]) -> Result<(), StampError> {
+    if stamps.is_empty() {
+        return Err(StampError::Empty);
+    }
+    check_room(stamps.iter())?;
+    stamps.iter().try_for_each(CustomStamp::check)
+}
+
+/// Whether one person can keep all of `stamps`.
+fn check_room<'a>(stamps: impl Iterator<Item = &'a CustomStamp>) -> Result<(), StampError> {
+    let (count, bytes) = stamps.fold((0usize, 0usize), |(n, b), s| (n + 1, b.saturating_add(s.data.len())));
+    if count > MAX_STAMPS {
+        return Err(StampError::TooMany);
+    }
+    if bytes > MAX_LIBRARY_BYTES { Err(StampError::TooHeavy) } else { Ok(()) }
+}
+
+/// Add one stamp the person just made to `library` and return where it is. Words they already have are that stamp;
+/// a picture is always a new one.
+pub fn keep_stamp(library: &mut Vec<CustomStamp>, stamp: CustomStamp) -> Result<usize, StampError> {
+    if let Some(at) = library.iter().position(|s| stamp.words.is_some() && s.same(&stamp)) {
+        return Ok(at);
+    }
+    let label = |s: &str| one_line(s).chars().take(MAX_NAME).collect::<String>();
+    let stamp = CustomStamp { name: label(&stamp.name), category: label(&stamp.category), ..stamp };
+    check_room(library.iter().chain([&stamp]))?;
+    library.push(stamp);
+    Ok(library.len() - 1)
+}
+
+/// Add the stamps of `more` that `library` doesn't hold already, and say how many that was. `library` is left as it
+/// is when it can't take them all.
+pub fn add_stamps(library: &mut Vec<CustomStamp>, more: Vec<CustomStamp>) -> Result<usize, StampError> {
+    let mut new: Vec<CustomStamp> = Vec::new();
+    for stamp in more {
+        if !library.iter().chain(&new).any(|s| s.same(&stamp)) {
+            new.push(stamp);
+        }
+    }
+    if new.is_empty() {
+        return Ok(0);
+    }
+    check_room(library.iter().chain(&new))?;
+    let added = new.len();
+    library.append(&mut new);
+    Ok(added)
+}

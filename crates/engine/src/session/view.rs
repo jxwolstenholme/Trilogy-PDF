@@ -97,7 +97,7 @@ impl Session {
     }
 
     /// Now, as the stamps write it: ("Oct 02, 2026", "2:14 pm"), local time.
-    fn stamp_date_time(&self) -> (String, String) {
+    pub(crate) fn stamp_date_time(&self) -> (String, String) {
         let offset = self.local_offset();
         let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
         let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
