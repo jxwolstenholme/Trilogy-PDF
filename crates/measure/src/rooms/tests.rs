@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 mod furnished;
 mod parts;
+mod wet;
 
 /// A page's content in metres from a corner of the building, at 1:100.
 #[derive(Clone)]

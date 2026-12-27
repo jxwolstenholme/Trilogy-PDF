@@ -111,6 +111,8 @@ pub(super) const WALL: Level = 2;
 pub(super) enum Kind {
     #[default]
     Drawn,
+    /// The edge of the part of the page looked at.
+    Frame,
     /// Joins two ends that all but meet.
     Joint,
     /// Closes an opening, by number.

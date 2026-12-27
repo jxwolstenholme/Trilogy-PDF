@@ -5,6 +5,8 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum Doubt {
+    #[error("Part of the outline follows no wall and closes no doorway. Check this edge, which is marked on the page.")]
+    CheckEdge,
     #[error("Single lines were taken for walls, because nothing else closes the room. Check that the outline follows walls and not a grid line.")]
     SingleLines,
     #[error("There are lines inside the outline that could be walls. If one of them is a wall, the room is smaller than this.")]

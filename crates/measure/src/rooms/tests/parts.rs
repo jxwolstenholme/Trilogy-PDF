@@ -4,18 +4,19 @@ use super::furnished::{none, pen, plan50, rects, walls};
 use super::*;
 
 impl Plan {
-    /// The room is `want` as it is found, or the part that makes the difference is shown.
-    fn is_or_shown(&self, what: &str, at: [f64; 2], want: f64, wrong: &mut Vec<String>) {
+    /// The room is `want` as it is found, or with one or two of its parts switched.
+    pub(super) fn is_or_shown(&self, what: &str, at: [f64; 2], want: f64, wrong: &mut Vec<String>) {
         let Ok(room) = self.find(at) else { return wrong.push(format!("{what}: refused")) };
         let near = |room: &Room| (self.area(room) - want).abs() <= 0.02 + want * 0.002;
         if !near(&room) && !self.choices(&room).iter().any(near) {
             wrong.push(format!("{what}: {:.2}, not {want:.2}, with parts {:?}", self.area(&room), self.sizes(&room)));
         }
     }
-    /// The room in every way its parts can be counted.
+    /// The room with one or two of its parts counted the other way.
     fn choices(&self, room: &Room) -> Vec<Room> {
-        let n = room.parts.len().min(8);
-        (0..1u32 << n).filter_map(|m| room.choose(&(0..n).map(|i| m >> i & 1 == 1).collect::<Vec<_>>())).collect()
+        let n = room.parts.len();
+        let other = |a: usize, b: usize| room.parts.iter().enumerate().map(|(i, p)| p.counted != (i == a || i == b)).collect::<Vec<_>>();
+        (0..n).flat_map(|a| (a..n).map(move |b| (a, b))).filter_map(|(a, b)| room.choose(&other(a, b))).collect()
     }
     fn sizes(&self, room: &Room) -> Vec<(f64, bool)> {
         room.parts.iter().map(|p| ((p.area() / self.per / self.per * 100.0).round() / 100.0, p.counted)).collect()

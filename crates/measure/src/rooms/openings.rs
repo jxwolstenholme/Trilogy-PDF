@@ -6,6 +6,7 @@ use super::outline::straighten;
 use super::planar::{Groups, Half, Kind, Line, Planar, Quick, WALL};
 use super::{TooMany, at, cross, dot, sub, unit};
 use crate::{Point, distance};
+use std::collections::BTreeSet;
 
 /// The most wall ends looked at.
 const MAX_ENDS: usize = 500_000;
@@ -58,6 +59,9 @@ const SMALL: f64 = 3.0;
 /// One no thicker than this is likely a partition.
 const THIN: f64 = 0.17;
 
+/// The thickest thing that hangs on a wall.
+const HUNG: f64 = 0.25;
+
 /// The wall ends round a closed loop with the room on its left.
 fn wall_ends(ring: &[Point], island: bool, own: usize, out: &mut Vec<WallEnd>) {
     let n = ring.len();
@@ -92,6 +96,34 @@ fn wall_ends(ring: &[Point], island: bool, own: usize, out: &mut Vec<WallEnd>) {
     }
 }
 
+/// Whether the shape `ring`, whose edges are `own`, hangs just off a wall, along the longest of its sides.
+fn on_a_wall(plan: &Planar, ring: &[Point], own: &BTreeSet<u32>) -> bool {
+    /// How far off.
+    const OFF: f64 = 0.15;
+    let sides = || ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| [*a, *b]);
+    let longest = sides().map(|[a, b]| distance(a, b)).fold(0.0, f64::max);
+    sides().filter(|[a, b]| distance(*a, *b) > longest * 0.9).any(|[a, b]| {
+        let d = unit(sub(b, a));
+        [0.15, 0.5, 0.85].iter().all(|t| {
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            [1.0, -1.0].iter().any(|side| {
+                let mut beside = false;
+                plan.index.near([p, [p[0] - d[1] * side * OFF, p[1] + d[0] * side * OFF]], |i| {
+                    let [q, r] = plan.piece(i);
+                    let (from, to) = (dot(d, sub(q, p)), dot(d, sub(r, p)));
+                    let far = cross(d, sub(q, p)) * side;
+                    beside |= !own.contains(&(i as u32))
+                        && cross(d, unit(sub(r, q))).abs() < 0.05
+                        && from.min(to) <= 0.0
+                        && from.max(to) >= 0.0
+                        && (0.0..=OFF).contains(&far);
+                });
+                beside
+            })
+        })
+    })
+}
+
 /// Whether nothing crosses the line between `a` and `b` short of its ends.
 fn clear(plan: &Planar, [a, b]: Piece) -> bool {
     let long = distance(a, b);
@@ -116,6 +148,7 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], enclosed: bool, most: f64
     // Per loop: how thick it is if it stands free and may be furniture.
     let mut blocks: Vec<Option<f64>> = Vec::with_capacity(starts.len());
     let mut loop_of: Quick<u32, usize> = Quick::default();
+    let mut hung: BTreeSet<u32> = BTreeSet::new();
     for (n, h) in starts.iter().enumerate() {
         let ring = straighten(&plan.ring(*h), eps);
         let (long, narrow, fills) = frame(&ring);
@@ -123,7 +156,13 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], enclosed: bool, most: f64
         if at(&blocks, n).is_some() {
             loop_of.extend(plan.walk(*h).map(|h| (h / 2, n)));
         }
-        wall_ends(&ring, n > 0, n, &mut ends);
+        // A towel rail or a radiator is no wall for an opening to end at.
+        let fixed = at(&blocks, n).is_some_and(|narrow| narrow <= HUNG) && on_a_wall(plan, &ring, &plan.walk(*h).map(|h| h / 2).collect());
+        if fixed {
+            hung.extend(plan.walk(*h).map(|h| h / 2));
+        } else {
+            wall_ends(&ring, n > 0, n, &mut ends);
+        }
     }
     if ends.len() > MAX_ENDS {
         return Err(TooMany);
@@ -232,6 +271,9 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], enclosed: bool, most: f64
         // Beyond what stands free in between.
         let mut past: Option<(f64, bool)> = None;
         plan.index.near([end.at, to], |k| {
+            if hung.contains(&(k as u32)) {
+                return;
+            }
             let [p, q] = plan.piece(k);
             let (s, t) = (cross(end.ahead, sub(p, end.at)), cross(end.ahead, sub(q, end.at)));
             if s.min(t) <= eps && s.max(t) >= -eps && (s - t).abs() > 1e-9 {

@@ -31,7 +31,7 @@ impl Plan {
         }
     }
     /// The room at `at` measures `want`, or it comes with a doubt or with the parts to choose from, or it is refused.
-    fn is_or_doubted(&self, what: &str, at: [f64; 2], want: f64, wrong: &mut Vec<String>) {
+    pub(super) fn is_or_doubted(&self, what: &str, at: [f64; 2], want: f64, wrong: &mut Vec<String>) {
         if let Ok(room) = self.find(at)
             && (self.area(&room) - want).abs() > 0.02 + want * 0.002
             && !doubted(&room)

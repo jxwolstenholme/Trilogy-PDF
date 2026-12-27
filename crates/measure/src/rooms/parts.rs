@@ -1,9 +1,10 @@
 //! What stands along the walls of a room and could be furniture or a piece of wall: the same lines on paper. Rather than
 //! settle it unseen, both readings are worked out, and whoever asked can choose. All lengths are real metres.
 use super::furniture::{MOST, frame};
+use super::index::Piece;
 use super::planar::{Groups, Half, Kind, Line, OUTSIDE, Planar, WALL, twin};
 use super::steps::Steps;
-use super::{at, cross, dot, foot, outline, sub, unit};
+use super::{Part, at, cross, dot, evidence, foot, outline, sub, unit};
 use crate::{Point, cutouts, distance};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +17,7 @@ const LARGEST: f64 = 8.0;
 /// A strip thinner than this has something behind it: a front, a skirting, a pane.
 const FRONT: f64 = 0.07;
 /// The deepest layer on a wall: a skirting, a lining, the leaf of a cavity wall.
-const LAYER: f64 = 0.26;
+pub(super) const LAYER: f64 = 0.26;
 /// How long a side has to be to say anything.
 const SHORT: f64 = 0.04;
 
@@ -46,11 +47,11 @@ enum Side {
 
 /// A space closed all round by lines that stop: a room, the inside of a wall, a piece of furniture.
 #[derive(Default)]
-struct Space {
-    halves: Vec<Half>,
-    regions: Vec<u32>,
-    area: f64,
-    around: f64,
+pub(super) struct Space {
+    pub halves: Vec<Half>,
+    pub regions: Vec<u32>,
+    pub area: f64,
+    pub around: f64,
     beside: BTreeMap<Side, f64>,
     marked: bool,
     /// The area of what lies in it on its own, as a hob in a worktop, and how long round that is.
@@ -58,13 +59,13 @@ struct Space {
 }
 impl Space {
     /// How thick it is: the short side of a rectangle as large and as long round.
-    fn thick(&self) -> f64 {
+    pub fn thick(&self) -> f64 {
         thickness(self.area + self.within[0], self.around - self.within[1])
     }
     fn on(&self, side: Side) -> f64 {
         self.beside.get(&side).copied().unwrap_or(0.0)
     }
-    fn neighbours(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+    pub fn neighbours(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.beside.iter().filter_map(|(s, l)| if let Side::Space(n) = s { Some((*n as usize, *l)) } else { None })
     }
 }
@@ -88,7 +89,7 @@ pub(super) struct Around<'a, F: Fn(Half) -> bool> {
 }
 
 impl<F: Fn(Half) -> bool> Around<'_, F> {
-    fn length(&self, h: Half) -> f64 {
+    pub fn length(&self, h: Half) -> f64 {
         distance(self.plan.point(self.plan.from(h)), self.plan.point(self.plan.from(twin(h))))
     }
     /// The way a half runs.
@@ -103,6 +104,32 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
         let off = (self.eps * 2.0).max(0.004);
         let p = [(a[0] + b[0]) * 0.5 + d[1] * off, (a[1] + b[1]) * 0.5 - d[0] * off];
         (0..2).all(|k| (at(&low, k)..=at(&high, k)).contains(&at(&p, k))) && self.steps.take(outer.len() / 8 + 1) && cutouts::contains(outer, p)
+    }
+
+    /// Tells of a half whether just across it is a slit that only the outline shuts off: the floor behind a radiator is no
+    /// other room, and what stands before it no wall.
+    fn slits(&self) -> impl Fn(Half) -> bool + use<'_, F> {
+        /// Narrower than any cupboard.
+        const NARROW: f64 = 0.2;
+        let plan = self.plan;
+        let halves = || (0..plan.edges.len() as Half).map(|i| i.saturating_mul(2)).filter(|h| (self.stops)(*h));
+        let drawn = halves().map(|h| Line { ends: plan.piece((h / 2) as usize), level: WALL, kind: Kind::Drawn });
+        let lines: Vec<Line> = self.outer.map(|outer| drawn.chain(sides(outer)).collect()).unwrap_or_default();
+        let cut = Planar::new(&lines, self.eps, self.steps).ok();
+        let narrow: Vec<bool> = cut
+            .iter()
+            .flat_map(|cut| (0..cut.regions() as u32).map(move |r| (cut, r)))
+            .map(|(cut, r)| {
+                let rings = || cut.loops(r).iter().map(|h| cut.ring(*h));
+                let around = rings().map(|ring| sides(&ring).map(|l| distance(l.ends[0], l.ends[1])).sum::<f64>()).sum();
+                r != OUTSIDE && thickness(rings().map(|ring| outline::area(&ring)).sum::<f64>().abs(), around) <= NARROW
+            })
+            .collect();
+        let off = self.eps * 4.0;
+        move |h| {
+            let (p, d) = (super::middle([plan.point(plan.from(h)), plan.point(plan.from(twin(h)))]), self.ahead(h));
+            cut.as_ref().is_some_and(|cut| at(&narrow, cut.region_at([p[0] + d[1] * off, p[1] - d[0] * off]) as usize))
+        }
     }
 
     /// The spaces the lines make, the room's own first.
@@ -134,6 +161,7 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
         }
         let outside = number.get(&outside).copied().unwrap_or(0);
         let bounds = outline::bounds(self.outer.unwrap_or_default());
+        let slit = self.slits();
         for h in 0..halves {
             let (n, m) = (at(&of, plan.region(h) as usize), at(&of, plan.region(twin(h)) as usize));
             let long = self.length(h);
@@ -141,7 +169,7 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
             let [a, b] = [plan.point(plan.from(h)), plan.point(plan.from(twin(h)))];
             let beyond = match m {
                 _ if n == m || n == 0 => None,
-                0 if self.within(h, bounds) => Some(Side::Room),
+                0 if self.within(h, bounds) || slit(h) => Some(Side::Room),
                 0 => Some(Side::Open),
                 m if m == outside => Some(Side::Open),
                 m => Some(Side::Space(m)),
@@ -199,12 +227,21 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
     }
 
     /// What may belong to the room or to its walls.
-    pub fn find(&self) -> (Vec<Found>, bool) {
+    pub fn find(&self) -> Vec<Found> {
+        self.look(&[]).0
+    }
+
+    /// [`Self::find`], whether something thin was taken for a wall, and the stretches of the outline, closed with `openings`,
+    /// that have nothing to go by.
+    pub fn look(&self, openings: &[Piece]) -> (Vec<Found>, bool, Vec<Piece>) {
         let spaces = self.spaces();
         if !self.steps.take(spaces.len().saturating_add(self.plan.edges.len())) {
-            return (Vec::new(), false);
+            return (Vec::new(), false, Vec::new());
         }
-        let what = Told::new(&spaces);
+        let mut what = Told::new(&spaces);
+        if self.outer.is_none() {
+            what.long_walls(&spaces);
+        }
         let layer: Vec<bool> =
             spaces.iter().enumerate().map(|(n, s)| what.near(n) && !s.marked && !what.shut(n) && self.is_layer(&spaces, &what, s)).collect();
         let mut seen: BTreeSet<usize> = BTreeSet::new();
@@ -247,7 +284,11 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
             }
         }
         let thin = self.outer.is_some() && spaces.iter().enumerate().any(|(n, s)| what.near(n) && slight(&spaces, &what, s));
-        (found, thin)
+        let missing = self.outer.map_or_else(Vec::new, |outer| {
+            let shown = |n: usize| spaces.get(n).is_some_and(|s| found.iter().any(|f| s.regions.iter().any(|r| f.regions.contains(r))));
+            evidence::missing(self, &spaces, &what, outer, openings, &shown)
+        });
+        (found, thin, missing)
     }
 
     /// Whether `space` is a thin strip along a wall from corner to corner.
@@ -319,14 +360,14 @@ impl<F: Fn(Half) -> bool> Around<'_, F> {
         let leaf = thick <= 0.4 && room > spaces.iter().map(|s| s.on(Side::Room)).sum::<f64>() * 0.5;
         let flush = leaf || self.is_flush(spaces, cluster);
         let marked = cluster.iter().any(|n| spaces.get(*n).is_some_and(|s| s.marked));
-        // A column against the wall: about square, with nothing drawn on it.
+        // A column against the wall: about square, with nothing drawn on it. A pan or a basin is round at its front.
         let column = {
             let (long, short, fills) = frame(&outline);
             let plain = cluster.len() == 1
                 && regions.len() == 1
                 && holes.is_empty()
                 && cluster.iter().all(|n| spaces.get(*n).is_some_and(|s| s.within[1] <= 0.0));
-            plain && long <= 0.6 && short >= 0.25 && fills > 0.9
+            plain && outline.len() < 6 && long <= 0.6 && short >= 0.25 && (long > 0.45 || long <= short * 1.4) && fills > 0.9
         };
         let apart = !flat && !stub && !flush && !column;
         Some(Found { regions, outline, holes, counted: apart || marked, apart })
@@ -384,8 +425,15 @@ fn slight(spaces: &[Space], what: &Told, space: &Space) -> bool {
     thick < 0.04 || space.area / thick.max(1e-6) > 1.5 && long > thick * 1.6 && ends.iter().any(wall)
 }
 
+/// Whether `space` has only its back, `out` long, to what is open: a basin against a wall that is itself open somewhere. A
+/// wall has the room along one side and the open along the other.
+fn backs_on(space: &Space, out: f64) -> bool {
+    let thick = space.thick();
+    space.area <= 0.8 && thick >= 0.15 && space.area <= thick * thick * 3.0 && space.around > out * 1.9
+}
+
 /// What the spaces round a room were told to be.
-struct Told {
+pub(super) struct Told {
     open: Vec<bool>,
     wall: Vec<bool>,
     near: Vec<bool>,
@@ -416,7 +464,7 @@ impl Told {
         let walls = |open: &[bool]| -> Vec<bool> {
             let wall = |(n, s): (usize, &Space)| {
                 let out = borders(s, open);
-                n > 0 && !at(open, n) && s.thick() <= WALL_DEEP && (out >= 0.3 || out > s.around * 0.15)
+                n > 0 && !at(open, n) && s.thick() <= WALL_DEEP && (out >= 0.3 || out > s.around * 0.15) && !(at(&near, n) && backs_on(s, out))
             };
             spaces.iter().enumerate().map(wall).collect()
         };
@@ -443,7 +491,19 @@ impl Told {
         let wall = walls(&open).into_iter().zip(first).zip(spaces).map(|((now, first), s)| first || now && s.thick() < LAYER).collect();
         Self { open, wall, near }
     }
-    fn open(&self, n: usize) -> bool {
+    /// With all that is reached for the room, a wall has it on both sides.
+    fn long_walls(&mut self, spaces: &[Space]) {
+        for ((n, s), wall) in spaces.iter().enumerate().zip(&mut self.wall) {
+            let thick = s.thick();
+            let long = s.area / thick.max(1e-6);
+            let seen = s.on(Side::Room) + s.on(Side::Open);
+            *wall |= n > 0 && !at(&self.open, n) && thick <= 0.45 && (long > 2.5 && seen > s.around * 0.5 || long > 1.2 && seen > s.around * 0.66);
+        }
+    }
+    pub fn wall(&self, n: usize) -> bool {
+        at(&self.wall, n)
+    }
+    pub fn open(&self, n: usize) -> bool {
         at(&self.open, n)
     }
     /// Neither the room nor anything in it.
@@ -464,6 +524,26 @@ pub(super) fn between(outer: &[Point], inner: &[Point], eps: f64, steps: &Steps)
         p.is_some_and(|p| cutouts::contains(outer, p) && !cutouts::contains(inner, p))
     };
     (0..plan.regions() as u32).filter(own).filter_map(|r| plan.loops(r).first()).map(|h| outline::straighten(&plan.ring(*h), eps)).collect()
+}
+/// The pieces of `part` that are in `outer`, or that aren't.
+pub(super) fn pieces(part: &Part, outer: &[Point], inside: bool, eps: f64, steps: &Steps) -> Vec<Part> {
+    let lines: Vec<Line> = sides(&part.outline).chain(part.holes.iter().flat_map(|h| sides(h))).chain(sides(outer)).collect();
+    let Ok(plan) = Planar::new(&lines, eps, steps) else { return Vec::new() };
+    let own: Vec<bool> =
+        (0..plan.regions() as u32).map(|r| middle(&plan, r).is_some_and(|p| part.contains(p) && cutouts::contains(outer, p) == inside)).collect();
+    let side = |h: Half| at(&own, plan.region(h) as usize);
+    let mut groups = Groups::new(plan.regions());
+    let halves = || (0..(plan.edges.len() as u32).saturating_mul(2)).step_by(2);
+    for h in halves().filter(|h| side(*h) && side(twin(*h))) {
+        groups.join(plan.region(h) as usize, plan.region(twin(h)) as usize);
+    }
+    let mut round_of: BTreeMap<usize, Vec<Line>> = BTreeMap::new();
+    for h in halves().filter(|h| side(*h) != side(twin(*h))) {
+        let own = plan.region(if side(h) { h } else { twin(h) });
+        round_of.entry(groups.of(own as usize)).or_default().push(Line { ends: plan.piece((h / 2) as usize), level: WALL, kind: Kind::Drawn });
+    }
+    let made = round_of.into_values().filter_map(|lines| round(&lines, eps, steps));
+    made.map(|(outline, holes)| Part { outline, holes, counted: part.counted }).collect()
 }
 /// Whether nothing is in both `a` and `b`.
 pub(super) fn apart(a: &[Point], b: &[Point], eps: f64, steps: &Steps) -> bool {
@@ -514,7 +594,7 @@ fn round(lines: &[Line], eps: f64, steps: &Steps) -> Option<(Vec<Point>, Vec<Vec
         .collect();
     Some((outer, holes))
 }
-fn on_edge(ring: &[Point], p: Point, eps: f64) -> bool {
+pub(super) fn on_edge(ring: &[Point], p: Point, eps: f64) -> bool {
     ring.iter().zip(ring.iter().cycle().skip(1)).any(|(a, b)| distance(p, foot(p, [*a, *b]).1) <= eps * 2.0)
 }
 

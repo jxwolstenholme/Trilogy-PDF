@@ -1,8 +1,9 @@
 //! Which of a drawing's lines are walls. All lengths are real metres.
+use super::details::details;
 use super::index::{Index, Piece};
 use super::planar::{Edge, Groups, Kind, LONE, Level, Line, NEVER, Planar, Quick, WALL, Welder, turn};
 use super::steps::Steps;
-use super::{TooMany, at, cross, dot, foot, sub, unit};
+use super::{TooMany, at, cross, dot, foot, middle, sub, unit};
 use crate::snap::Look;
 use crate::{Point, distance};
 
@@ -17,6 +18,9 @@ pub(super) const FURNITURE: f64 = 2.6;
 /// The radius of a door swing.
 const DOOR: std::ops::RangeInclusive<f64> = 0.35..=1.7;
 
+/// The thickest door leaf. What joins two lines further apart is the end of a wall.
+const LEAF: f64 = 0.065;
+
 /// A drawn line piece within the part of the page looked at.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Drawn {
@@ -26,9 +30,6 @@ pub(super) struct Drawn {
 
 fn length(p: Piece) -> f64 {
     distance(p[0], p[1])
-}
-fn middle([a, b]: Piece) -> Point {
-    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
 }
 fn along(p: Piece) -> Point {
     unit(sub(p[1], p[0]))
@@ -45,9 +46,12 @@ pub(super) fn classify(drawn: &[Drawn], eps: f64, steps: &Steps) -> Result<Vec<L
     let index = Index::new(&pieces, eps, steps)?;
     let mut never: Vec<bool> = drawn.iter().map(|d| d.look.dashed).collect();
     let swings = door_swings(&pieces, &index, eps, &mut never);
+    crossed_boxes(&pieces, &index, eps, &mut never);
     let straight = straight_runs(&pieces, eps);
     hatching(&pieces, &index, &straight, eps, &mut never, steps);
-    let paired = paired(drawn, &pieces, &index, eps, &never);
+    let details = details(&pieces, &index, eps, steps);
+    let apart: Vec<bool> = never.iter().zip(&details).map(|(a, b)| *a || *b).collect();
+    let paired = paired(drawn, &pieces, &index, eps, &apart);
     let weights = Weights::of(drawn, &pieces, &paired);
     // A run broken into pieces is one line: it is a wall if a good part of it is.
     let mut votes: Quick<u32, (f64, f64)> = Quick::default();
@@ -63,7 +67,7 @@ pub(super) fn classify(drawn: &[Drawn], eps: f64, steps: &Steps) -> Result<Vec<L
         let wall = beside >= long * 0.35 || own >= 0.6 && length(d.ends) > 0.1 || weights.heavy(d.look);
         let level = if at(&never, i) || at(&swings, i) {
             NEVER
-        } else if wall {
+        } else if wall && !at(&details, i) {
             WALL
         } else {
             LONE
@@ -77,6 +81,7 @@ pub(super) fn classify(drawn: &[Drawn], eps: f64, steps: &Steps) -> Result<Vec<L
             let cap = at(&lines, i);
             let d = along(cap.ends);
             cap.level == LONE
+                && !at(&details, i)
                 && length(cap.ends) <= WALL_MOST
                 && cap.ends.iter().all(|end| {
                     let mut meets = false;
@@ -412,23 +417,7 @@ fn swing(pieces: &[Piece], index: &Index, arc: std::ops::Range<usize>, out: &mut
     if !DOOR.contains(&r) || run.iter().any(|p| (distance(p[1], centre) - r).abs() > r * 0.04) {
         return;
     }
-    // A curved wall has another face alongside.
-    let mid = half[0];
-    let radial = unit(sub(mid, centre));
-    let probe = |by: f64| [mid[0] + radial[0] * by, mid[1] + radial[1] * by];
-    let mut second = false;
-    index.near([probe(-0.4), probe(0.4)], |j| {
-        let p = at(pieces, j);
-        let off = (distance(middle(p), centre) - r).abs();
-        second |= !arc.contains(&j)
-            && length(p) < r
-            && off > 0.03
-            && off < 0.4
-            && distance(p[0], centre).max(distance(p[1], centre)) < r + 0.4
-            && (distance(p[0], centre) - distance(p[1], centre)).abs() < 0.02
-            && cross(along(p), radial).abs() > 0.9;
-    });
-    if second {
+    if arc_wall(pieces, index, &arc, centre, r) {
         return;
     }
     let near = r * 0.13;
@@ -451,7 +440,7 @@ fn swing(pieces: &[Piece], index: &Index, arc: std::ops::Range<usize>, out: &mut
                 }
                 if length(p) >= r * 0.7 && cross(along(p), d).abs() < 0.1 {
                     long.push(j);
-                } else if length(p) <= near {
+                } else if length(p) <= LEAF {
                     short.push(j);
                 }
             });
@@ -471,6 +460,85 @@ fn swing(pieces: &[Piece], index: &Index, arc: std::ops::Range<usize>, out: &mut
         set(out, i, true);
         set(never, i, true);
     }
+}
+
+/// The cross drawn from corner to corner of a box, as in a shower tray, a shaft or a lift, and the drain at its middle: they
+/// say what the box is, and are no walls.
+fn crossed_boxes(pieces: &[Piece], index: &Index, eps: f64, never: &mut [bool]) {
+    /// How far lines may be off and still meet.
+    const OFF: f64 = 0.03;
+    /// How far from the middle a drain reaches.
+    const DRAIN: f64 = 0.16;
+    let off = OFF.max(eps * 2.0);
+    // Whether a line runs along the side from `a` to `b`, all the way.
+    let side = |a: Point, b: Point| {
+        let mut found = false;
+        index.near([middle([a, b]); 2], |j| {
+            let p = at(pieces, j);
+            found |= [a, b].iter().all(|c| distance(foot(*c, p).1, *c) <= off);
+        });
+        found
+    };
+    for (i, a) in pieces.iter().enumerate() {
+        let long = length(*a);
+        if !(0.6..=5.0).contains(&long) {
+            continue;
+        }
+        let mid = middle(*a);
+        let mut other = None;
+        index.near([mid, mid], |j| {
+            let b = at(pieces, j);
+            if j > i && distance(middle(b), mid) <= off && (length(b) - long).abs() <= off && cross(along(*a), along(b)).abs() > 0.15 {
+                other = Some((j, b));
+            }
+        });
+        let Some((j, b)) = other else { continue };
+        let corners = [a[0], b[0], a[1], b[1]];
+        if (0..4).filter(|k| side(at(&corners, *k), at(&corners, (k + 1) % 4))).count() < 4 {
+            continue;
+        }
+        set(never, i, true);
+        set(never, j, true);
+        let reach = [[mid[0] - DRAIN, mid[1]], [mid[0] + DRAIN, mid[1]]];
+        for by in [-DRAIN, -DRAIN * 0.5, 0.0, DRAIN * 0.5, DRAIN] {
+            index.near(reach.map(|p| [p[0], p[1] + by]), |k| {
+                if at(pieces, k).iter().all(|p| distance(*p, mid) <= DRAIN) {
+                    set(never, k, true);
+                }
+            });
+        }
+    }
+}
+
+/// Whether the `arc` round `centre` is the face of a curved wall, which has another face alongside: another arc round the
+/// same point. A basin under a door swing has a side alongside too, but not all the way.
+fn arc_wall(pieces: &[Piece], index: &Index, arc: &std::ops::Range<usize>, centre: Point, r: f64) -> bool {
+    let Some(run) = pieces.get(arc.clone()) else { return false };
+    let spots = [0.1, 0.3, 0.5, 0.7, 0.9].map(|t| (run.len() as f64 * t) as usize);
+    let mut offs = spots.iter().map(|spot| {
+        let mid = run.get(*spot).map_or(centre, |p| middle(*p));
+        let radial = unit(sub(mid, centre));
+        let probe = |by: f64| [mid[0] + radial[0] * by, mid[1] + radial[1] * by];
+        let mut found: Vec<f64> = Vec::new();
+        index.near([probe(-0.4), probe(0.4)], |j| {
+            let p = at(pieces, j);
+            let far = p.map(|p| distance(p, centre));
+            let off = distance(middle(p), centre) - r;
+            if !arc.contains(&j)
+                && length(p) < r * 0.5
+                && (0.03..0.4).contains(&off.abs())
+                && far[0].max(far[1]) < r + 0.4
+                && (far[0] - far[1]).abs() < 0.02
+                && cross(along(p), radial).abs() > 0.9
+            {
+                found.push(off);
+            }
+        });
+        found
+    });
+    let first = offs.next().unwrap_or_default();
+    let rest: Vec<Vec<f64>> = offs.collect();
+    first.iter().any(|off| rest.iter().all(|found| found.iter().any(|o| (o - off).abs() < 0.02)))
 }
 
 /// Take small shapes in rows out: letters and figures, stipple, dashes drawn one by one.
