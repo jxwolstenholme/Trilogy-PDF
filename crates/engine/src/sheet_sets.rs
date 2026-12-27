@@ -10,9 +10,9 @@ mod number;
 mod pairing;
 mod run;
 
-pub use number::{Clues, Frame, NumberSource, SheetNumber, Word, read_number};
+pub use number::{Clues, Doubt, Frame, NumberSource, SheetNumber, Word, read_number};
 pub use pairing::{Pairing, PairingRow, RowFlag};
-pub use run::{DrawingSet, MAX_SHEETS, SetFile, SetsJob, SetsOptions, SetsOutcome, Sheet, SheetResult, SheetStatus, read_set};
+pub use run::{DrawingSet, MAX_SHEETS, SetFile, SetsJob, SetsOptions, SetsOutcome, Sheet, SheetResult, SheetStatus, read_set, same_files};
 
 #[cfg(test)]
 mod tests;

@@ -166,3 +166,162 @@ fn hostile_text_is_read_without_a_crash_or_a_long_wait() {
         let _ = named(name);
     }
 }
+
+fn full(clues: Clues) -> SheetNumber {
+    read_number(&clues).expect("a number")
+}
+
+/// A title block whose number is on `lines`, one under the other.
+fn on_lines(lines: &[&str]) -> [Frame; 1] {
+    let mut all = vec![(2050.0, 1560.0, 6.0, "Drawing Number"), (2300.0, 1560.0, 6.0, "Rev"), (2300.0, 1570.0, 14.0, "P01")];
+    all.extend(lines.iter().enumerate().map(|(i, text)| (2050.0, 1570.0 + 17.0 * i as f64, 14.0, *text)));
+    sheet(&all)
+}
+
+#[test]
+fn a_number_on_more_than_one_line_is_read_whole() {
+    for lines in [
+        &["1234-ABC-XX-01-", "DR-A-1001"][..],
+        &["1234-ABC-XX-01", "-DR-A-1001"],
+        &["1234-ABC-XX-01", "DR-A-1001"],
+        &["1234-ABC-", "XX-01-DR-", "A-1001"],
+        &["1234-ABC-XX-01-", "DR-A-1001-P01"],
+        &["1234_ABC_XX_01_", "DR_A_1001"],
+    ] {
+        let read = full(Clues { frames: &on_lines(lines), ..Clues::default() });
+        let expected = SheetNumber { number: "1234-ABC-XX-01-DR-A-1001".into(), ..read.clone() };
+        assert_eq!((read.key(), read.revision.as_deref(), &read.doubt), (expected.key(), Some("P01"), &None), "{lines:?} {read:?}");
+    }
+    // The title under the number is not part of it.
+    let read = full(Clues { frames: &on_lines(&["A-201", "Ground Floor"]), ..Clues::default() });
+    assert_eq!((read.number.as_str(), read.doubt), ("A-201", None));
+}
+
+#[test]
+fn a_number_that_seems_cut_short_is_doubtful() {
+    for lines in [&["1234-ABC-XX-01-"][..], &["1234-ABC-XX-01-", "Ground Floor"], &["A-201", "A-202"]] {
+        assert_eq!(full(Clues { frames: &on_lines(lines), ..Clues::default() }).doubt, Some(Doubt::Unfinished), "{lines:?}");
+    }
+}
+
+#[test]
+fn underscores_separate_as_hyphens_do() {
+    let words = |text: &str| {
+        let mut at = 0.0;
+        let mut out = Vec::new();
+        for part in text.split_inclusive('_').flat_map(|p| p.strip_suffix('_').map_or(vec![p], |head| vec![head, "_"])).filter(|p| !p.is_empty()) {
+            let width = part.len() as f64 * 5.0;
+            out.push(Word { text: part.into(), rect: [at, 0.0, at + width, 10.0] });
+            at += width;
+        }
+        out
+    };
+    let texts = |words: Vec<Word>| rejoin(words).into_iter().map(|w| (w.text, w.rect[2])).collect::<Vec<_>>();
+    assert_eq!(texts(words("1234_ABC_XX")), [("1234_ABC_XX".to_owned(), 55.0)]);
+    // A blank to fill in and words apart stay apart.
+    let mut apart = words("A_");
+    apart.push(Word { text: "B".into(), rect: [40.0, 0.0, 45.0, 10.0] });
+    apart.push(Word { text: "____".into(), rect: [45.0, 0.0, 65.0, 10.0] });
+    assert_eq!(texts(apart).len(), 3);
+
+    let hyphens = "1234-ABC-XX-01-DR-A-1001";
+    let key = full(Clues { file_name: Some("1234-ABC-XX-01-DR-A-1001.pdf"), ..Clues::default() }).key();
+    for name in [
+        "1234_ABC_XX_01_DR_A_1001.pdf",
+        "1234_ABC_XX_01_DR_A_1001_P02.pdf",
+        "1234_ABC_XX_01_DR_A_1001_S2_P02.pdf",
+        "1234_ABC_XX_01_DR_A_1001_Ground_Floor.pdf",
+    ] {
+        let read = full(Clues { file_name: Some(name), ..Clues::default() });
+        assert_eq!((read.key(), read.doubt), (key.clone(), None), "{name}");
+    }
+    let block = sheet(&[(2000.0, 1600.0, 10.0, "Drawing No. 1234_ABC_XX_01_DR_A_1001 Rev P02")]);
+    let read = full(Clues { frames: &block, file_name: Some(hyphens), ..Clues::default() });
+    assert_eq!((read.key(), read.revision.as_deref(), read.doubt), (key, Some("P02"), None));
+}
+
+#[test]
+fn a_project_number_is_not_what_a_revision_leaves() {
+    // `P01` after a project number says which drawing it is: proposed, plan or plumbing.
+    for (text, number, revision) in [
+        ("2205-P01 Rev A", "2205-P01", Some("A")),
+        ("2205-P01", "2205-P01", None),
+        ("2205_P02", "2205_P02", None),
+        ("2205/P02", "2205/P02", None),
+        ("2205-S2-P02", "2205-S2", Some("P02")),
+        ("2205-RevB", "2205", Some("B")),
+        ("A-201-P02", "A-201", Some("P02")),
+        ("1234-A-101-P02", "1234-A-101", Some("P02")),
+    ] {
+        assert_eq!(title_block(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 14.0, text)]), some(number, revision), "{text}");
+    }
+    assert_eq!(named("2205-P01.pdf"), some("2205-P01", None));
+    // Set apart it is one or the other.
+    let apart = sheet(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 14.0, "2205 P01")]);
+    assert_eq!(full(Clues { frames: &apart, ..Clues::default() }).doubt, Some(Doubt::Weak));
+}
+
+#[test]
+fn a_revision_or_a_job_number_is_never_a_drawing_number() {
+    for beside in ["Rev P02", "Rev: P02", "Rev-P02", "Revision C", "Job 1234", "Job No. 1234", "Project 1234", "Scale 1", "Status S2", "Date 2024"] {
+        let text = format!("Drawing No. {beside}");
+        assert_eq!(title_block(&[(2000.0, 1600.0, 10.0, &text)]), None, "{text}");
+        assert_eq!(title_block(&[(2000.0, 1600.0, 6.0, "Drawing No."), (2000.0, 1610.0, 10.0, beside)]), None, "under it: {beside}");
+        assert_eq!(named(&format!("{beside}.pdf")), None, "{beside}.pdf");
+    }
+    // A revision's shape where the number should be may be a plumbing sheet.
+    let p02 = sheet(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 14.0, "P02")]);
+    assert_eq!(full(Clues { frames: &p02, ..Clues::default() }).doubt, Some(Doubt::Weak));
+}
+
+#[test]
+fn a_level_in_a_title_is_no_drawing_number() {
+    for title in ["Proposed Plan L01", "Reflected Ceiling L01", "Section S2 Core", "Level B1", "Unit 12A type C2"] {
+        assert_eq!(read_number(&Clues { label: "1", bookmark: Some(title), ..Clues::default() }), None, "{title}");
+    }
+    for title in ["L01 Proposed Plan", "P01"] {
+        assert_eq!(full(Clues { label: "1", bookmark: Some(title), ..Clues::default() }).doubt, Some(Doubt::Weak), "{title}");
+    }
+    for title in ["A-01 Proposed Plan", "Proposed Plan A-201", "Proposed Plan A201"] {
+        assert_eq!(full(Clues { label: "1", bookmark: Some(title), ..Clues::default() }).doubt, None, "{title}");
+    }
+}
+
+#[test]
+fn a_title_block_that_another_name_contradicts_is_doubtful() {
+    let block = sheet(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 14.0, "A-201")]);
+    let with = |file_name| full(Clues { frames: &block, label: "1", file_name: Some(file_name), ..Clues::default() });
+    let read = with("A-305 P01.pdf");
+    assert_eq!((read.number.as_str(), read.doubt), ("A-201", Some(Doubt::Named(NumberSource::FileName, "A-305".into()))));
+    // The same number with the project's in front, a level, or no number at all: nothing to doubt.
+    for name in [
+        "A-201.pdf",
+        "a201_P03.pdf",
+        "1234-A-201-P01.pdf",
+        "Plan L01.pdf",
+        "L01 plan.pdf",
+        "Ground floor.pdf",
+        "scan_p005.pdf",
+        "Tender pack 12B.pdf",
+        "2205 Tender.pdf",
+    ] {
+        assert_eq!(with(name).doubt, None, "{name}");
+    }
+    let cut = sheet(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 14.0, "1234-ABC-XX-01")]);
+    let read = full(Clues { frames: &cut, file_name: Some("1234-ABC-XX-01-DR-A-1001.pdf"), ..Clues::default() });
+    assert!(matches!(read.doubt, Some(Doubt::Named(..))), "{read:?}");
+    for name in ["A305 Roof.pdf", "Roof A-305.pdf"] {
+        assert!(matches!(with(name).doubt, Some(Doubt::Named(..))), "{name}");
+    }
+    let bookmarked = full(Clues { frames: &block, label: "1", bookmark: Some("A-305 Roof"), ..Clues::default() });
+    assert_eq!(bookmarked.doubt, Some(Doubt::Named(NumberSource::Bookmark, "A-305".into())));
+}
+
+#[test]
+fn a_title_block_with_a_drawing_and_a_sheet_number_that_differ_is_doubtful() {
+    let both =
+        [(2000.0, 1560.0, 5.0, "SHEET NO."), (2000.0, 1566.0, 12.0, "A-101"), (2000.0, 1600.0, 5.0, "DRAWING NO."), (2000.0, 1606.0, 12.0, "1234")];
+    assert!(matches!(full(Clues { frames: &sheet(&both), ..Clues::default() }).doubt, Some(Doubt::Rival(_))));
+    let counted = [both[2], (2000.0, 1606.0, 12.0, "A-101"), both[0], (2000.0, 1566.0, 12.0, "3 of 12")];
+    assert_eq!(full(Clues { frames: &sheet(&counted), ..Clues::default() }).doubt, None);
+}

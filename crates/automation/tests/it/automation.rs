@@ -12790,6 +12790,25 @@ fn two_drawing_sets_are_paired_listed_corrected_and_compared() {
         left["sheets"].as_array().unwrap().iter().any(|s| s["name"] == "A-102" && s["result"] == "left out" && s["overlay_page"].is_null()),
         "{left}"
     );
+    // A number that may be a level or a revision is listed with the doubt, and compared once the pair is named.
+    for (name, extra) in [("p1.pdf", ""), ("p2.pdf", "0 g")] {
+        std::fs::write(dir.join(name), sheet("P02", extra)).unwrap();
+    }
+    let weak = |more: Value| {
+        let mut args = json!({ "old_paths": ["p1.pdf"], "new_paths": ["p2.pdf"] });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let listed = ok(&mut a, "doc_overlay_sets", weak(json!({ "preview": true })));
+    assert!(listed["old"]["sheets"][0]["doubt"].as_str().is_some_and(|d| d.contains("level")), "{listed}");
+    assert!(listed["pairs"][0]["to_check"].is_string(), "{listed}");
+    let unsure = ok(&mut a, "doc_overlay_sets", weak(json!({})));
+    assert_eq!(unsure["sheets"][0]["result"], "not compared", "{unsure}");
+    let sure = ok(&mut a, "doc_overlay_sets", weak(json!({ "pairs": [[1, 1]] })));
+    assert_eq!(sure["sheets"][0]["result"], "unchanged", "{sure}");
+    // The wrong file chosen: the same one twice.
+    let same = json!({ "old_paths": ["p1.pdf"], "new_paths": ["p1.pdf"], "pairs": [[1, 1]] });
+    assert!(ok(&mut a, "doc_overlay_sets", same)["warnings"].to_string().contains("p1.pdf"));
     for bad in [
         json!({ "pairs": [[1, 9]] }),
         json!({ "pairs": [[1]] }),

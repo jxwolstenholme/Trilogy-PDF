@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use pdfcraft_engine::sheet_sets::{DrawingSet, NumberSource, Pairing, RowFlag, SetFile, SetsJob, SetsOptions, SheetResult, read_set};
+use pdfcraft_engine::sheet_sets::{
+    Doubt, DrawingSet, NumberSource, Pairing, RowFlag, SetFile, SetsJob, SetsOptions, SheetResult, read_set, same_files,
+};
 use serde_json::{Value, json};
 
 use crate::json::Args;
@@ -51,6 +53,7 @@ impl Automation {
         let id = self.session.open_new(name, out.bytes).map_err(failed)?;
         let mut result = crate::json::summary(self.session.get(id).ok_or_else(|| failed("the document vanished"))?);
         result["sheets"] = out.sheets.iter().map(sheet).collect();
+        result["warnings"] = json!(out.warnings);
         Ok(result)
     }
 
@@ -96,13 +99,14 @@ fn listing(old: &DrawingSet, new: &DrawingSet, pairing: &Pairing) -> Value {
         let line = |(i, s): (usize, &pdfcraft_engine::sheet_sets::Sheet)| {
             let (file, page) = set.place(i).unwrap_or_default();
             let number = s.number.as_ref();
-            let source = number.map(|n| match n.source {
-                NumberSource::TitleBlock => "title block",
-                NumberSource::PageLabel => "page label",
-                NumberSource::Bookmark => "bookmark",
-                NumberSource::FileName => "file name",
+            let source = number.map(|n| source_name(n.source));
+            let doubt = number.and_then(|n| n.doubt.as_ref()).map(|doubt| match doubt {
+                Doubt::Unfinished => "it seems to go on on another line".to_owned(),
+                Doubt::Weak => "it may be a level, a revision or a project number".to_owned(),
+                Doubt::Named(source, other) => format!("the {} says {other}", source_name(*source)),
+                Doubt::Rival(other) => format!("the title block gives {other} too"),
             });
-            json!({ "sheet": i + 1, "file": file, "page": page, "number": number.map(|n| &n.number), "revision": number.and_then(|n| n.revision.as_ref()), "read_from": source })
+            json!({ "sheet": i + 1, "file": file, "page": page, "number": number.map(|n| &n.number), "revision": number.and_then(|n| n.revision.as_ref()), "read_from": source, "doubt": doubt })
         };
         json!({
             "sheets": set.sheets.iter().enumerate().map(line).collect::<Vec<_>>(),
@@ -113,10 +117,20 @@ fn listing(old: &DrawingSet, new: &DrawingSet, pairing: &Pairing) -> Value {
         let why = pairing.flag(i).map(|f| match f {
             RowFlag::SameNumber => "more than one sheet has this number",
             RowFlag::NoNumber => "no drawing number was found",
+            RowFlag::Doubtful => "a number is doubtful: name the pair in pairs to confirm it",
         });
-        json!({ "old": row.old.map(|i| i + 1), "new": row.new.map(|i| i + 1), "compare": row.include, "not_matched": why })
+        json!({ "old": row.old.map(|i| i + 1), "new": row.new.map(|i| i + 1), "compare": row.include, "to_check": why })
     });
-    json!({ "old": sheets(old), "new": sheets(new), "pairs": rows.collect::<Vec<_>>() })
+    json!({ "old": sheets(old), "new": sheets(new), "pairs": rows.collect::<Vec<_>>(), "same_files": same_files(old, new) })
+}
+
+fn source_name(source: NumberSource) -> &'static str {
+    match source {
+        NumberSource::TitleBlock => "title block",
+        NumberSource::PageLabel => "page label",
+        NumberSource::Bookmark => "bookmark",
+        NumberSource::FileName => "file name",
+    }
 }
 
 fn sheet(s: &SheetResult) -> Value {

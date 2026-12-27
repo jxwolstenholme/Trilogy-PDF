@@ -6,7 +6,8 @@ use pdfcraft_annot::links::{Highlight, LinkAction, LinkStyle, LinkZoom};
 use pdfcraft_render::{OutlineItem, PageRenderer, PageText, RenderRequest, RequestKind};
 
 use super::check::{self, Side, Verdict};
-use super::{Clues, Frame, Pairing, RowFlag, SheetNumber, Word, read_number};
+use super::number::rejoin;
+use super::{Clues, Doubt, Frame, NumberSource, Pairing, RowFlag, SheetNumber, Word, read_number};
 use crate::overlay::{OverlayOptions, Placement, Revisions, Sheet as Drawn};
 use crate::{DocId, Document, EditError, Rgb, Session, guard};
 
@@ -194,7 +195,9 @@ fn frames(text: &PageText, (w, h): (f64, f64)) -> Vec<Frame> {
         .enumerate()
         .filter(|(_, part)| !part.is_empty())
         .map(|(quarter, part)| Frame {
-            words: crate::js::words_with(part, |x, y| [x, y]).into_iter().map(|(text, rect)| Word { text, rect: rect.map(f64::from) }).collect(),
+            words: rejoin(
+                crate::js::words_with(part, |x, y| [x, y]).into_iter().map(|(text, rect)| Word { text, rect: rect.map(f64::from) }).collect(),
+            ),
             size: if quarter % 2 == 1 { (h, w) } else { (w, h) },
         })
         .collect()
@@ -262,6 +265,8 @@ pub struct SheetResult {
 pub struct SetsOutcome {
     pub bytes: Arc<Vec<u8>>,
     pub sheets: Vec<SheetResult>,
+    /// What a person should know about the sets as a whole.
+    pub warnings: Vec<String>,
 }
 
 impl SetsOutcome {
@@ -315,7 +320,7 @@ impl SetsJob {
                 return Err(EditError::Cancelled);
             }
             let mut result = self.describe(at);
-            if let (true, Some(a), Some(b)) = (row.include, row.old, row.new) {
+            if let (true, Some(a), Some(b)) = (row.include && self.pairing.flag(at).is_none(), row.old, row.new) {
                 let (status, notes) = match self.pair(&mut out, &revisions, (&mut old, a), (&mut new, b), &mut keep_going) {
                     Ok(done) => {
                         overlays += 1;
@@ -347,9 +352,14 @@ impl SetsJob {
             return Err(EditError::Cancelled);
         }
         merge_shared(&mut out);
-        self.summarise(&mut out, &mut sheets)?;
+        let same = same_files(&self.old, &self.new);
+        let warnings: Vec<String> = (!same.is_empty())
+            .then(|| format!("The same file is in both sets: {}. Was the right one chosen?", same.join(", ")))
+            .into_iter()
+            .collect();
+        self.summarise(&mut out, &mut sheets, &warnings)?;
         let bytes = Session::new().write_new(&out)?;
-        Ok(SetsOutcome { bytes, sheets })
+        Ok(SetsOutcome { bytes, sheets, warnings })
     }
 
     /// Row `at` before anything is compared: a sheet on its own has its result already.
@@ -384,17 +394,36 @@ impl SetsJob {
                 notes.push("No drawing number was found, so it was not matched".into());
                 SheetStatus::NotCompared
             }
+            (_, Some(RowFlag::Doubtful), ..) => {
+                for (which, set, i) in [("old", &self.old, old), ("new", &self.new, new)] {
+                    let number = i.and_then(|i| set.sheets.get(i)).and_then(|s| s.number.as_ref());
+                    if let Some((number, doubt)) = number.and_then(|n| Some((&n.number, n.doubt.as_ref()?))) {
+                        notes.push(format!("Check the number {number} of the {which} sheet: {}", why(doubt)));
+                    }
+                }
+                notes.push("Nothing was compared: confirm this line first".into());
+                SheetStatus::NotCompared
+            }
             (_, None, Some(_), None) => {
+                notes.extend(self.kin(at, 1));
                 notes.extend(self.doubt(1));
                 SheetStatus::Removed
             }
             (_, None, None, Some(_)) => {
+                notes.extend(self.kin(at, 0));
                 notes.extend(self.doubt(0));
                 SheetStatus::Added
             }
             _ => SheetStatus::NotCompared,
         };
         SheetResult { name, status, old: old_place, new: new_place, overlay: None, notes }
+    }
+
+    /// The sheet of the other set (0: the older) that may be the one in row `at` under another revision.
+    fn kin(&self, at: usize, other: usize) -> Option<String> {
+        let (set, name) = if other == 0 { (&self.old, "old") } else { (&self.new, "new") };
+        let number = &set.sheets.get(self.pairing.kin(at)?)?.number.as_ref()?.number;
+        Some(format!("{number} in the {name} set may be this sheet: match them if the end of the number is the revision"))
     }
 
     /// What in the other set (0: the older) could be the partner of a sheet that seems to have none.
@@ -458,7 +487,13 @@ impl SetsJob {
         let marks = [old_doc, new_doc].iter().zip([a.page, b.page]).any(|(d, page)| has_marks(d, page));
         let status = match verdict {
             Verdict::Same => SheetStatus::Unchanged,
-            Verdict::Different { marks_only, tiny } => {
+            Verdict::Different { marks_only, marks_text, tiny, colours_only } => {
+                if marks_text {
+                    notes.push("The text of comments or form fields has changed".into());
+                }
+                if colours_only {
+                    notes.push("Only colours differ".into());
+                }
                 if marks_only {
                     notes.push("Only comments, stamps or form fields differ; the overlay does not show them".into());
                 } else if marks {
@@ -479,7 +514,7 @@ impl SetsJob {
 
     /// Puts the summary in front of the overlays, with a bookmark and a link for each, and says in `sheets` which page
     /// each overlay is on.
-    fn summarise(&self, out: &mut pdfcraft_cos::Document, sheets: &mut [SheetResult]) -> Result<(), EditError> {
+    fn summarise(&self, out: &mut pdfcraft_cos::Document, sheets: &mut [SheetResult], warnings: &[String]) -> Result<(), EditError> {
         let count = |status: SheetStatus| sheets.iter().filter(|s| s.status == status).count();
         let counts =
             [SheetStatus::Changed, SheetStatus::Unchanged, SheetStatus::Added, SheetStatus::Removed, SheetStatus::NotCompared, SheetStatus::LeftOut]
@@ -493,7 +528,7 @@ impl SetsJob {
             "Unchanged means that nothing visible differs. On the overlays, lines on both sheets are dark and what stays coloured has changed."
                 .into(),
         ];
-        lines.retain(|l| !l.is_empty());
+        lines.extend_from_slice(warnings);
         // The summary's length doesn't depend on the page numbers in it, so it is set once to count its pages.
         let shift = pdfcraft_model::pages(&set_summary(&lines, sheets, false)?.0).len();
         for sheet in sheets.iter_mut() {
@@ -534,9 +569,27 @@ fn set_summary(lines: &[String], sheets: &[SheetResult], known: bool) -> Result<
             vec![s.name.clone(), s.status.label().to_owned(), place(&s.old), place(&s.new), overlay, s.notes.join(". ")]
         })
         .collect();
-    let columns = [("Drawing", 2.0), ("Result", 1.2), ("Old page", 2.6), ("New page", 2.6), ("Overlay", 0.8), ("Notes", 3.4)];
+    let columns = [("Drawing", 3.0), ("Result", 1.2), ("Old page", 2.3), ("New page", 2.3), ("Overlay", 0.8), ("Notes", 3.4)];
     let table = pdfcraft_create::Table { title: "Drawing set comparison", lines, columns: &columns, rows: &rows, page: (841.89, 595.28) };
     Ok(pdfcraft_create::from_table(&table)?)
+}
+
+/// The files that are in both sets, byte for byte: most likely one was chosen by mistake.
+pub fn same_files(old: &DrawingSet, new: &DrawingSet) -> Vec<String> {
+    let in_new = |file: &&SetFile| new.files.iter().any(|f| Arc::ptr_eq(&f.bytes, &file.bytes) || f.bytes == file.bytes);
+    old.files.iter().filter(in_new).map(|f| f.name.clone()).collect()
+}
+
+/// Why a number is in doubt.
+fn why(doubt: &Doubt) -> String {
+    match doubt {
+        Doubt::Unfinished => "it seems to go on on another line".into(),
+        Doubt::Weak => "it may be a level, a revision or a project number".into(),
+        Doubt::Named(NumberSource::FileName, other) => format!("the file name says {other}"),
+        Doubt::Named(NumberSource::Bookmark, other) => format!("the bookmark says {other}"),
+        Doubt::Named(_, other) => format!("the page label says {other}"),
+        Doubt::Rival(other) => format!("the title block gives {other} too"),
+    }
 }
 
 /// What a set is called: its file, or how many there are.

@@ -12,6 +12,8 @@ pub enum RowFlag {
     SameNumber,
     /// No drawing number was found on the sheet.
     NoNumber,
+    /// The number of a sheet in the row may have been read wrongly.
+    Doubtful,
 }
 
 /// A pair of sheets, or a sheet on its own, by their places in their sets.
@@ -21,6 +23,8 @@ pub struct PairingRow {
     pub new: Option<usize>,
     /// Whether to compare it; a sheet left out is named as such in the summary.
     pub include: bool,
+    /// Whether a person has said that the row is right as it is.
+    pub settled: bool,
 }
 
 /// The sheets of two sets, each in exactly one row.
@@ -46,11 +50,21 @@ fn by_number(a: &[String], b: &[String]) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
+/// Whether two numbers differ only in what may be a revision at their end: one letter, or the count after a `P`, `C` or `T`.
+fn near_miss(a: &[String], b: &[String]) -> bool {
+    let (Some((x, a)), Some((y, b))) = (a.split_last(), b.split_last()) else { return false };
+    let letter = |s: &str| s.chars().count() == 1 && s.chars().all(char::is_alphabetic);
+    let count = |s: &str| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let revised = matches!(a, [_, .., mark] if matches!(mark.as_str(), "P" | "C" | "T"));
+    x != y && a == b && ((a.len() >= 2 && letter(x) && letter(y)) || (revised && count(x) && count(y)))
+}
+
 impl Pairing {
     /// Pairs the sheets whose drawing number is on exactly one sheet of each set. A number that more than one sheet of a
     /// set has pairs none of them.
     pub fn of(old: &[Option<SheetNumber>], new: &[Option<SheetNumber>]) -> Self {
         let keys = |set: &[Option<SheetNumber>]| set.iter().map(|n| n.as_ref().map(SheetNumber::key).unwrap_or_default()).collect::<Vec<_>>();
+        let doubts = [old, new].map(|set| set.iter().map(|n| n.as_ref().is_some_and(|n| n.doubt.is_some())).collect::<Vec<_>>());
         let (old, new) = (keys(old), keys(new));
         let mut places: HashMap<&[String], [Vec<usize>; 2]> = HashMap::new();
         for (i, key) in old.iter().enumerate() {
@@ -64,14 +78,17 @@ impl Pairing {
             Some([a, b]) if a.len() > 1 || b.len() > 1 => Some(RowFlag::SameNumber),
             _ => None,
         };
-        let sheets = [&old, &new].map(|set| set.iter().map(|key| (key.clone(), flag(key))).collect());
+        let doubtful = doubts.map(|set| set.into_iter().map(|d| d.then_some(RowFlag::Doubtful)));
+        let [one, other] = doubtful.map(Iterator::collect::<Vec<_>>);
+        let sheets =
+            [(&old, one), (&new, other)].map(|(set, doubts)| set.iter().zip(doubts).map(|(key, d)| (key.clone(), flag(key).or(d))).collect());
         let mut rows = Vec::new();
         for (key, [a, b]) in &places {
             match (a.as_slice(), b.as_slice()) {
-                ([one], [other]) if !key.is_empty() => rows.push(PairingRow { old: Some(*one), new: Some(*other), include: true }),
+                ([one], [other]) if !key.is_empty() => rows.push(PairingRow { old: Some(*one), new: Some(*other), include: true, settled: false }),
                 _ => {
-                    rows.extend(a.iter().map(|i| PairingRow { old: Some(*i), new: None, include: true }));
-                    rows.extend(b.iter().map(|i| PairingRow { old: None, new: Some(*i), include: true }));
+                    rows.extend(a.iter().map(|i| PairingRow { old: Some(*i), new: None, include: true, settled: false }));
+                    rows.extend(b.iter().map(|i| PairingRow { old: None, new: Some(*i), include: true, settled: false }));
                 }
             }
         }
@@ -85,14 +102,17 @@ impl Pairing {
         &self.rows
     }
 
-    /// Why the sheet of a row on its own may have a partner after all. A pair has no flag: it was matched by a number
-    /// that is on no other sheet, or by a person.
+    /// Why `row` needs a person: a sheet on its own that may have a partner after all, or a number that may have been read
+    /// wrongly. Nothing is concluded from such a row until it is settled, by [`Self::pair`] or [`Self::confirm`].
     pub fn flag(&self, row: usize) -> Option<RowFlag> {
-        match self.rows.get(row)? {
-            PairingRow { old: Some(i), new: None, .. } => self.sheets[0].get(*i)?.1,
-            PairingRow { old: None, new: Some(i), .. } => self.sheets[1].get(*i)?.1,
-            _ => None,
-        }
+        self.rows.get(row).filter(|r| !r.settled).and_then(|r| self.flagged(r))
+    }
+
+    /// Why `row` needed a person before one settled it.
+    pub fn flagged(&self, row: &PairingRow) -> Option<RowFlag> {
+        let [old, new] = &self.sheets;
+        let of = |set: &[(Vec<String>, Option<RowFlag>)], i: Option<usize>| i.and_then(|i| set.get(i)).and_then(|s| s.1);
+        of(old, row.old).or_else(|| of(new, row.new))
     }
 
     /// Whether `row` pairs two sheets whose numbers are not the same: a person matched them.
@@ -110,14 +130,14 @@ impl Pairing {
         }
         for row in &mut self.rows {
             if row.old == Some(old) {
-                row.old = None;
+                (row.old, row.settled) = (None, false);
             }
             if row.new == Some(new) {
-                row.new = None;
+                (row.new, row.settled) = (None, false);
             }
         }
         self.rows.retain(|r| r.old.is_some() || r.new.is_some());
-        self.rows.push(PairingRow { old: Some(old), new: Some(new), include: true });
+        self.rows.push(PairingRow { old: Some(old), new: Some(new), include: true, settled: true });
         self.sort();
         true
     }
@@ -125,11 +145,38 @@ impl Pairing {
     /// Parts the pair in `row`, leaving both its sheets on their own. `false` when it is no pair.
     pub fn part(&mut self, row: usize) -> bool {
         let Some(at) = self.rows.get_mut(row).filter(|r| r.old.is_some() && r.new.is_some()) else { return false };
+        at.settled = false;
         let alone = PairingRow { old: None, ..*at };
         at.new = None;
         self.rows.push(alone);
         self.sort();
         true
+    }
+
+    /// Notes that a person has said `row` is right as it is, or takes that back.
+    pub fn confirm(&mut self, row: usize, on: bool) {
+        if let Some(row) = self.rows.get_mut(row) {
+            row.settled = on;
+        }
+    }
+
+    /// The sheet on its own in the other set that may be the one on its own in `row` under another revision: their numbers
+    /// differ only in a last letter or `P01`, which could be the revision or part of the number.
+    pub fn kin(&self, row: usize) -> Option<usize> {
+        let [old, new] = &self.sheets;
+        let (key, other) = match self.rows.get(row)? {
+            PairingRow { old: Some(i), new: None, .. } => (&old.get(*i)?.0, new),
+            PairingRow { old: None, new: Some(i), .. } => (&new.get(*i)?.0, old),
+            _ => return None,
+        };
+        let is_old = std::ptr::eq(other, old);
+        let near = self.rows.iter().filter_map(|r| match r {
+            PairingRow { old: Some(i), new: None, .. } if is_old => Some(*i),
+            PairingRow { old: None, new: Some(i), .. } if !is_old => Some(*i),
+            _ => None,
+        });
+        let mut near = near.filter(|i| other.get(*i).is_some_and(|(k, _)| near_miss(key, k)));
+        near.next().filter(|_| near.next().is_none())
     }
 
     /// Leaves the sheets of `row` out of the comparison, or takes them back in.
@@ -178,7 +225,7 @@ mod tests {
     fn set(numbers: &[&str]) -> Vec<Option<SheetNumber>> {
         numbers
             .iter()
-            .map(|n| (!n.is_empty()).then(|| SheetNumber { number: (*n).into(), revision: None, source: NumberSource::TitleBlock }))
+            .map(|n| (!n.is_empty()).then(|| SheetNumber { number: (*n).into(), revision: None, source: NumberSource::TitleBlock, doubt: None }))
             .collect()
     }
 
@@ -233,5 +280,52 @@ mod tests {
         assert!(!p.pair(9, 0) && !p.pair(0, 9) && !p.part(99));
         p.set_included(99, false);
         assert_eq!(p, before);
+    }
+
+    fn doubtful(mut set: Vec<Option<SheetNumber>>, at: usize) -> Vec<Option<SheetNumber>> {
+        if let Some(number) = &mut set[at] {
+            number.doubt = Some(crate::sheet_sets::Doubt::Weak);
+        }
+        set
+    }
+
+    #[test]
+    fn a_doubtful_number_waits_for_a_person_whether_it_has_a_partner_or_not() {
+        for (old, new) in [
+            (doubtful(set(&["A-1", "A-2"]), 0), set(&["A-1", "A-2"])),
+            (set(&["A-1", "A-2"]), doubtful(set(&["A-1", "A-2"]), 0)),
+            (doubtful(set(&["A-1", "A-2"]), 0), set(&["A-2"])),
+        ] {
+            let mut p = Pairing::of(&old, &new);
+            assert_eq!((p.flag(0), p.flag(1)), (Some(RowFlag::Doubtful), None), "{p:?}");
+            p.confirm(0, true);
+            assert_eq!(p.flag(0), None);
+            p.confirm(0, false);
+            assert_eq!(p.flag(0), Some(RowFlag::Doubtful));
+            p.confirm(99, true);
+        }
+        // Pairing by hand is a person's word, and parting takes it back.
+        let mut p = Pairing::of(&doubtful(set(&["A-1"]), 0), &set(&["A-2"]));
+        assert!(p.pair(0, 0) && p.flag(0).is_none());
+        assert!(p.part(0) && (0..2).any(|i| p.flag(i) == Some(RowFlag::Doubtful)));
+        // A sheet without a number that a person says has no partner has none.
+        let mut p = Pairing::of(&set(&[""]), &[]);
+        p.confirm(0, true);
+        assert_eq!(p.flag(0), None);
+    }
+
+    #[test]
+    fn a_last_letter_that_may_be_the_revision_points_to_the_other_sheet() {
+        let kin = |old: &[&str], new: &[&str]| {
+            let p = Pairing::of(&set(old), &set(new));
+            let at = p.rows().iter().position(|r| r.old == Some(0)).unwrap();
+            p.kin(at)
+        };
+        assert_eq!(kin(&["1234-A-101-C"], &["1234-A-102-D", "1234-A-101-D"]), Some(1));
+        assert_eq!(kin(&["2205-P01"], &["2205-P02"]), Some(0));
+        assert_eq!(kin(&["1234-A-101-C"], &["1234-A-101-D", "1234-A-101-E"]), None, "which of them?");
+        assert_eq!(kin(&["A-101"], &["A-102"]), None);
+        assert_eq!(kin(&["1234-A-101-C"], &["1234-A-101-C"]), None, "it is paired");
+        assert_eq!(kin(&["A"], &["B"]), None);
     }
 }

@@ -426,3 +426,175 @@ fn damaged_and_empty_sets_are_answered_not_crashed_on() {
     bad.options.old_colour = [f64::NAN, 0.0, 0.0];
     assert!(bad.run(|_, _| true).is_err());
 }
+
+/// A sheet of thin lines and small text, as most of a drawing is, with `extra` on it and all of it moved by `by` points.
+fn fine(by: f64, dimension: &str, extra: &str) -> Plan {
+    let mut content = format!("q 1 0 0 1 {by} {by} cm 0 G 0 g ");
+    for i in 0..30 {
+        let at = f64::from(i) * 13.37;
+        content += &format!(
+            "{} w {:.2} 150 m {:.2} 480 l S 60 {:.2} m 520 {:.2} l S ",
+            [0.18, 0.25, 0.5][i as usize % 3],
+            60.0 + at,
+            60.0 + at,
+            150.0 + at,
+            150.7 + at
+        );
+        content += &format!("BT /F1 5.1 Tf {:.2} {:.2} Td ({}) Tj ET ", 560.0 + at / 9.0, 140.0 + at, 2000 + i * 37);
+    }
+    content += &format!("BT /F1 5.1 Tf 640 300 Td ({dimension}) Tj ET {extra} Q BT /F1 7 Tf 700 60 Td (DRAWING NUMBER) Tj 0 -14 Td (A-201) Tj ET ");
+    Plan { size: (842, 595), content, ..a_plan() }
+}
+
+#[test]
+fn thin_lines_and_text_moved_by_less_than_a_pixel_are_a_change_said_to_be_tiny() {
+    for by in [0.005, 0.02, 0.05, 0.24] {
+        let result = verdict(&fine(0.0, "3450.", ""), &fine(by, "3450.", ""));
+        assert_eq!(result.status, SheetStatus::Changed, "{by}: {result:?}");
+        assert!(result.notes.join(" ").contains("tiny"), "{by}: {result:?}");
+    }
+}
+
+#[test]
+fn a_real_small_edit_is_never_said_to_be_tiny() {
+    let zero = "0.4 w 650 350 m 652.6 350 l 652.6 353.7 l 650 353.7 l h S ";
+    let old = |extra: &str| fine(0.0, "3450.", extra);
+    for (what, old, new) in [
+        ("a digit", old(""), fine(0.0, "3458.", "")),
+        ("a full stop made an exclamation mark", old(""), fine(0.0, "3450!", "")),
+        ("a thin pale line", old(""), old("0.05 w 0.8 G 640 400 m 700 412 l S ")),
+        ("a small patch erased", old(""), old("1 g 300 300 3 3 re f ")),
+        ("a digit drawn as lines", old(zero), old(&format!("{zero} 650 351.9 m 652.6 351.9 l S "))),
+        ("a line drawn twice as thick", old("0.5 w 640 420 m 700 420 l S "), old("1.6 w 640 420 m 700 420 l S ")),
+        ("a digit on a sheet moved a little", old(""), fine(0.05, "3458.", "")),
+    ] {
+        let result = verdict(&old, &new);
+        assert_eq!(result.status, SheetStatus::Changed, "{what}: {result:?}");
+        assert!(!result.notes.join(" ").contains("tiny"), "{what}: {result:?}");
+    }
+}
+
+#[test]
+fn a_mark_too_small_for_the_first_look_is_found_by_the_second() {
+    let result = verdict(&fine(0.0, "1", ""), &fine(0.0, "1", "0 g 700 300 0.04 0.04 re f "));
+    assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
+}
+
+#[test]
+fn a_change_of_colour_alone_is_said_to_be_one() {
+    let line = |colour: &str| fine(0.0, "1", &format!("{colour} 640 400 m 700 412 l S "));
+    let result = verdict(&line("0 0 0 RG"), &line("1 0 0 RG"));
+    assert_eq!(result.status, SheetStatus::Changed);
+    assert!(result.notes.join(" ").contains("Only colours differ"), "{result:?}");
+    let moved = fine(0.0, "1", "1 0 0 RG 640 401 m 700 412 l S ");
+    assert!(!verdict(&line("0 0 0 RG"), &moved).notes.join(" ").contains("Only colours"));
+}
+
+/// A sheet with a sticky note that says `text`, and draws the same whatever it says.
+fn noted(text: &str, dimension: &str) -> Plan {
+    let note = format!("<< /Type /Annot /Subtype /Text /Rect [300 500 320 520] /C [1 1 0] /Contents ({text}) >>");
+    Plan { page: "/Annots [6 0 R]".into(), objects: vec![note.into_bytes()], ..fine(0.0, dimension, "") }
+}
+
+#[test]
+fn a_comment_that_says_something_else_is_a_change() {
+    let old = noted("Fire door FD30", "1");
+    let result = verdict(&old, &noted("Fire door FD60", "1"));
+    assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
+    let said = result.notes.join(" ");
+    assert!(said.contains("text of comments") && said.contains("Only comments"), "{result:?}");
+    let both = verdict(&old, &noted("Fire door FD60", "2")).notes.join(" ");
+    assert!(both.contains("text of comments") && !both.contains("Only comments"), "{both}");
+    // Written by another program, in another order of words, it says the same.
+    let mut again = noted("Fire door FD30", "1");
+    again.content += "q Q ";
+    assert_eq!(verdict(&old, &again).status, SheetStatus::Unchanged);
+}
+
+#[test]
+fn a_doubtful_number_is_not_compared_until_a_person_confirms_it() {
+    let old = vec![a_plan().file("A-201 P01.pdf")];
+    let new = vec![a_plan().file("A-305 P02.pdf")];
+    let mut job = job(old, new);
+    let out = job.run(|_, _| true).unwrap();
+    assert_eq!((out.sheets.len(), out.sheets[0].status, out.sheets[0].overlay), (1, SheetStatus::NotCompared, None), "{:?}", out.sheets);
+    let said = out.sheets[0].notes.join(" ");
+    assert!(said.contains("A-305") && said.contains("file name"), "{said}");
+    job.pairing.confirm(0, true);
+    assert_eq!(job.run(|_, _| true).unwrap().sheets[0].status, SheetStatus::Unchanged);
+}
+
+#[test]
+fn numbers_on_two_lines_or_with_underscores_do_not_pair_different_drawings() {
+    let block = |lines: &str| Plan {
+        size: (842, 595),
+        content: format!("20 20 300 300 re S BT /F1 5 Tf 600 90 Td (DRAWING NUMBER) Tj /F1 10 Tf {lines} ET"),
+        ..a_plan()
+    };
+    let two = |a: &str, b: &str| block(&format!("0 -12 Td ({a}) Tj 0 -12 Td ({b}) Tj"));
+    let one = |a: &str| block(&format!("0 -12 Td ({a}) Tj"));
+    for (old, new) in [
+        (two("1234-ABC-XX-01-", "DR-A-1001"), two("1234-ABC-XX-01-", "DR-A-3001")),
+        (one("1234_ABC_XX_01_DR_A_1001"), one("1234_ABC_XX_01_DR_A_3001")),
+    ] {
+        let out = compared(vec![old.file("o.pdf")], vec![new.file("n.pdf")]);
+        assert_eq!((out.count(SheetStatus::Removed), out.count(SheetStatus::Added)), (1, 1), "{:?}", out.sheets);
+    }
+    let mixed = compared(vec![one("1234_ABC_XX_01_DR_A_1001").file("o.pdf")], vec![two("1234-ABC-XX-01-", "DR-A-1001").file("n.pdf")]);
+    assert!(mixed.sheets.len() == 1 && mixed.sheets[0].overlay.is_some(), "{:?}", mixed.sheets);
+}
+
+#[test]
+fn a_sheet_that_may_be_there_under_another_revision_says_so() {
+    let out = compared(vec![plan("1234-A-101-C", 500.0, "1").file("o.pdf")], vec![plan("1234-A-101-D", 500.0, "1").file("n.pdf")]);
+    assert_eq!((out.count(SheetStatus::Removed), out.count(SheetStatus::Added)), (1, 1));
+    let said: Vec<String> = out.sheets.iter().map(|s| s.notes.join(" ")).collect();
+    assert!(said.iter().any(|n| n.contains("1234-A-101-D")) && said.iter().any(|n| n.contains("1234-A-101-C")), "{said:?}");
+}
+
+#[test]
+fn stopping_partway_through_a_sheet_stops() {
+    // A strip long enough for several tiles.
+    let files = |extra: &str| vec![Plan { size: (4500, 60), ..a_plan() }.and(extra).file("A-201.pdf")];
+    let job = job(files(""), files("q Q "));
+    let mut asked = 0;
+    job.run(|_, _| {
+        asked += 1;
+        true
+    })
+    .unwrap();
+    assert!(asked > 3, "asked within the sheet");
+    // One "no" anywhere is enough, also where nothing asks again before the sheet is done.
+    for at in 1..=asked {
+        let mut now = 0;
+        let stopped = job.run(|_, _| {
+            now += 1;
+            now != at
+        });
+        assert_eq!(stopped.err(), Some(EditError::Cancelled), "at {at} of {asked}");
+    }
+}
+
+#[test]
+fn one_file_chosen_for_both_sets_is_pointed_out() {
+    let out = compared(vec![a_plan().file("a.pdf")], vec![a_plan().file("b.pdf")]);
+    assert!(out.warnings.join(" ").contains("a.pdf"), "{:?}", out.warnings);
+    assert!(page_words(&out.bytes, 0).contains("same file"));
+    let other = compared(vec![a_plan().file("a.pdf")], vec![a_plan().and("q Q ").file("a.pdf")]);
+    assert!(other.warnings.is_empty());
+}
+
+#[test]
+fn the_summary_keeps_a_full_reference_on_one_line() {
+    let name = "1234-ABCDE-XX-01-DR-A-10001";
+    let out = compared(vec![plan(name, 500.0, "1").file("o.pdf")], vec![plan(name, 500.0, "2").file("n.pdf")]);
+    assert!(page_words(&out.bytes, 0).split(' ').any(|w| w == name), "{}", page_words(&out.bytes, 0));
+}
+
+#[test]
+fn a_tiny_move_is_seen_as_one_where_two_tiles_of_a_large_sheet_meet() {
+    // At 150 dots an inch the line fills the last column of 4096 pixels, and moves half into the next.
+    let sheet = |by: f64| a_plan().and(&format!("q 1 0 0 1 {by} 0 cm 0.48 w 1965.84 300 m 1965.84 900 l S Q "));
+    let result = verdict(&sheet(0.0), &sheet(0.24));
+    assert!(result.status == SheetStatus::Changed && result.notes.join(" ").contains("tiny"), "{result:?}");
+}
