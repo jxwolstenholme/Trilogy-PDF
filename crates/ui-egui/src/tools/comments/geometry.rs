@@ -20,13 +20,23 @@ pub(super) fn resizable(a: &Annotation) -> bool {
 }
 
 /// Lines, connected lines, polygons, clouds and callouts: their ends, corners, or a callout's
-/// arrow point and knee have handles of their own (measurements keep the points they measured,
+/// arrow point and knee have handles of their own (a measured length or angle keeps the points it measured,
 /// and a locked comment its shape).
 pub(super) fn reshapable(a: &Annotation) -> bool {
     (matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") || is_callout(a))
         && !a.points.is_empty()
         && !a.locked
-        && !a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"))
+        && (measured_area(a) || !a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension")))
+}
+
+/// A measured area or volume: it is worked out again when its corners move.
+pub(super) fn measured_area(a: &Annotation) -> bool {
+    a.subtype == "Polygon" && a.intent.as_deref() == Some("PolygonDimension")
+}
+
+/// The corners a comment is reshaped by: those of its outline, then those of what is cut out of it.
+pub(super) fn corners(a: &Annotation) -> impl Iterator<Item = [f32; 2]> + '_ {
+    a.points.iter().chain(a.cutouts.iter().flatten()).copied()
 }
 
 /// A callout whose text box and leader line PdfCraft can read.

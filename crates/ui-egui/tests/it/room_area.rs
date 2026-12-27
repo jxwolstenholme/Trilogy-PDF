@@ -5,7 +5,7 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::Edit;
 use pdfcraft_engine::measure::{Kind, Measurement, Scale};
 use pdfcraft_testkit::Pdf;
-use pdfcraft_ui_egui::PdfCraftApp;
+use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 const PAGE: [f32; 2] = [400.0, 300.0];
 
@@ -153,4 +153,59 @@ fn an_edit_to_the_page_drops_the_outline_found_before_it() {
     h.state_mut().session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     h.run_steps(4);
     assert!(h.query_by_label("Add room area").is_none());
+}
+
+/// Drag from one point of the drawing to another with the Select tool.
+fn drag(h: &mut Harness<'static, PdfCraftApp>, from: [f32; 2], to: [f32; 2]) {
+    let r = h.state().views[0].page_screen_rect(0).expect("page on screen");
+    let on = |[x, y]: [f32; 2]| egui::pos2(r.left() + x / PAGE[0] * r.width(), r.bottom() - y / PAGE[1] * r.height());
+    h.hover_at(on(from));
+    h.run_steps(2);
+    h.drag_at(on(from));
+    h.run_steps(1);
+    for t in [0.3, 0.7, 1.0] {
+        h.hover_at(on([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]));
+        h.run_steps(1);
+    }
+    h.drop_at(on(to));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    h.run_steps(6);
+}
+
+#[test]
+fn an_area_is_put_right_by_dragging_its_corners() {
+    let mut h = harness(plan(true), true);
+    h.state_mut().views[0].session.measure.layer = "GIA".into();
+    h.state_mut().views[0].session.measure.label = "Unit 1".into();
+    click(&mut h, 120.0, 120.0);
+    h.get_by_label("Take off columns and closed shapes").click();
+    h.run_steps(4);
+    click(&mut h, 120.0, 130.0);
+    let before = saved(&h);
+    assert!((before[0].reading.value - 99.0).abs() < 0.01);
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.state_mut().views[0].session.comments.select_only((0, before[0].index));
+    h.run_steps(4);
+
+    drag(&mut h, [156.0, 156.0], [136.0, 156.0]);
+    let after = saved(&h);
+    assert!((after[0].reading.value - 89.0).abs() < 0.3, "{:?}", after[0].reading);
+    assert_eq!(
+        (&after[0].label, &after[0].layer, &after[0].scale, &after[0].extras),
+        (&before[0].label, &before[0].layer, &before[0].scale, &before[0].extras)
+    );
+    // The corners that weren't touched stay exactly where they were.
+    assert_eq!(after[0].points.iter().filter(|p| before[0].points.contains(p)).count(), before[0].points.len() - 1);
+
+    // A corner of the column that is taken off.
+    drag(&mut h, [90.0, 90.0], [110.0, 110.0]);
+    let cut = saved(&h);
+    assert_eq!(cut[0].points, after[0].points);
+    assert!(cut[0].reading.value < after[0].reading.value - 1.0, "{:?}", cut[0].reading);
+
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert_eq!(saved(&h), before, "a step each");
 }

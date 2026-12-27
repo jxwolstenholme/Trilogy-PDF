@@ -284,6 +284,17 @@ impl<'a> Inspector<'a> {
                 }
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_annot::summaries`: an outline that can't be read is left out.
+            let cutouts = match d.get(b"PCMeasureCutouts") {
+                Ok(Object::Array(all)) => all
+                    .iter()
+                    .filter_map(|ring| {
+                        let v: Vec<f32> = ring.as_array().ok()?.iter().map(|o| o.as_float().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+                        (v.len() >= 6 && v.len().is_multiple_of(2)).then(|| v.as_chunks::<2>().0.to_vec())
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             // A callout: its arrow point and knee, and its text box (keep in step with
             // `pdfcraft_annot::summaries`).
             let (points, text_box) = match self.callout(d, rect) {
@@ -337,6 +348,7 @@ impl<'a> Inspector<'a> {
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
+                cutouts,
                 text_box,
                 popup,
             };

@@ -286,7 +286,7 @@ pub enum Edit {
         dy: f64,
     },
     /// Reshape a line, connected lines, a polygon or a cloud: its points in user space (a line's
-    /// two ends, the others' corners).
+    /// two ends, the others' corners). A measured area or volume is worked out again.
     ReshapeAnnotation {
         page: usize,
         index: usize,

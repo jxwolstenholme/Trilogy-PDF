@@ -41,6 +41,8 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// What is cut out of a measured area, each by its corners, in user space.
+    pub cutouts: Vec<Vec<[f32; 2]>>,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
@@ -249,6 +251,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 fill_sign: is_fill_sign(doc, d),
                 no_rotate: drawn_upright(doc, d),
                 points,
+                cutouts: super::appearance::cutouts(d).into_iter().map(|c| c.into_iter().map(|(x, y)| [x as f32, y as f32]).collect()).collect(),
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
             });

@@ -1205,7 +1205,7 @@ fn draw_line(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
 }
 
 /// What is cut out of a measured area (`/PCMeasureCutouts`); an outline that can't be read is left out.
-fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
     let Some(all) = d.get(b"PCMeasureCutouts").and_then(Object::as_array) else { return Vec::new() };
     all.iter()
         .filter_map(|ring| {

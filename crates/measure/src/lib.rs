@@ -10,6 +10,7 @@ mod extras;
 pub mod groups;
 pub mod length;
 pub mod number_format;
+pub mod reshape;
 pub mod rooms;
 pub mod snap;
 pub use extras::{COUNT_DOT, Extras, Total, rescale, totals, totals_csv};

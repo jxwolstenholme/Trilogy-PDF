@@ -13,7 +13,7 @@ use craft::review::annotate::{marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
 
-use super::geometry::{CARET_SIZE, frame, on_text, reshapable, resizable};
+use super::geometry::{CARET_SIZE, corners, frame, measured_area, on_text, reshapable, resizable};
 use super::popups::has_popup;
 use super::state::{CommentView, Composer, ComposerKind, PageCx};
 use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, LineEnding, NewAnnotation, PageInfo, QuickTool, Shape, tool_for_default};
@@ -265,7 +265,7 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
     }
     let doc = |p: [f32; 2]| map.to_doc(a.page, [f64::from(p[0]), f64::from(p[1])]);
     let points = if kind.is_pointwise() || kind == AnnotationKind::Callout {
-        a.points.iter().map(|q| doc(*q)).collect()
+        corners(a).map(doc).collect()
     } else if kind.is_markup() {
         let mut pts: Vec<Point> = std::iter::once(a)
             .chain(members.iter().copied())
@@ -287,7 +287,7 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
     };
     let drawn_signature = a.fill_sign && a.subtype == "Ink" && rect.height() > 0.0;
     let measured = matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"));
-    let handle_rule = if measured {
+    let handle_rule = if measured && !measured_area(a) {
         HandleRule::FixedPoints
     } else if kind == AnnotationKind::Callout && a.text_box.is_none() {
         HandleRule::NoResize
@@ -494,8 +494,23 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
         }
         AnnotationEdit::Reshape { id, points } => {
             let (page, index) = key_of(id);
-            engine(info, page, index).filter(|a| reshapable(a))?;
-            Some(Edit::ReshapeAnnotation { page, index, points: points.iter().map(|p| map.to_user(page, *p)).collect() })
+            let a = engine(info, page, index).filter(|a| reshapable(a))?;
+            let mut points: Vec<[f64; 2]> = points.iter().map(|p| map.to_user(page, *p)).collect();
+            // A drag moves one corner: of the outline, or of something cut out of it.
+            let holes = points.split_off(a.points.len().min(points.len()));
+            let moved = |new: &[[f64; 2]], old: &mut dyn Iterator<Item = [f32; 2]>| {
+                new.iter().zip(old).any(|(n, o)| (n[0] - f64::from(o[0])).hypot(n[1] - f64::from(o[1])) > 0.002)
+            };
+            if moved(&holes, &mut a.cutouts.iter().flatten().copied()) {
+                let mut rest = holes.as_slice();
+                let cutouts = a.cutouts.iter().map(|c| {
+                    let (own, after) = rest.split_at(c.len().min(rest.len()));
+                    rest = after;
+                    own.to_vec()
+                });
+                return Some(Edit::SetCutouts { page, index, cutouts: cutouts.collect() });
+            }
+            Some(Edit::ReshapeAnnotation { page, index, points })
         }
         AnnotationEdit::Delete(ids) => {
             let keys: Vec<(usize, usize)> = ids.into_iter().map(key_of).collect();

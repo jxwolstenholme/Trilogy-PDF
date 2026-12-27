@@ -940,6 +940,19 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     if d.contains(b"Measure") || d.contains(b"PCMeasureKind") {
         return Err(AnnotError::Invalid("a measurement's points are where it measured".into()));
     }
+    put_points(doc, r, d, points, meta)
+}
+
+/// [`set_points`] for a measured area, whose value the caller works out again: without that it would show a value its
+/// points don't have.
+pub fn set_measured_points(doc: &mut Document, page: usize, index: usize, points: &[[f64; 2]], meta: &Meta) -> Result<(), AnnotError> {
+    let (_, r) = annot_ref(doc, page, index)?;
+    unlocked(doc, r)?;
+    let d = annot_dict(doc, r);
+    put_points(doc, r, d, points, meta)
+}
+
+fn put_points(doc: &mut Document, r: ObjRef, d: Dict, points: &[[f64; 2]], meta: &Meta) -> Result<(), AnnotError> {
     if points.len() > MAX_POINTS {
         return Err(AnnotError::Invalid(format!("at most {MAX_POINTS} points")));
     }
