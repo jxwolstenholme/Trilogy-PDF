@@ -21,4 +21,5 @@ pub(super) mod overlay_ui;
 pub(super) mod print_paper;
 pub(super) mod print_ui;
 pub(super) mod scan_clean_ui;
+pub(super) mod sets_ui;
 pub(super) mod web_print;
