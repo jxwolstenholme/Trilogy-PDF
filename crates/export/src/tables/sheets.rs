@@ -1,0 +1,116 @@
+//! Tables into worksheets, those that carry on over pages joined.
+
+use std::collections::HashMap;
+
+use super::value::column;
+use super::{Table, has_figure};
+use crate::xlsx::{Cell, Row, Sheet};
+
+/// A table as it goes in the workbook: one, or several joined.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joined {
+    /// 0-based: the first and last page it is on.
+    pub pages: [usize; 2],
+    /// Which of the given tables it is made of.
+    pub parts: Vec<usize>,
+    pub rows: Vec<Vec<String>>,
+    pub headings: usize,
+    /// Heading rows left out because they repeat the first page's.
+    pub repeated: usize,
+}
+
+fn words_of(row: &[String]) -> impl Iterator<Item = Vec<&str>> {
+    row.iter().map(|t| t.split_whitespace().collect())
+}
+
+fn same_row(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && words_of(a).eq(words_of(b))
+}
+
+/// Whether each column of `b` lies under the same one of `a`.
+fn same_places(a: &Table, b: &Table) -> bool {
+    const NEAR: f64 = 3.0;
+    a.columns.iter().zip(&b.columns).all(|(p, q)| p[0] - NEAR <= q[1] && q[0] - NEAR <= p[1])
+}
+
+/// How many of `next`'s first rows repeat `first`'s headings, when `next` carries on the table
+/// `first` starts and `last` is the part before it; `None` when it does not.
+fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<usize> {
+    if next.page != last.page + 1 || next.columns.len() != first.columns.len() {
+        return None;
+    }
+    let repeated = first.rows.iter().take(first.headings).zip(&next.rows).take_while(|(a, b)| same_row(a, b)).count();
+    if repeated > 0 {
+        return Some(repeated);
+    }
+    // No heading of its own: a row of several texts over figures would be another table's.
+    let own_heading = next.rows.first().is_some_and(|r| !has_figure(r) && r.iter().filter(|t| !t.is_empty()).nth(1).is_some());
+    (!own_heading && same_places(last, next)).then_some(0)
+}
+
+/// `tables`, in page order, with the last table of a page joined to the first of the next page
+/// where that one carries it on: the same columns, under the same headings or none. With `join`
+/// off each stays on its own.
+pub fn joined(tables: &[Table], join: bool) -> Vec<Joined> {
+    let mut out: Vec<Joined> = Vec::new();
+    for (i, t) in tables.iter().enumerate() {
+        let first_on_page = i == 0 || tables.get(i - 1).is_some_and(|p| p.page != t.page);
+        let on = out.last().filter(|_| join && first_on_page).and_then(|j| {
+            let (first, last) = (tables.get(*j.parts.first()?)?, tables.get(*j.parts.last()?)?);
+            carries_on(first, last, t)
+        });
+        match (on, out.last_mut()) {
+            (Some(repeated), Some(j)) => {
+                j.pages[1] = t.page;
+                j.parts.push(i);
+                j.rows.extend(t.rows.iter().skip(repeated).cloned());
+                j.repeated += repeated;
+            }
+            _ => out.push(Joined { pages: [t.page; 2], parts: vec![i], rows: t.rows.clone(), headings: t.headings, repeated: 0 }),
+        }
+    }
+    out
+}
+
+impl Joined {
+    /// The table as a worksheet called `name`.
+    pub fn sheet(&self, name: String) -> Sheet {
+        let columns = self.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let text = |r: &Vec<String>, c: usize| r.get(c).cloned().unwrap_or_default();
+        let mut rows: Vec<Row> = (0..self.rows.len()).map(|r| Row { cells: Vec::with_capacity(columns), bold: r < self.headings }).collect();
+        let mut widths = Vec::with_capacity(columns);
+        for c in 0..columns {
+            let texts: Vec<String> = self.rows.iter().map(|r| text(r, c)).collect();
+            let (head, body) = texts.split_at(self.headings.min(texts.len()));
+            let strs = |t: &[String]| -> Vec<Cell> { column(&t.iter().map(String::as_str).collect::<Vec<_>>()) };
+            for (row, cell) in rows.iter_mut().zip(strs(head).into_iter().chain(strs(body))) {
+                row.cells.push(cell);
+            }
+            let longest = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+            widths.push((longest as f64 + 2.0).clamp(9.0, 60.0));
+        }
+        Sheet { name, rows, widths }
+    }
+}
+
+/// The worksheets for `tables`, one each, named by page.
+pub fn sheets(tables: &[Joined]) -> Vec<Sheet> {
+    let mut on_page: HashMap<usize, usize> = HashMap::new();
+    for t in tables {
+        *on_page.entry(t.pages[0]).or_default() += 1;
+    }
+    let mut seen: HashMap<usize, usize> = HashMap::new();
+    tables
+        .iter()
+        .map(|t| {
+            let [first, last] = t.pages;
+            let nth = seen.entry(first).or_default();
+            *nth += 1;
+            let mut name = if first == last { format!("Page {}", first + 1) } else { format!("Pages {}-{}", first + 1, last + 1) };
+            if on_page.get(&first).is_some_and(|n| *n > 1) {
+                name.push_str(&format!(" table {nth}"));
+            }
+            t.sheet(name)
+        })
+        .collect()
+}
