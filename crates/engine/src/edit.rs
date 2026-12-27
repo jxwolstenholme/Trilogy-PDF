@@ -187,6 +187,14 @@ pub enum Edit {
         index: usize,
         cutouts: Vec<Vec<measure::Point>>,
     },
+    /// Give the area or volume at `page` and `index` other corners (user space), and what is cut out of it as well: as
+    /// [`Edit::ReshapeAnnotation`] does for the outline alone. A shape that crosses itself is refused.
+    ReshapeArea {
+        page: usize,
+        index: usize,
+        points: Vec<measure::Point>,
+        cutouts: Vec<Vec<measure::Point>>,
+    },
     /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
     /// `layer` (made when the document has none of that name).
     OnLayer {

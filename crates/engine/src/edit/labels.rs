@@ -281,7 +281,7 @@ impl Edit {
             Edit::LockAnnotation { locked: true, .. } => Label::of("Lock comment"),
             Edit::LockAnnotation { .. } => Label::of("Unlock comment"),
             Edit::MoveAnnotation { .. } => Label::of("Move comment"),
-            Edit::ReshapeAnnotation { .. } => Label::of("Reshape comment"),
+            Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => Label::of("Reshape comment"),
             Edit::SetAnnotationPopup { rect: Some(_), .. } => Label::of("Move comment pop-up"),
             Edit::SetAnnotationPopup { open: Some(true), .. } => Label::of("Open comment pop-up"),
             Edit::SetAnnotationPopup { .. } => Label::of("Close comment pop-up"),

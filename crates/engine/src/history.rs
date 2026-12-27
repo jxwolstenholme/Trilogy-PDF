@@ -82,6 +82,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::BorderShapeAnnotation { .. }
         | Edit::RescaleMeasurements { .. }
         | Edit::SetCutouts { .. }
+        | Edit::ReshapeArea { .. }
         | Edit::SetLayer { .. }
         | Edit::SetAnnotationInfo { .. } => Scope::Comments,
         Edit::OnLayer { edit, .. } => scope_of(edit),

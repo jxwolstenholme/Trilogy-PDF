@@ -77,6 +77,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetMeasurementScale { .. }
         | Edit::RescaleMeasurements { .. }
         | Edit::SetCutouts { .. }
+        | Edit::ReshapeArea { .. }
         | Edit::SetLayer { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
@@ -688,12 +689,17 @@ fn run_on_layer(doc: &mut pdfcraft_cos::Document, layer: &str, edit: &Edit, cx: 
     Ok(())
 }
 
-/// Give an annotation other corners. A measured area is worked out again from them.
-fn reshape(doc: &mut pdfcraft_cos::Document, page: usize, index: usize, points: &[[f64; 2]], cx: &mut EditCtx) -> Result<(), EditError> {
-    if measure::reshape::is_shaped(doc, page, index) {
-        measure::reshape::set_outline(doc, page, index, points, &cx.meta())?;
-    } else {
-        pdfcraft_annot::set_points(doc, page, index, points, &cx.meta())?;
+/// Give an annotation other corners. A measured area is worked out again from them, and from those of its cut-outs.
+fn reshape(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+    match edit {
+        Edit::ReshapeArea { page, index, points, cutouts } => {
+            measure::reshape::set_outline(doc, *page, *index, points, Some(cutouts), &cx.meta())?;
+        }
+        Edit::ReshapeAnnotation { page, index, points } if measure::reshape::is_shaped(doc, *page, *index) => {
+            measure::reshape::set_outline(doc, *page, *index, points, None, &cx.meta())?;
+        }
+        Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
+        _ => {}
     }
     Ok(())
 }
@@ -938,7 +944,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
         Edit::MoveAnnotation { page, index, dx, dy } => pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
-        Edit::ReshapeAnnotation { page, index, points } => reshape(doc, *page, *index, points, cx)?,
+        Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => reshape(doc, edit, cx)?,
         Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
         Edit::SetMarkupRange { page, index, quads } => pdfcraft_annot::set_quads(doc, *page, *index, quads, &cx.meta())?,
         Edit::ResizeAnnotation { page, index, rect } => pdfcraft_annot::set_rect(doc, *page, *index, *rect, &cx.meta())?,
