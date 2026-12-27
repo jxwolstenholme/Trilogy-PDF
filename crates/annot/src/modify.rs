@@ -1400,7 +1400,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
 }
 
 /// [`set_style`] on one annotation.
-fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
+pub(crate) fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
     check_style(doc, &d, &change)?;
     let StyleChange { color, opacity, width, endings } = change;

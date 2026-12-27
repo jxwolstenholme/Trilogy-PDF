@@ -665,6 +665,9 @@ fn coordinates(g: &Dict) -> usize {
     g.get(b"Points").and_then(Object::as_array).map_or(4, Vec::len)
 }
 
+#[path = "groups_carry.rs"]
+mod carry;
+pub use carry::{Carried, carry};
 #[path = "groups_geometry.rs"]
 mod geometry;
 use geometry::{Fitting, geometry, has_shape};
