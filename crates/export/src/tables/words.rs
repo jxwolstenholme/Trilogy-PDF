@@ -1,6 +1,6 @@
 //! A page's words, text lines and ruled lines, in the frame its text reads in.
 
-use super::value::is_figure;
+use super::value::{is_amount, is_figure, is_marked, is_sign, set_off};
 use super::{Glyph, PageInput};
 
 pub(super) type Rect = [f64; 4];
@@ -59,6 +59,17 @@ impl Turn {
     pub(super) fn into_frame(self, r: &Rect) -> Rect {
         let (a, b) = (self.point([r[0], r[1]]), self.point([r[2], r[3]]));
         [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+    }
+
+    /// Whether the text runs up or down the page.
+    pub(super) fn sideways(self) -> bool {
+        self.0 % 2 == 1
+    }
+
+    /// Between a place along the text on the page (its x, or its y when sideways) and the
+    /// frame's x: the same step both ways.
+    pub(super) fn along(self, v: f64) -> f64 {
+        if self.0 >= 2 { -v } else { v }
     }
 
     /// The inverse of [`Turn::into_frame`].
@@ -156,18 +167,61 @@ fn merged(mut pieces: Vec<Rule>) -> Vec<Rule> {
     out
 }
 
+/// `text` as the mark it is when it is small digits set above or below the foot of what stands
+/// beside it, whose tallest letter is `beside`.
+fn as_mark(text: &str, r: &Rect, beside: &Rect) -> Option<String> {
+    const SMALL: f64 = 0.8;
+    const OFF: f64 = 0.15;
+    let h = beside[3] - beside[1];
+    let off = centre(beside)[1] - centre(r)[1];
+    (r[3] - r[1] <= SMALL * h && off.abs() > OFF * h).then(|| set_off(text, off > 0.0)).flatten()
+}
+
+/// `word`, whose letters are `letters`, in two where a line of `parts` goes between two figures
+/// of it that touch.
+fn parted(word: Word, letters: &[(String, Rect)], parts: &[f64]) -> Vec<Word> {
+    for x in parts {
+        let k = letters.partition_point(|(_, r)| centre(r)[0] < *x);
+        let (Some(a), Some(b)) = (letters.get(..k), letters.get(k..)) else { continue };
+        let piece = |l: &[(String, Rect)]| {
+            let rect = l.iter().map(|(_, r)| *r).reduce(|a, b| join(&a, &b))?;
+            Some(Word { text: l.iter().map(|(t, _)| t.as_str()).collect(), rect })
+        };
+        if let (Some(p), Some(q)) = (piece(a), piece(b))
+            && is_figure(&p.text)
+            && is_figure(&q.text)
+        {
+            let mut out = vec![p];
+            out.extend(parted(q, b, parts));
+            return out;
+        }
+    }
+    vec![word]
+}
+
 /// The page's words. A word that runs across a ruled vertical line is two: figures set tight
-/// against a cell's edge can touch the next cell's.
-pub(super) fn words(input: &PageInput, turn: Turn, vertical: &[Rule]) -> Vec<Word> {
+/// against a cell's edge can touch the next cell's. So are two figures that touch at one of
+/// `parts`, where the person parts the columns. A small raised digit after a figure (a note's
+/// mark) is kept as a raised one: `125` with a raised 1 is `125¹`, not 1251.
+pub(super) fn words(input: &PageInput, turn: Turn, vertical: &[Rule], parts: &[f64]) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
     let mut current: Option<Word> = None;
+    // The box of the word's tallest letter, and its letters when they may be parted.
+    let mut tallest: Rect = [0.0; 4];
+    let mut letters: Vec<(String, Rect)> = Vec::new();
+    let mut close = |w: Option<Word>, letters: &mut Vec<(String, Rect)>| {
+        if let Some(w) = w {
+            out.extend(parted(w, letters, parts));
+        }
+        letters.clear();
+    };
     let mut last: Rect = [0.0; 4];
     let mut lines: Vec<Rule> = vertical.to_vec();
     lines.sort_by(|a, b| a.at.total_cmp(&b.at));
     for g in &input.glyphs {
         let rect = turn.into_frame(&g.rect);
         if g.text.trim().is_empty() || !rect.iter().all(|v| v.is_finite()) {
-            out.extend(current.take());
+            close(current.take(), &mut letters);
             continue;
         }
         let ruled_off = || {
@@ -176,16 +230,40 @@ pub(super) fn words(input: &PageInput, turn: Turn, vertical: &[Rule]) -> Vec<Wor
             let k = lines.partition_point(|l| l.at <= lo);
             lines.iter().skip(k).take_while(|l| l.at < hi).any(|l| l.from <= b[1] && b[1] <= l.to)
         };
+        let text = g.text.trim();
+        let height = |r: &Rect| r[3] - r[1];
+        let beside = rect[0] - last[2] < 0.3 * height(&tallest) && rect[0] > tallest[0] - height(&tallest);
         match &mut current {
-            Some(w) if !g.starts_word && !ruled_off() => {
-                w.text.push_str(g.text.trim());
-                w.rect = join(&w.rect, &rect);
+            Some(w) if beside && (is_figure(&w.text) || is_marked(&w.text)) && as_mark(text, &rect, &tallest).is_some() && !ruled_off() => {
+                w.text.push_str(&as_mark(text, &rect, &tallest).unwrap_or_default());
+                w.rect[2] = w.rect[2].max(rect[2]);
             }
-            _ => out.extend(current.replace(Word { text: g.text.trim().to_string(), rect })),
+            Some(w) if !g.starts_word && !ruled_off() => {
+                // The mark can stand before its figure too.
+                if text.starts_with(|c: char| c.is_ascii_digit() || c == '£')
+                    && let Some(mark) = as_mark(&w.text, &tallest, &rect)
+                {
+                    w.text = mark;
+                }
+                w.text.push_str(text);
+                w.rect = join(&w.rect, &rect);
+                if height(&rect) > height(&tallest) {
+                    tallest = rect;
+                }
+            }
+            _ => {
+                close(current.replace(Word { text: text.to_string(), rect }), &mut letters);
+                tallest = rect;
+            }
+        }
+        if !parts.is_empty() {
+            let on = letters.iter().map(|l| l.0.len()).sum::<usize>();
+            let new = current.as_ref().and_then(|w| w.text.get(on..)).unwrap_or(text);
+            letters.push((new.to_string(), rect));
         }
         last = rect;
     }
-    out.extend(current);
+    close(current, &mut letters);
     out
 }
 
@@ -257,9 +335,8 @@ const FIGURE_GAP: f64 = 0.34;
 /// Between a text and an amount or a date, wider than any space in a sentence that isn't stretched.
 const AMOUNT_GAP: f64 = 0.45;
 
-/// A currency sign or bracket that belongs to the figure after it.
-pub(super) fn is_sign(text: &str) -> bool {
-    matches!(text, "£" | "€" | "$" | "£(" | "(£" | "-£" | "£-" | "(")
+fn is_dash(text: &str) -> bool {
+    matches!(text, "-" | "–" | "—")
 }
 
 /// `line` cut where a gap or a ruled line parts it. A currency sign stays with the figure it
@@ -277,11 +354,13 @@ pub(super) fn chunks(words: &[Word], line: &[usize], parted: impl Fn(usize, usiz
             let h = words.get(p).map_or(w.height(), |p| p.height().min(w.height()));
             let sign = is_sign(&c.text) && w.text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '(' | '-'));
             let least = match (is_figure(&c.text), is_figure(&w.text)) {
+                // However near, `48,500,000 39,250,000` is two.
+                (true, true) if (is_amount(&c.text) || is_amount(&w.text)) && !is_dash(&c.text) && !is_dash(&w.text) => 0.0,
                 (true, true) => FIGURE_GAP,
                 (false, true) if w.text.len() > 3 => AMOUNT_GAP,
                 _ => CELL_GAP,
             };
-            sign || gap < least * h
+            sign || (least > 0.0 && gap < least * h)
         });
         match out.last_mut().filter(|_| joins) {
             Some(c) => {

@@ -105,20 +105,137 @@ pub(crate) fn number(text: &str) -> Option<Number> {
     Some(Number { value: if negative { -value } else { value }, format, unsure: brackets && bare })
 }
 
+/// The raised and lowered digits, nought to nine.
+const RAISED: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+const LOWERED: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+
+/// `digits` as raised (or lowered) ones; `None` when it has anything else in it.
+pub(super) fn set_off(digits: &str, raised: bool) -> Option<String> {
+    let list = if raised { &RAISED } else { &LOWERED };
+    digits.chars().map(|c| list.get(c.to_digit(10)? as usize).copied()).collect()
+}
+
+/// `text` without the raised or lowered digits at its ends.
+fn without_marks(text: &str) -> &str {
+    text.trim().trim_matches(|c| RAISED.contains(&c) || LOWERED.contains(&c)).trim()
+}
+
+/// Whether `text` is a figure with a mark on it (`125¹`), which is not the number alone.
+pub(crate) fn is_marked(text: &str) -> bool {
+    let bare = without_marks(text);
+    bare.len() < text.trim().len() && number(bare).is_some()
+}
+
+/// Whether `text` is one amount and a word or two, a column's text run into it or its unit.
+pub(crate) fn is_worded(text: &str) -> bool {
+    const WORDS: usize = 4;
+    let words: Vec<&str> = text.split_whitespace().filter(|t| !is_sign(t)).collect();
+    let figures = words.iter().filter(|t| is_figure(t)).count();
+    let amounts = words.iter().filter(|t| is_amount(t) && !is_date(t)).count();
+    (2..=WORDS).contains(&words.len()) && figures == 1 && amounts == 1
+}
+
+/// Whether `text` is nothing but two or more figures, or figures run together: the sign of
+/// columns or rows that were not told apart.
+pub(crate) fn is_crowded(text: &str) -> bool {
+    let (mut figures, mut others) = (0usize, false);
+    for t in text.split_whitespace().filter(|t| !is_sign(t)) {
+        let run_together = || {
+            t.contains(',') && t.bytes().filter(u8::is_ascii_digit).count() > 4 && t.chars().all(|c| c.is_ascii_digit() || ",.£€$()%-".contains(c))
+        };
+        if is_figure(t) {
+            figures += 1;
+        } else if run_together() {
+            figures += 2;
+        } else {
+            others = true;
+        }
+    }
+    figures > 1 && !others
+}
+
+/// A currency sign or bracket that belongs to the figure after it.
+pub(super) fn is_sign(text: &str) -> bool {
+    matches!(text, "£" | "€" | "$" | "£(" | "(£" | "-£" | "£-" | "(")
+}
+
+/// A figure that says by itself it is a whole amount or date, not one part of a longer text
+/// (`1` in `1 March`, `250` in `1 250 000`).
+pub(super) fn is_amount(text: &str) -> bool {
+    is_figure(text) && text.contains(|c: char| ",.%£€$(/".contains(c)) && text.contains(|c: char| c.is_ascii_digit())
+}
+
 /// A date in figures (`01/02/2024`, `1.2.24`, `2024-02-01`), for telling a row of data from a
 /// heading. It stays text.
 fn is_date(text: &str) -> bool {
     let t = text.trim();
     ['/', '.', '-'].into_iter().any(|sep| {
         let parts: Vec<&str> = t.split(sep).collect();
-        parts.len() == 3 && parts.iter().all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+        parts.len() == 3 && parts.iter().all(|p| matches!(p.len(), 1 | 2 | 4) && p.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+/// What a cell's text says as a date.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Dated {
+    /// Not a date.
+    No,
+    /// It reads as one, but which day it is can't be told for sure: a year of two figures, no
+    /// day or no year, a day the month doesn't have.
+    Unclear,
+    /// The number Excel keeps for it.
+    Day(f64),
+}
+
+/// `text` as a UK date, day before month: `25/12/2026`, `25.12.2026`, `25 December 2026`,
+/// `25th Dec 2026`. `2026-12-25` is read too, as it can mean nothing else.
+pub(crate) fn dated(text: &str) -> Dated {
+    let t = text.trim();
+    let whole = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<u32>().ok()).flatten();
+    let day = |y: Option<u32>, m: Option<u32>, d: Option<u32>| {
+        let date = y.zip(m).zip(d).and_then(|((y, m), d)| chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, m, d));
+        date.and_then(crate::xlsx::day).map_or(Dated::Unclear, Dated::Day)
+    };
+    if is_date(t) {
+        let parts: Vec<&str> = t.split(['/', '.', '-']).collect();
+        return match parts.as_slice() {
+            [d, m, y] if y.len() == 4 && d.len() <= 2 && m.len() <= 2 => day(whole(y), whole(m), whole(d)),
+            [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 && t.contains('-') => day(whole(y), whole(m), whole(d)),
+            _ => Dated::Unclear,
+        };
+    }
+    let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || matches!(c, '-' | ',' | '/')).filter(|w| !w.is_empty()).collect();
+    let month = |w: &str| {
+        const MONTHS: [&str; 12] =
+            ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+        let w = w.trim_end_matches('.').to_lowercase();
+        let k = MONTHS.iter().position(|m| *m == w || (m.get(..3) == Some(w.as_str())) || w == "sept" && *m == "september")?;
+        u32::try_from(k + 1).ok()
+    };
+    let ordinal = |w: &str| {
+        let low = w.to_lowercase();
+        whole(["st", "nd", "rd", "th"].iter().find_map(|e| low.strip_suffix(e)).unwrap_or(&low)).filter(|_| w.len() <= 4)
+    };
+    match words.as_slice() {
+        [d, m, y] if month(m).is_some() && ordinal(d).is_some() && whole(y).is_some() => {
+            if y.len() == 4 {
+                day(whole(y), month(m), ordinal(d))
+            } else {
+                Dated::Unclear
+            }
+        }
+        [a, b] if (month(a).is_some() && whole(b).is_some()) || (month(b).is_some() && ordinal(a).is_some()) => Dated::Unclear,
+        // Two or more dates, one under the other.
+        several if several.len() > 1 && t.split_whitespace().all(is_date) => Dated::Unclear,
+        _ => Dated::No,
+    }
 }
 
 /// Whether `text` is one whole figure, as opposed to words: a number, a date, or the dash that
 /// stands for nothing.
 pub(crate) fn is_figure(text: &str) -> bool {
-    number(text).is_some() || is_date(text) || matches!(text.trim(), "-" | "–" | "—" | "£ -" | "£-")
+    let bare = without_marks(text);
+    number(bare).is_some() || is_date(bare) || matches!(bare, "-" | "–" | "—" | "£ -" | "£-")
 }
 
 /// Four digits that read as a year, which a heading can hold.
@@ -133,12 +250,34 @@ fn is_padded_code(text: &str) -> bool {
     t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Whether `texts` are item numbers of one list: `1.1`, `1.2` ... `1.10`, where `1.10` is not
+/// `1.1`. They go up as item numbers do, all the way down, and go from `.9` or lower to `.10`
+/// where numbers would go down; or some have three parts (`1.1.2`).
+fn is_item_list(texts: &[&str]) -> bool {
+    let mut last: Vec<u32> = Vec::new();
+    let (mut tens, mut parts, mut deep) = (false, 0usize, false);
+    for t in texts.iter().map(|t| t.trim()).filter(|t| t.starts_with(|c: char| c.is_ascii_digit())) {
+        let item: Option<Vec<u32>> = t.split('.').map(|p| if p.len() > 3 { None } else { p.parse().ok() }).collect();
+        let Some(item) = item else { return false };
+        if item <= last {
+            return false;
+        }
+        let under_one = |a: &[u32], b: &[u32]| a.len() == b.len() && a.split_last().zip(b.split_last()).is_some_and(|(a, b)| a.1 == b.1);
+        tens |= item.len() > 1 && item.last() == Some(&10) && under_one(&last, &item) && last.last().is_some_and(|n| *n < 10);
+        parts += usize::from(item.len() > 1);
+        deep |= item.len() > 2;
+        last = item;
+    }
+    parts > 2 && (tens || deep)
+}
+
 /// One column's cells, from its texts below the heading: numbers where they are clearly numbers.
 /// The column settles what a cell alone does not: whole numbers beside codes such as `007` are
 /// codes too, and `(2)` is minus two only among other numbers.
 pub(crate) fn column(texts: &[&str]) -> Vec<Cell> {
     let read: Vec<Option<Number>> = texts.iter().map(|t| number(t)).collect();
     let codes = texts.iter().any(|t| is_padded_code(t));
+    let items = is_item_list(texts);
     let sure = read.iter().flatten().filter(|n| !n.unsure).count();
     let words = texts.iter().zip(&read).filter(|(t, n)| n.is_none() && !t.trim().is_empty() && !is_figure(t)).count();
     texts
@@ -148,6 +287,7 @@ pub(crate) fn column(texts: &[&str]) -> Vec<Cell> {
             _ if t.is_empty() => Cell::Empty,
             Some(n) if n.unsure && !(sure > 0 && sure >= words) => Cell::text(*t),
             Some(n) if codes && n.format == NumberFormat::plain() => Cell::text(*t),
+            Some(n) if items && n.format.unit == Unit::Plain => Cell::text(*t),
             Some(n) => Cell::Number(n.value, n.format),
             None => Cell::text(*t),
         })
@@ -274,6 +414,22 @@ mod tests {
         let digits = |t: &str| t.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect::<String>();
         for t in ["£1,250,000", "1250", "12.50%", "(3,400.10)", "-0.005", "29.0%", "0.1%", "100,000", "1.10", "33.333%", "£87,654,321.09"] {
             assert_eq!(shown(t), digits(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn uk_dates_are_read_day_first_and_doubtful_ones_are_not() {
+        // 1 February 2027 and 25 December 2026, as Excel counts days.
+        let (february, christmas) = (46_419.0, 46_381.0);
+        for t in ["01/02/2027", "1.2.2027", "1-2-2027", "2027-02-01", "1 February 2027", "1st Feb 2027", "1-Feb-2027", " 1 FEBRUARY 2027 "] {
+            assert_eq!(dated(t), Dated::Day(february), "{t}");
+        }
+        assert_eq!(dated("25th December 2026"), Dated::Day(christmas));
+        for t in ["12/31/2026", "31/02/2026", "1.3.27", "25 Dec 26", "Dec 2030", "Mar-27", "1 March", "25/12/1066", "25/12/2026 25/12/2028"] {
+            assert_eq!(dated(t), Dated::Unclear, "{t}");
+        }
+        for t in ["", "1.1", "12/3", "10 years from 25/12/2016", "Q1 2027", "Rolling", "May", "Mayfair 12", "020 7946 0000", "1,250", "March House"] {
+            assert_eq!(dated(t), Dated::No, "{t}");
         }
     }
 

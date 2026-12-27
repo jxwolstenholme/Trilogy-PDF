@@ -13,9 +13,11 @@ mod value;
 mod words;
 
 #[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
 mod tests;
 
-pub use sheets::{Joined, joined, sheets};
+pub use sheets::{Dates, Joined, joined, sheets, sheets_with};
 
 use grid::{Frame, Grid, build};
 use words::{Line, RULE_TOL, Rect, Rule, Turn, Word, centre, chunks, holds, join, rules, text_lines, typical_height, words};
@@ -43,7 +45,7 @@ pub struct PageInput {
 }
 
 /// A table read from a page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
     /// 0-based.
     pub page: usize,
@@ -51,19 +53,59 @@ pub struct Table {
     pub rect: [f64; 4],
     /// Where each column's text starts and ends, along the text.
     pub columns: Vec<[f64; 2]>,
+    /// Where its columns part, for [`take_at`]: on the page, across it or, when `sideways`, down it.
+    pub parts: Vec<f64>,
+    /// The text runs up or down the page.
+    pub sideways: bool,
     /// Each row has a text for every column, empty where the cell is.
     pub rows: Vec<Vec<String>>,
     /// How many of the first rows are headings.
     pub headings: usize,
+    /// The lines of text above it on the page, nearest first: its title and the page's heading.
+    pub above: Vec<String>,
+    /// Lines with figures close above or below it that are in no table.
+    pub left_out: usize,
+}
+
+impl Table {
+    /// How many cells hold two or more figures: columns or rows that could not be told apart.
+    pub fn crowded(&self) -> usize {
+        self.rows.iter().flatten().filter(|t| value::is_crowded(t)).count()
+    }
+
+    /// How many cells hold a figure that stays text for a raised mark (`125¹`) or a word
+    /// (`£50 pa`) beside it, so that it is in no sum.
+    pub fn marked(&self) -> usize {
+        self.rows.iter().skip(self.headings).flat_map(|r| r.iter().skip(1)).filter(|t| value::is_marked(t) || value::is_worded(t)).count()
+    }
+}
+
+/// Whether `text` holds figures that go in the workbook as text: with a mark or a word, or more
+/// than one.
+pub fn stays_text(text: &str) -> bool {
+    value::is_crowded(text) || value::is_marked(text) || value::is_worded(text)
 }
 
 /// The tables of a page, top to bottom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageTables {
+    /// 0-based.
+    pub page: usize,
     pub tables: Vec<Table>,
     /// The page has too many words or lines (a dense drawing) for all of them to be looked at,
     /// so a table may have been missed.
     pub partly_read: bool,
+    /// The lines with figures in no table, above all the tables: see [`rest_of`].
+    pub top: Vec<LooseLine>,
+}
+
+/// A line of text in no table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LooseLine {
+    /// On the page.
+    pub rect: [f64; 4],
+    /// Its pieces and where they are, along the text.
+    pieces: Vec<([f64; 4], String)>,
 }
 
 /// More words than this and the page is not looked at.
@@ -72,6 +114,8 @@ const MAX_WORDS: usize = 100_000;
 const MAX_FRAMES: usize = 2_000;
 /// The most words and ruled cells read over all the boxes of one page, which can be nested.
 const MAX_WORK: usize = 1_000_000;
+/// The most places columns can be parted at by hand.
+const MAX_PARTS: usize = 1_000;
 /// The most tables one page gives.
 const MAX_TABLES: usize = 500;
 /// The most tests of whether two lines meet.
@@ -81,14 +125,13 @@ const MAX_CROSSINGS: usize = 40_000_000;
 pub fn find(page: usize, input: &PageInput) -> PageTables {
     let turn = Turn::of(&input.glyphs);
     let lines = rules(input, turn);
-    let words = words(input, turn, &lines.vertical);
+    let words = words(input, turn, &lines.vertical, &[]);
     if words.len() > MAX_WORDS {
-        return PageTables { tables: Vec::new(), partly_read: true };
+        return PageTables { page, partly_read: true, ..PageTables::default() };
     }
     let index = Index::new(&words);
     let mut used = vec![false; words.len()];
     let mut grids: Vec<Grid> = Vec::new();
-
     let (frames, mut complete) = frames(&lines.horizontal, &lines.vertical, &words, &index);
     let mut work = 0;
     let mut found: Vec<(usize, Vec<usize>, Grid)> = frames
@@ -118,32 +161,97 @@ pub fn find(page: usize, input: &PageInput) -> PageTables {
         if at.iter().any(|&i| used.get(i).copied().unwrap_or(true)) {
             continue;
         }
-        for i in at {
-            if let Some(u) = used.get_mut(i) {
-                *u = true;
-            }
-        }
+        claim(&mut used, &at);
         grids.push(grid);
     }
 
     let rest: Vec<usize> = (0..words.len()).filter(|i| !used.get(*i).copied().unwrap_or(true)).collect();
-    grids.extend(spaced(&words, &rest));
+    for (at, grid) in spaced(&words, &rest) {
+        claim(&mut used, &at);
+        grids.push(grid);
+    }
     grids.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
     let partly_read = lines.too_many || !complete || grids.len() > MAX_TABLES;
     grids.truncate(MAX_TABLES);
-    PageTables { tables: grids.into_iter().map(|g| table(page, turn, g)).collect(), partly_read }
+    let rest: Vec<usize> = (0..words.len()).filter(|i| !used.get(*i).copied().unwrap_or(true)).collect();
+    let rest = text_lines(&words, &rest);
+    let mut tables: Vec<Table> = grids.into_iter().map(|g| table(page, turn, g)).collect();
+    let top = beside_tables(&words, &rest, turn, &mut tables);
+    PageTables { page, tables, partly_read, top }
+}
+
+/// Marks the words `at` as in a table.
+fn claim(used: &mut [bool], at: &[usize]) {
+    for i in at {
+        if let Some(u) = used.get_mut(*i) {
+            *u = true;
+        }
+    }
+}
+
+/// Tells each table the lines of text above it and how many lines with figures near it are in
+/// no table. Gives the lines with figures above all the tables.
+fn beside_tables(words: &[Word], rest: &[Line], turn: Turn, tables: &mut [Table]) -> Vec<LooseLine> {
+    /// The most lines looked at for a title.
+    const ABOVE: usize = 8;
+    /// How far off a line can be and still look like the table's, in letter heights.
+    const NEAR: f64 = 14.0;
+    const MOST_AT_TOP: usize = 40;
+    let boxes: Vec<Rect> = tables.iter().map(|t| turn.into_frame(&t.rect)).collect();
+    let first = boxes.iter().map(|b| b[1]).fold(f64::INFINITY, f64::min);
+    let text = |l: &Line| l.words.iter().filter_map(|&i| words.get(i)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    for (t, b) in tables.iter_mut().zip(&boxes) {
+        let end = rest.partition_point(|l| centre(&l.rect)[1] < b[1]);
+        t.above = rest.get(..end).unwrap_or_default().iter().rev().take(ABOVE).map(text).collect();
+    }
+    let mut top = Vec::new();
+    for l in rest {
+        let pieces = chunks(words, &l.words, |_, _| false);
+        let h = l.rect[3] - l.rect[1];
+        // One figure alone, as a total with no name, counts when it lines up with a column.
+        let lined_up = |t: &Table| match pieces.as_slice() {
+            [p] => value::is_amount(&p.text) && fits(&[(&p.rect, p.text.as_str())], &t.columns, h).is_some(),
+            _ => pieces.iter().any(|p| value::is_figure(&p.text)),
+        };
+        let from = |b: &Rect| (b[1] - l.rect[3]).max(l.rect[1] - b[3]);
+        let held: Vec<bool> = tables.iter().map(lined_up).collect();
+        let near =
+            boxes.iter().enumerate().filter(|(i, b)| from(b) <= NEAR * h && l.rect[0] < b[2] && b[0] < l.rect[2] && held.get(*i) == Some(&true));
+        if let Some(t) = near.min_by(|a, b| from(a.1).total_cmp(&from(b.1))).and_then(|(i, _)| tables.get_mut(i)) {
+            t.left_out += 1;
+        }
+        if pieces.len() > 1 && pieces.iter().any(|p| value::is_figure(&p.text)) && l.rect[3] <= first && top.len() < MOST_AT_TOP {
+            top.push(LooseLine { rect: turn.onto_page(&l.rect), pieces: pieces.into_iter().map(|p| (p.rect, p.text)).collect() });
+        }
+    }
+    top
 }
 
 /// Everything in `area` of `page` as one table; `None` when there is no text in it.
 pub fn take(page: usize, input: &PageInput, area: [f64; 4]) -> Option<Table> {
+    taken(page, input, area, None)
+}
+
+/// As [`take`], with the columns parted where the person says and nowhere else: places on the
+/// page as [`Table::parts`] gives them, in any order. Those outside `area` do nothing.
+pub fn take_at(page: usize, input: &PageInput, area: [f64; 4], parts: &[f64]) -> Option<Table> {
+    taken(page, input, area, Some(parts))
+}
+
+fn taken(page: usize, input: &PageInput, area: [f64; 4], parts: Option<&[f64]>) -> Option<Table> {
     let turn = Turn::of(&input.glyphs);
     let area = turn.into_frame(&area);
-    let lines = rules(input, turn);
-    let words = words(input, turn, &lines.vertical);
+    let mut lines = rules(input, turn);
+    let parts: Option<Vec<f64>> = parts.map(|p| p.iter().take(MAX_PARTS).filter(|x| x.is_finite()).map(|x| turn.along(*x)).collect());
+    let words = words(input, turn, &lines.vertical, parts.as_deref().unwrap_or_default());
     let index = Index::new(&words);
     let at = index.within(&words, &area);
     if at.is_empty() || at.len() > MAX_WORDS {
         return None;
+    }
+    let text = bounds(&words, &at)?;
+    if parts.is_some() {
+        lines.vertical.clear();
     }
     let clip = |r: &Rule, level: usize, along: usize| -> Option<Rule> {
         let inside = area[level] - RULE_TOL <= r.at && r.at <= area[level + 2] + RULE_TOL;
@@ -152,7 +260,14 @@ pub fn take(page: usize, input: &PageInput, area: [f64; 4]) -> Option<Table> {
     };
     let horizontal: Vec<Rule> = lines.horizontal.iter().filter_map(|r| clip(r, 1, 0)).collect();
     let vertical: Vec<Rule> = lines.vertical.iter().filter_map(|r| clip(r, 0, 1)).collect();
-    let text = bounds(&words, &at)?;
+    if let Some(parts) = parts {
+        // The lines across that go most of the way still part the rows.
+        let wide = text[2] - text[0];
+        let across: Vec<Rule> = horizontal.into_iter().filter(|r| r.to.min(text[2]) - r.from.max(text[0]) >= 0.8 * wide).collect();
+        let frame = if across.len() > 2 { Frame::ruled(&across, &[], text) } else { None };
+        let frame = frame.unwrap_or_else(|| Frame::open(text)).parted_at(&parts);
+        return Some(table(page, turn, build(&words, &at, &frame)));
+    }
     let (frames, _) = frames(&horizontal, &vertical, &words, &index);
     let frame = frames
         .iter()
@@ -164,8 +279,82 @@ pub fn take(page: usize, input: &PageInput, area: [f64; 4]) -> Option<Table> {
     Some(table(page, turn, build(&words, &at, &frame)))
 }
 
+/// The words in `area`, at most `most`, with their boxes on the page.
+pub fn words_in(input: &PageInput, area: [f64; 4], most: usize) -> Vec<([f64; 4], String)> {
+    let turn = Turn::of(&input.glyphs);
+    let words = words(input, turn, &rules(input, turn).vertical, &[]);
+    words.into_iter().map(|w| (turn.onto_page(&w.rect), w.text)).filter(|(r, _)| holds(&area, centre(r))).take(most).collect()
+}
+
+/// The lines at the top of `next` that carry on `last`, the last table of the page before, as a
+/// table of the same columns: a total alone on the last page. `None` when the first line with
+/// figures there does not line up with the columns.
+pub fn rest_of(last: &Table, next: &PageTables) -> Option<Table> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rect: Option<Rect> = None;
+    if next.page != last.page + 1 {
+        return None;
+    }
+    for l in &next.top {
+        let h = l.pieces.iter().map(|(r, _)| r[3] - r[1]).fold(0.0, f64::max);
+        let pieces: Vec<(&Rect, &str)> = l.pieces.iter().map(|(r, t)| (r, t.as_str())).collect();
+        let Some(at) = fits(&pieces, &last.columns, h) else { break };
+        let mut row = vec![String::new(); last.columns.len()];
+        for (c, (_, t)) in at.into_iter().zip(&l.pieces) {
+            if let Some(cell) = row.get_mut(c) {
+                cell.clone_from(t);
+            }
+        }
+        rows.push(row);
+        rect = Some(rect.map_or(l.rect, |r| join(&r, &l.rect)));
+    }
+    let rect = rect?;
+    Some(Table {
+        page: next.page,
+        rect,
+        columns: last.columns.clone(),
+        parts: last.parts.clone(),
+        sideways: last.sideways,
+        above: last.above.clone(),
+        rows,
+        ..Table::default()
+    })
+}
+
+/// The columns the pieces of a line with figures go in, one each, when every figure begins,
+/// ends or is centred where the text of its column does and every other text is in a column.
+fn fits(pieces: &[(&Rect, &str)], columns: &[[f64; 2]], h: f64) -> Option<Vec<usize>> {
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.6 * h;
+    let mut out: Vec<usize> = Vec::new();
+    let mut figures = false;
+    for (r, text) in pieces {
+        let figure = value::is_figure(text);
+        figures |= figure;
+        let shared = |c: &[f64; 2]| r[2].min(c[1]) - r[0].max(c[0]);
+        let (i, c) = columns.iter().enumerate().max_by(|a, b| shared(a.1).total_cmp(&shared(b.1)))?;
+        let lined_up = near(r[0], c[0]) || near(r[2], c[1]) || near(r[0] + r[2], c[0] + c[1]);
+        let crosses =
+            columns.get(i + 1).is_some_and(|n| r[2] > n[0] + h) || i.checked_sub(1).and_then(|k| columns.get(k)).is_some_and(|p| r[0] < p[1] - h);
+        if shared(c) <= 0.0 || crosses || (figure && !lined_up) || out.last().is_some_and(|l| *l >= i) {
+            return None;
+        }
+        out.push(i);
+    }
+    figures.then_some(out)
+}
+
 fn table(page: usize, turn: Turn, grid: Grid) -> Table {
-    Table { page, rect: turn.onto_page(&grid.rect), headings: headings(&grid.rows), columns: grid.columns, rows: grid.rows }
+    let parts = grid.columns.windows(2).filter_map(|w| w.first().zip(w.last())).map(|(a, b)| turn.along((a[1] + b[0]) / 2.0)).collect();
+    Table {
+        page,
+        rect: turn.onto_page(&grid.rect),
+        headings: headings(&grid.rows),
+        columns: grid.columns,
+        parts,
+        sideways: turn.sideways(),
+        rows: grid.rows,
+        ..Table::default()
+    }
 }
 
 /// Whether `row` holds a figure that is not a year (`2024` can head a column).
@@ -181,6 +370,12 @@ fn headings(rows: &[Vec<String>]) -> usize {
         Some(n) => n.min(MOST),
         None => usize::from(rows.len() > 1),
     };
+    // Under a row that names every column, one with a name of its own is not a heading: a
+    // vacant unit's row has no figure in it.
+    let named = |r: &Vec<String>| r.first().is_some_and(|t| !t.is_empty());
+    let rows_above = rows.get(..above).unwrap_or_default();
+    let full = rows_above.iter().position(|r| r.iter().all(|t| !t.is_empty()));
+    let above = full.map_or(above, |f| f + 1 + rows_above.iter().skip(f + 1).take_while(|r| !named(r)).count());
     let sub_heading = |r: &&Vec<String>| r.iter().skip(1).all(String::is_empty);
     let above = rows.get(..above).unwrap_or_default();
     let under = above.iter().rev().take_while(sub_heading).count();
@@ -382,18 +577,24 @@ fn is_spaced_table(grid: &Grid, least: usize) -> bool {
     words as f64 <= most * filled(grid) as f64
 }
 
+/// How far below its table a line that lines up with it can be, in letter heights: a total set
+/// apart by a blank line or two.
+const SET_APART: f64 = 8.0;
+
 /// A ruled table with the lines of text just outside it that fill its columns: headings above
 /// the first line, totals under the last.
 fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize>, grid: Grid) -> (Vec<usize>, Grid) {
+    const MOST_ABOVE: usize = 2;
+    const MOST_BELOW: usize = 12;
     let h = typical_height(words, &at);
     let mut best = (at, grid);
     let mut area = lines.rect;
-    for above in [true, false, true, false] {
-        let near =
-            if above { [area[0] - h, area[1] - 2.2 * h, area[2] + h, area[1]] } else { [area[0] - h, area[3], area[2] + h, area[3] + 2.2 * h] };
-        let outside = index.within(words, &near);
+    let mut longer = |above: bool| -> bool {
+        let far = SET_APART * h + h;
+        let near = if above { [area[0] - h, area[1] - far, area[2] + h, area[1]] } else { [area[0] - h, area[3], area[2] + h, area[3] + far] };
+        let outside: Vec<usize> = index.within(words, &near).into_iter().filter(|i| !best.0.contains(i)).collect();
         let text = text_lines(words, &outside);
-        let Some(line) = (if above { text.last() } else { text.first() }) else { continue };
+        let Some(line) = (if above { text.last() } else { text.first() }) else { return false };
         // The whole text line, so that one that runs on past the table is seen to.
         let whole = index.within(words, &[f64::NEG_INFINITY, line.rect[1], f64::INFINITY, line.rect[3]]);
         let gap = if above { area[1] - line.rect[3] } else { line.rect[1] - area[3] };
@@ -403,33 +604,44 @@ fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize
             .filter(|i| !line.words.contains(i))
             .filter_map(|&i| words.get(i))
             .all(|w| w.rect[2] < area[0] - 3.0 * h || w.rect[0] > area[2] + 3.0 * h);
-        if gap > h || pieces.len() < 2 || pieces.len() > best.1.columns.len() || !apart {
-            continue;
+        let fitting = || fits(&pieces.iter().map(|p| (&p.rect, p.text.as_str())).collect::<Vec<_>>(), &best.1.columns, h).is_some();
+        let near = gap <= h || (!above && gap <= SET_APART * h && fitting());
+        if !near || pieces.len() < 2 || pieces.len() > best.1.columns.len() || !apart {
+            return false;
         }
         let wider = join(&area, &line.rect);
-        let Some(frame) = Frame::ruled(&lines.horizontal, &lines.vertical, wider) else { continue };
+        let Some(frame) = Frame::ruled(&lines.horizontal, &lines.vertical, wider) else { return false };
         let mut at = best.0.clone();
-        at.extend(line.words.iter().filter(|i| !best.0.contains(i)));
+        at.extend(line.words.iter());
         at.sort_unstable();
         let grid = build(words, &at, &frame);
         let first = if above { grid.rows.first() } else { grid.rows.last() };
         let one_each = first.is_some_and(|r| r.iter().filter(|t| !t.is_empty()).count() == pieces.len());
-        if grid.columns.len() == best.1.columns.len() && grid.rows.len() == best.1.rows.len() + 1 && one_each {
+        let good = grid.columns.len() == best.1.columns.len() && grid.rows.len() == best.1.rows.len() + 1 && one_each;
+        if good {
             best = (at, grid);
             area = wider;
+        }
+        good
+    };
+    for (above, most) in [(true, MOST_ABOVE), (false, MOST_BELOW)] {
+        for _ in 0..most {
+            if !longer(above) {
+                break;
+            }
         }
     }
     best
 }
 
-/// The tables lined up by white space among the words `at`.
-fn spaced(words: &[Word], at: &[usize]) -> Vec<Grid> {
+/// The tables lined up by white space among the words `at`, each with its words.
+fn spaced(words: &[Word], at: &[usize]) -> Vec<(Vec<usize>, Grid)> {
     let lines = text_lines(words, at);
     let h = typical_height(words, at);
     let split: Vec<bool> = lines.iter().map(|l| chunks(words, &l.words, |_, _| false).len() > 1).collect();
     let is_split = |i: usize| split.get(i).copied().unwrap_or(false);
     let gap = |i: usize| lines.get(i).zip(lines.get(i + 1)).map_or(f64::INFINITY, |(a, b)| b.rect[1] - a.rect[3]);
-    let mut out = Vec::new();
+    let mut out: Vec<Found> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         if !is_split(i) {
@@ -444,50 +656,209 @@ fn spaced(words: &[Word], at: &[usize]) -> Vec<Grid> {
                 last = j;
             }
         }
-        let from = out.last().map_or(0, |(_, end): &(Grid, usize)| *end);
+        let from = out.last().map_or(0, |(_, r)| r.end);
         look(words, &lines, i..last + 1, from, 0, &mut out);
         i = last + 1;
     }
-    out.into_iter().map(|(g, _)| g).collect()
+    let mut tables = Vec::new();
+    let mut found = out.into_iter().peekable();
+    let mut taken = 0;
+    while let Some((mut grid, mut run)) = found.next() {
+        // Headings set apart from the figures under them.
+        if !grid.rows.iter().any(|r| has_figure(r))
+            && let Some((below, r)) = found.peek()
+            && r.start <= run.end + 1
+            && (run.end - 1..r.start).all(|i| gap(i) <= SET_APART * h)
+            && let Some(whole) = read(words, &lines, &(run.start..r.end))
+            && whole.columns.len() == below.columns.len()
+            && whole.rows.len() >= grid.rows.len() + below.rows.len()
+        {
+            (grid, run) = (whole, run.start..r.end);
+            found.next();
+        }
+        (grid, run) = with_headings_above(words, &lines, &split, grid, run, taken);
+        let (grid, run) = with_what_follows(words, &lines, &split, grid, run);
+        taken = run.end;
+        while found.next_if(|(_, r)| r.start < run.end).is_some() {}
+        let at = words_of(&lines, &run);
+        match side_by_side(words, &at, &grid) {
+            Some(two) => tables.extend(two),
+            None => tables.push((at, grid)),
+        }
+    }
+    tables
+}
+
+/// A table and the text lines it is made of.
+type Found = (Grid, std::ops::Range<usize>);
+
+fn words_of(lines: &[Line], run: &std::ops::Range<usize>) -> Vec<usize> {
+    lines.get(run.clone()).unwrap_or_default().iter().flat_map(|l| l.words.iter().copied()).collect()
+}
+
+fn read(words: &[Word], lines: &[Line], run: &std::ops::Range<usize>) -> Option<Grid> {
+    let at = words_of(lines, run);
+    Some(build(words, &at, &Frame::open(bounds(words, &at)?)))
+}
+
+/// `grid`, the text lines `run`, with the headings of its columns when they stand apart above it,
+/// and the name of its first section between. Lines before `from` are taken.
+fn with_headings_above(words: &[Word], lines: &[Line], split: &[bool], grid: Grid, run: std::ops::Range<usize>, from: usize) -> Found {
+    const MOST: usize = 3;
+    let headed = grid.rows.first().is_some_and(|r| !has_figure(r) && r.iter().filter(|t| !t.is_empty()).count() > 1);
+    let clear = |i: usize| {
+        let (Some(l), Some(below)) = (lines.get(i), lines.get(i + 1)) else { return f64::INFINITY };
+        (below.rect[1] - l.rect[3]) / (l.rect[3] - l.rect[1]).max(0.1)
+    };
+    // The line of headings nearest above, past one single text at most.
+    let last = (from..run.start).rev().take(2).find(|i| split.get(*i).copied().unwrap_or(false));
+    let Some(last) = last.filter(|l| !headed && (*l..run.start).all(|i| clear(i) <= SET_APART)) else { return (grid, run) };
+    let plain = |i: &usize| {
+        split.get(*i).copied().unwrap_or(false)
+            && lines
+                .get(*i)
+                .is_some_and(|l| !chunks(words, &l.words, |_, _| false).iter().any(|c| value::is_figure(&c.text) && !value::is_year(&c.text)))
+    };
+    let first = (from..=last).rev().take(MOST).take_while(|i| plain(i) && (*i == last || clear(*i) <= 1.5)).last();
+    let Some(longer) = first.map(|f| f..run.end) else { return (grid, run) };
+    match read(words, lines, &longer).filter(|g| g.columns.len() == grid.columns.len() && g.rows.len() > grid.rows.len()) {
+        Some(g) => (g, longer),
+        None => (grid, run),
+    }
+}
+
+/// `grid`, the text lines `run`, with the lines after it that go on in the same columns past a
+/// blank line or two: a total, or a section under a heading of its own.
+fn with_what_follows(words: &[Word], lines: &[Line], split: &[bool], grid: Grid, run: std::ops::Range<usize>) -> Found {
+    /// Lines of one text there can be before the next line with figures.
+    const SINGLE: usize = 3;
+    let mut end = run.end;
+    let left = grid.columns.first().map_or(0.0, |c| c[0]);
+    loop {
+        let mut k = end;
+        // Section headings, set over the names.
+        let goes_on = loop {
+            let (Some(l), Some(above)) = (lines.get(k), k.checked_sub(1).and_then(|p| lines.get(p))) else { break false };
+            let h = l.rect[3] - l.rect[1];
+            if l.rect[1] - above.rect[3] > SET_APART * h || k - end > SINGLE {
+                break false;
+            }
+            if split.get(k).copied().unwrap_or(false) {
+                let pieces = chunks(words, &l.words, |_, _| false);
+                break fits(&pieces.iter().map(|p| (&p.rect, p.text.as_str())).collect::<Vec<_>>(), &grid.columns, h).is_some();
+            }
+            let over_names = (l.rect[0] - left).abs() <= 2.5 * h && grid.columns.get(1).is_some_and(|c| l.rect[2] <= c[1]);
+            if !over_names {
+                break false;
+            }
+            k += 1;
+        };
+        if !goes_on {
+            break;
+        }
+        end = k + 1;
+    }
+    if end > run.end {
+        let longer = run.start..end;
+        if let Some(g) = read(words, lines, &longer).filter(|g| g.columns.len() == grid.columns.len() && g.rows.len() > grid.rows.len()) {
+            return with_single_below(words, lines, g, longer);
+        }
+    }
+    (grid, run)
+}
+
+/// `grid`, whose words are `at`, as the two tables it is when a gutter far wider than the others
+/// parts it, each side has names and figures of its own, and one side has rows the other has not.
+fn side_by_side(words: &[Word], at: &[usize], grid: &Grid) -> Option<[(Vec<usize>, Grid); 2]> {
+    const WIDE: f64 = 8.0;
+    const WIDER: f64 = 2.5;
+    let h = typical_height(words, at);
+    let mut gaps: Vec<(f64, f64)> =
+        grid.columns.windows(2).filter_map(|w| w.first().zip(w.last())).map(|(a, b)| (b[0] - a[1], (a[1] + b[0]) / 2.0)).collect();
+    let k = gaps.iter().enumerate().max_by(|a, b| a.1.0.total_cmp(&b.1.0))?.0;
+    let (widest, middle) = gaps.swap_remove(k);
+    if k == 0 || k + 3 > grid.columns.len() || widest < WIDE * h || gaps.iter().any(|g| g.0 * WIDER > widest) {
+        return None;
+    }
+    let (left, right): (Vec<usize>, Vec<usize>) = at.iter().partition(|&&i| words.get(i).is_some_and(|w| centre(&w.rect)[0] < middle));
+    let side = |at: Vec<usize>| -> Option<(Vec<usize>, Grid)> {
+        let g = build(words, &at, &Frame::open(bounds(words, &at)?));
+        // Names first: text, or whole numbers as years and unit numbers are.
+        let body = || g.rows.iter().skip(1).filter_map(|r| r.first()).filter(|t| !t.is_empty());
+        let named = body().count() > 1 && body().all(|t| !value::is_amount(t));
+        let own = g.rows.iter().skip(1).any(|r| r.iter().skip(1).any(|t| value::is_figure(t)));
+        (named && own && is_spaced_table(&g, 3)).then_some((at, g))
+    };
+    let (a, b) = (side(left)?, side(right)?);
+    (a.1.rows.len() != b.1.rows.len()).then_some([a, b])
+}
+
+/// The box of line `i` when it is a single text close to line `beside` of a table and not
+/// further left.
+fn single_beside(words: &[Word], lines: &[Line], i: usize, beside: usize) -> Option<Rect> {
+    let (l, b) = (lines.get(i)?, lines.get(beside)?);
+    let gap = if i < beside { b.rect[1] - l.rect[3] } else { l.rect[1] - b.rect[3] };
+    let close = gap <= 1.5 * (l.rect[3] - l.rect[1]) && l.rect[0] >= grid_left(b, l);
+    (close && chunks(words, &l.words, |_, _| false).len() == 1).then_some(l.rect)
+}
+
+/// Whether a text is over or under columns after the first.
+fn stands_over(grid: &Grid, r: &Rect) -> bool {
+    grid.columns.first().is_some_and(|c| r[0] > c[1]) && grid.columns.last().is_some_and(|c| r[2] <= c[1] + 2.0)
+}
+
+/// `grid`, the lines `run`, with the single texts just under it that carry on a cell, or that
+/// are a total with no name.
+fn with_single_below(words: &[Word], lines: &[Line], mut grid: Grid, mut run: std::ops::Range<usize>) -> Found {
+    while run.end < lines.len() {
+        let Some(rect) = single_beside(words, lines, run.end, run.end - 1) else { break };
+        let longer = run.start..run.end + 1;
+        let next = read(words, lines, &longer)
+            .filter(|g| g.columns.len() == grid.columns.len() && (stands_over(&grid, &rect) || g.rows.len() == grid.rows.len()));
+        match next {
+            Some(g) => (run, grid) = (longer, g),
+            None => break,
+        }
+    }
+    (grid, run)
 }
 
 /// Adds the table that the text lines `run` make, or those its parts make when a wider gap
-/// parts them. Lines before `from` are taken. Each table comes with the line after its last.
-fn look(words: &[Word], lines: &[Line], run: std::ops::Range<usize>, from: usize, depth: usize, out: &mut Vec<(Grid, usize)>) {
-    let read = |run: &std::ops::Range<usize>| -> Option<Grid> {
-        let at: Vec<usize> = lines.get(run.clone())?.iter().flat_map(|l| l.words.iter().copied()).collect();
-        Some(build(words, &at, &Frame::open(bounds(words, &at)?)))
-    };
+/// parts them. Lines before `from` are taken.
+fn look(words: &[Word], lines: &[Line], run: std::ops::Range<usize>, from: usize, depth: usize, out: &mut Vec<Found>) {
+    let read = |run: &std::ops::Range<usize>| read(words, lines, run);
     let Some(grid) = read(&run) else { return };
     if is_spaced_table(&grid, 3) {
         let (mut run, mut grid) = (run, grid);
-        // A single text just under it that carries on a cell, and one just above that carries
-        // on into a cell or stands over columns, are part of it. So is a total with no name.
-        let single = |i: usize, beside: usize| {
-            let (l, b) = (lines.get(i)?, lines.get(beside)?);
-            let gap = if i < beside { b.rect[1] - l.rect[3] } else { l.rect[1] - b.rect[3] };
-            (gap <= 1.5 * (l.rect[3] - l.rect[1]) && l.rect[0] >= grid_left(b, l) && chunks(words, &l.words, |_, _| false).len() == 1)
-                .then_some(l.rect)
-        };
-        let over =
-            |grid: &Grid, r: &Rect| grid.columns.first().is_some_and(|c| r[0] > c[1]) && grid.columns.last().is_some_and(|c| r[2] <= c[1] + 2.0);
-        while run.end < lines.len() {
-            let Some(rect) = single(run.end, run.end - 1) else { break };
-            let longer = run.start..run.end + 1;
-            match read(&longer).filter(|g| g.columns.len() == grid.columns.len() && (over(&grid, &rect) || g.rows.len() == grid.rows.len())) {
-                Some(g) => (run, grid) = (longer, g),
-                None => break,
-            }
-        }
+        (grid, run) = with_single_below(words, lines, grid, run);
+        // So is a single text just above that carries on into a cell or stands over columns.
         while run.start > from {
-            let Some(rect) = single(run.start - 1, run.start) else { break };
+            let Some(rect) = single_beside(words, lines, run.start - 1, run.start) else { break };
             let longer = run.start - 1..run.end;
-            match read(&longer).filter(|g| g.columns.len() == grid.columns.len() && (over(&grid, &rect) || g.rows.len() == grid.rows.len())) {
+            match read(&longer).filter(|g| g.columns.len() == grid.columns.len() && (stands_over(&grid, &rect) || g.rows.len() == grid.rows.len())) {
                 Some(g) => (run, grid) = (longer, g),
                 None => break,
             }
         }
-        out.push((grid, run.end));
+        // A section's heading over the first of its figures, where the table has none.
+        if run.start > from
+            && grid.rows.first().is_some_and(|r| has_figure(r))
+            && let (Some(l), Some(first)) = (lines.get(run.start - 1), lines.get(run.start))
+        {
+            let h = first.rect[3] - first.rect[1];
+            let own = l.rect[3] - l.rect[1];
+            let edge = |c: usize, k: usize| grid.columns.get(c).and_then(|c| c.get(k)).copied().unwrap_or(0.0);
+            let section = first.rect[1] - l.rect[3] <= h
+                && (own - h).abs() <= 0.15 * h
+                && (l.rect[0] - edge(0, 0)).abs() <= 2.5 * h
+                && l.rect[2] < edge(1, 0)
+                && chunks(words, &l.words, |_, _| false).len() == 1;
+            let longer = run.start - 1..run.end;
+            if section && let Some(g) = read(&longer).filter(|g| g.columns.len() == grid.columns.len() && g.rows.len() == grid.rows.len() + 1) {
+                (run, grid) = (longer, g);
+            }
+        }
+        out.push((grid, run));
         return;
     }
     // The widest gap between two lines, when it stands out.
@@ -500,7 +871,7 @@ fn look(words: &[Word], lines: &[Line], run: std::ops::Range<usize>, from: usize
     let height = lines.get(run.start).map_or(10.0, |l| l.rect[3] - l.rect[1]);
     if depth < 12 && widest > usual + 0.3 * height {
         look(words, lines, run.start..k, from, depth + 1, out);
-        let from = out.last().map_or(from, |(_, end)| from.max(*end));
+        let from = out.last().map_or(from, |(_, r)| from.max(r.end));
         look(words, lines, k.max(from)..run.end.max(from), from, depth + 1, out);
     }
 }

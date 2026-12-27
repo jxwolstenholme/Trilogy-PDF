@@ -3,8 +3,8 @@ use crate::xlsx::{self, NumberFormat};
 
 /// A page drawn the way a PDF's text comes: letter boxes and lines.
 #[derive(Default)]
-struct Draw {
-    page: PageInput,
+pub(super) struct Draw {
+    pub(super) page: PageInput,
     /// Every word drawn, for checking none is lost.
     drawn: Vec<String>,
 }
@@ -20,13 +20,13 @@ fn advance(c: char) -> f64 {
     }
 }
 
-fn width(s: &str, size: f64) -> f64 {
+pub(super) fn width(s: &str, size: f64) -> f64 {
     s.chars().map(advance).sum::<f64>() * size
 }
 
 impl Draw {
     /// `s` with its left end at `x` and the top of its letters at `y`.
-    fn text(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
+    pub(super) fn text(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
         let mut at = x;
         let mut starts_word = true;
         for c in s.chars() {
@@ -44,21 +44,21 @@ impl Draw {
         self
     }
 
-    fn right(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
+    pub(super) fn right(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
         self.text(x - width(s, size), y, size, s)
     }
 
-    fn centred(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
+    pub(super) fn centred(&mut self, x: f64, y: f64, size: f64, s: &str) -> &mut Self {
         self.text(x - width(s, size) / 2.0, y, size, s)
     }
 
-    fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> &mut Self {
+    pub(super) fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> &mut Self {
         self.page.lines.push([x0, y0, x1, y1]);
         self
     }
 
     /// A full grid with these edges.
-    fn grid(&mut self, xs: &[f64], ys: &[f64]) -> &mut Self {
+    pub(super) fn grid(&mut self, xs: &[f64], ys: &[f64]) -> &mut Self {
         for x in xs {
             self.line(*x, ys[0], *x, ys[ys.len() - 1]);
         }
@@ -68,11 +68,11 @@ impl Draw {
         self
     }
 
-    fn found(&self) -> Vec<Vec<Vec<String>>> {
+    pub(super) fn found(&self) -> Vec<Vec<Vec<String>>> {
         find(0, &self.page).tables.into_iter().map(|t| t.rows).collect()
     }
 
-    fn only(&self) -> Vec<Vec<String>> {
+    pub(super) fn only(&self) -> Vec<Vec<String>> {
         let mut t = self.found();
         assert_eq!(t.len(), 1, "{t:#?}");
         t.remove(0)
@@ -85,7 +85,7 @@ fn sorted_words<'a>(texts: impl IntoIterator<Item = &'a String>) -> Vec<String> 
     w
 }
 
-fn rows(text: &[&[&str]]) -> Vec<Vec<String>> {
+pub(super) fn rows(text: &[&[&str]]) -> Vec<Vec<String>> {
     text.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect()
 }
 
@@ -382,19 +382,19 @@ fn a_marked_area_gives_what_is_in_it_and_nothing_else() {
 }
 
 /// A small generator, so every run makes the same tables.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
+    pub(super) fn roll(&mut self, sides: u64) -> u64 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (self.0 >> 33) % sides
     }
 
-    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+    pub(super) fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
         of[self.roll(of.len() as u64) as usize]
     }
 
-    fn between(&mut self, a: f64, b: f64) -> f64 {
+    pub(super) fn between(&mut self, a: f64, b: f64) -> f64 {
         a + (b - a) * self.roll(1000) as f64 / 1000.0
     }
 }
@@ -606,7 +606,12 @@ fn whatever_is_marked_no_word_is_lost() {
             };
         }
         let letters = |texts: &mut dyn Iterator<Item = &String>| {
-            let mut v: Vec<char> = texts.flat_map(|t| t.chars()).filter(|c| !c.is_whitespace()).collect();
+            // A small digit beside a figure comes back as a raised or lowered one.
+            let plain = |c: char| {
+                let nth = "⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉".chars().position(|m| m == c);
+                nth.and_then(|n| char::from_digit(n as u32 % 10, 10)).unwrap_or(c)
+            };
+            let mut v: Vec<char> = texts.flat_map(|t| t.chars()).filter(|c| !c.is_whitespace()).map(plain).collect();
             v.sort_unstable();
             v
         };
@@ -676,6 +681,7 @@ fn only_a_table_under_the_same_headings_is_joined() {
         columns: vec![[0.0, 90.0], [100.0, 190.0], [200.0, 290.0]],
         rows: rows.iter().map(|r| r.map(String::from).to_vec()).collect(),
         headings,
+        ..Table::default()
     };
     let (group, rent, cost) = (["", "2024", "2025"], ["Unit", "Rent", "Area"], ["Unit", "Area", "Rent"]);
     let (title, data) = (["Schedule", "", ""], ["Shop", "1,200", "85"]);

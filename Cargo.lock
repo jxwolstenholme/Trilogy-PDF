@@ -6659,6 +6659,7 @@ dependencies = [
 name = "pdfcraft-export"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "craft-docx",
  "craft-html",
  "craft-markdown",

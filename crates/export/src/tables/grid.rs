@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::columns::{Column, gutters, place};
-use super::value::is_figure;
-use super::words::{Chunk, Line, RULE_TOL, Rect, Rule, Word, centre, chunks, is_sign, text_lines, typical_height};
+use super::columns::{Column, Gutters, cut_headings, gutters, head, place};
+use super::value::{is_figure, is_sign, is_year};
+use super::words::{Chunk, Line, RULE_TOL, Rect, Rule, Word, centre, chunks, text_lines, typical_height};
 
 /// The most cells the ruled lines of one table may make.
 const MAX_FRAME: usize = 500_000;
@@ -22,6 +22,8 @@ pub(super) struct Frame {
     /// By cell: a line is drawn along its left edge, and along its top.
     left: Vec<bool>,
     top: Vec<bool>,
+    /// Where the person parts the columns, in order: these and no others.
+    parts: Option<Vec<f64>>,
 }
 
 /// Positions within [`RULE_TOL`] of one another as one.
@@ -93,7 +95,18 @@ impl Frame {
             ys_drawn: vec![false; 2],
             left: vec![false],
             top: vec![false],
+            parts: None,
         }
+    }
+
+    /// This area with its columns parted at `at` alone.
+    pub(super) fn parted_at(mut self, at: &[f64]) -> Frame {
+        let (Some(&from), Some(&to)) = (self.xs.first(), self.xs.last()) else { return self };
+        let mut at: Vec<f64> = at.iter().copied().filter(|x| from < *x && *x < to).take(MAX_COLUMNS - 1).collect();
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        self.parts = Some(at);
+        self
     }
 
     /// The cells the lines make in `area`; `None` when they are too many to be a table's.
@@ -101,7 +114,7 @@ impl Frame {
         let (xs, xs_drawn) = with_ends(grouped(vertical.iter().map(|r| r.at).collect()), area[0], area[2]);
         let (ys, ys_drawn) = with_ends(grouped(horizontal.iter().map(|r| r.at).collect()), area[1], area[3]);
         let cells = (xs.len() - 1).checked_mul(ys.len() - 1).filter(|n| *n <= MAX_FRAME && xs.len() <= MAX_COLUMNS)?;
-        let mut f = Frame { left: vec![false; cells], top: vec![false; cells], xs, ys, xs_drawn, ys_drawn };
+        let mut f = Frame { left: vec![false; cells], top: vec![false; cells], xs, ys, xs_drawn, ys_drawn, parts: None };
         let slabs = f.slabs();
         let set = |list: &mut Vec<bool>, band: usize, slab: usize| {
             if slab < slabs
@@ -234,6 +247,11 @@ struct TextLine {
 }
 
 impl TextLine {
+    /// The pieces before they are in columns.
+    fn pieces_in_order(&self) -> impl Iterator<Item = &Chunk> {
+        self.parts.iter().flat_map(|p| &p.chunks)
+    }
+
     fn pieces(&self) -> impl Iterator<Item = (usize, &Chunk)> {
         self.parts.iter().flat_map(|p| p.columns.iter().copied().zip(&p.chunks))
     }
@@ -301,11 +319,16 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
         let drawn = |k: usize| frame.xs_drawn.get(k).copied().unwrap_or(false);
         let boxed = frame.slabs() > 1 && drawn(slab) && drawn(slab + 1);
         let (from, to) = (frame.xs.get(slab).copied().unwrap_or(0.0), frame.xs.get(slab + 1).copied().unwrap_or(0.0));
+        let found = match &frame.parts {
+            Some(at) => Gutters { at: at.clone(), rows: Vec::new() },
+            None => gutters(&own, h, boxed),
+        };
         let mut edges = vec![from];
-        edges.extend(gutters(&own, h, boxed));
+        edges.extend(found.at);
         edges.push(to);
-        for pair in edges.windows(2) {
-            let mut c = Column { from: pair[0], to: pair[1], slab, text: None };
+        for (k, pair) in edges.windows(2).enumerate() {
+            let rows = found.rows.get(k).copied().flatten();
+            let mut c = Column { from: pair[0], to: pair[1], slab, text: None, rows };
             for r in own.iter().flatten().map(|c| c.rect) {
                 if c.from - 0.1 <= r[0] && r[2] <= c.to + 0.1 {
                     c.text = Some(c.text.map_or([r[0], r[2]], |t| [t[0].min(r[0]), t[1].max(r[2])]));
@@ -314,11 +337,30 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             columns.push(c);
         }
     }
-    for part in lines.iter_mut().chain(&mut tall).flat_map(|l| &mut l.parts) {
-        let first = columns.partition_point(|c| c.slab < part.slabs[0]);
-        let end = columns.partition_point(|c| c.slab <= part.slabs[1]);
-        part.chunks = part.chunks.drain(..).flat_map(|c| cut_at_columns(c, words, &columns)).collect();
-        part.columns = place(&part.chunks, &columns, first..end.max(first + 1), part.slabs[0] != part.slabs[1]);
+    let plain = |l: &TextLine| l.pieces_in_order().all(|c| !is_figure(&c.text) || is_year(&c.text));
+    let counts: Vec<(usize, bool)> = lines.iter().map(|l| (l.pieces_in_order().count(), plain(l))).collect();
+    let first_figures = counts.iter().position(|c| !c.1).unwrap_or(0);
+    for (n, l) in lines.iter_mut().chain(&mut tall).enumerate() {
+        let headings = counts.get(n).is_some_and(|c| c.1);
+        // Whether the line under it has more pieces and no figures either.
+        let grouped = headings && counts.get(n).zip(counts.get(n + 1)).is_some_and(|(a, b)| b.1 && b.0 > a.0);
+        for part in &mut l.parts {
+            let first = columns.partition_point(|c| c.slab < part.slabs[0]);
+            let end = columns.partition_point(|c| c.slab <= part.slabs[1]).max(first + 1);
+            let given = frame.parts.is_some();
+            part.chunks = part.chunks.drain(..).flat_map(|c| cut_at_columns(c, words, &columns, given && !headings)).collect();
+            let own = columns.get(first..end).filter(|own| headings && part.slabs[0] == part.slabs[1] && own.len() > 1);
+            let heads = own.and_then(|own| {
+                if n < first_figures {
+                    part.chunks = cut_headings(std::mem::take(&mut part.chunks), own, words, h);
+                }
+                head(&part.chunks, own, h, grouped)
+            });
+            part.columns = match heads {
+                Some(at) => at.into_iter().map(|i| i + first).collect(),
+                None => place(&part.chunks, &columns, first..end, part.slabs[0] != part.slabs[1]),
+            };
+        }
     }
 
     // The rows: one for each ruled one, or as many as its text lines make.
@@ -379,7 +421,7 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
         }
     }
     let rows: Vec<Vec<String>> =
-        cells.into_iter().filter(|r| r.iter().any(|c| !c.is_empty())).map(|r| r.into_iter().map(|c| c.join(" ")).collect()).collect();
+        cells.into_iter().filter(|r| r.iter().any(|c| !c.is_empty())).map(|r| r.into_iter().map(|c| in_one_cell(&c)).collect()).collect();
     let used: Vec<bool> = (0..columns.len()).map(|c| rows.iter().any(|r| r.get(c).is_some_and(|t| !t.is_empty()))).collect();
     let keep = |c: usize| used.get(c).copied().unwrap_or(false);
     Grid {
@@ -394,9 +436,26 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
     }
 }
 
+/// The lines of a cell as one text. A figure a narrow cell broke in the middle is put together:
+/// `24/12/202` and `6` are 24/12/2026.
+fn in_one_cell(lines: &[&str]) -> String {
+    let mut out = String::new();
+    for l in lines {
+        let last = out.rsplit(' ').next().unwrap_or_default();
+        let next = l.split(' ').next().unwrap_or_default();
+        let broken = !last.is_empty() && last.contains(['/', ',', '.']) && !is_figure(last) && is_figure(&format!("{last}{next}"));
+        if !out.is_empty() && !broken {
+            out.push(' ');
+        }
+        out.push_str(l);
+    }
+    out
+}
+
 /// `chunk` in two or more where a wide space in it falls between two columns: narrow columns can
-/// be nearer one another than the cells of wider ones.
-fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column]) -> Vec<Chunk> {
+/// be nearer one another than the cells of wider ones. With `given`, columns the person parted,
+/// any space a line goes through.
+fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column], given: bool) -> Vec<Chunk> {
     /// Wider than the space between two words, in letter heights.
     const WIDE: f64 = 0.4;
     let column = |r: &Rect| {
@@ -413,8 +472,15 @@ fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column]) -> Vec<Chunk
     let mut last: Option<&Word> = None;
     for &i in &chunk.words {
         let Some(w) = words.get(i) else { continue };
-        let cut =
-            last.is_none_or(|p| !is_sign(&p.text) && w.rect[0] - p.rect[2] > WIDE * w.height().min(p.height()) && column(&p.rect) != column(&w.rect));
+        let cut = last.is_none_or(|p| {
+            if given {
+                let from = columns.partition_point(|c| c.to < centre(&p.rect)[0]);
+                return columns
+                    .get(from)
+                    .is_some_and(|c| c.to < centre(&w.rect)[0] && (is_figure(&w.text) || is_figure(&p.text) || c.to <= w.rect[0]));
+            }
+            !is_sign(&p.text) && w.rect[0] - p.rect[2] > WIDE * w.height().min(p.height()) && column(&p.rect) != column(&w.rect)
+        });
         match out.last_mut().filter(|_| !cut) {
             Some(c) => c.push(i),
             None => out.push(vec![i]),
@@ -455,9 +521,12 @@ fn one_row(lines: &[TextLine], columns: &[Column], words: &[Word], bands: usize)
         let mut p = l.pieces().map(|(c, _)| c);
         p.next().is_some_and(|first| p.any(|c| c != first))
     };
-    // Whole figures one under the other, beside other text, are different rows' figures.
+    // Whole figures one under the other, beside other text, are different rows' figures. Where
+    // lines part the table's rows, only those with a name each are: rent steps in one cell are not.
+    let name = lines.iter().flat_map(TextLine::pieces).map(|(c, _)| c).min().unwrap_or(0);
+    let named = |l: &TextLine| bands <= 2 || l.pieces().any(|(c, _)| c == name);
     let mut figures = vec![0usize; columns.len()];
-    for l in lines.iter().filter(|l| several(l)) {
+    for l in lines.iter().filter(|l| several(l) && named(l)) {
         for c in l.pieces().filter(|(_, p)| is_figure(&p.text)).map(|(c, _)| c).collect::<BTreeSet<_>>() {
             if let Some(n) = figures.get_mut(c) {
                 *n += 1;
@@ -525,6 +594,19 @@ fn split_rows(lines: &[TextLine], columns: &[Column], words: &[Word], h: f64) ->
         })
     });
 
+    // The columns that hold text, going by the lines with a name: a date or a number there is
+    // part of a text that wraps (`10 years from` over `25/12/2016`).
+    let named = |l: &TextLine| l.pieces().any(|(c, _)| c == 0);
+    let mut held = vec![(0usize, 0usize); columns.len()];
+    for (c, p) in lines.iter().filter(|l| named(l)).flat_map(TextLine::pieces) {
+        if let Some((figures, all)) = held.get_mut(c) {
+            *figures += usize::from(is_figure(&p.text));
+            *all += 1;
+        }
+    }
+    let holds_text = |c: usize| held.get(c).is_some_and(|(figures, all)| *all > 1 && figures * 4 <= *all);
+
+    let first_figures = lines.iter().position(|l| l.pieces().any(|(_, p)| is_figure(&p.text) && !is_year(&p.text))).unwrap_or(0);
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let joins = rows.last().is_some_and(|row| {
@@ -544,7 +626,9 @@ fn split_rows(lines: &[TextLine], columns: &[Column], words: &[Word], h: f64) ->
             let limit = row_pitch.map_or(2.0 * h, |r| 1.15 * r);
             // Two figures, or a figure and a text, in one column are two rows' cells. Text goes
             // on only right under what it goes on from, and in line with it.
-            if under.iter().any(|(_, b, m, a)| is_figure(&a.text) || is_figure(&b.text) || pitch(m, l) > limit || !aligned(&a.rect, &b.rect, h)) {
+            let rest = |c: usize, a: &Chunk, b: &Chunk| is_figure(&b.text) && !is_figure(&a.text) && c > 0 && holds_text(c) && !named(l);
+            let own_cell = |c: usize, a: &Chunk, b: &Chunk| (is_figure(&a.text) || is_figure(&b.text)) && !rest(c, a, b);
+            if under.iter().any(|(c, b, m, a)| own_cell(*c, a, b) || pitch(m, l) > limit || !aligned(&a.rect, &b.rect, h)) {
                 return false;
             }
             let near = under.iter().all(|(_, _, m, _)| close(pitch(m, l)));
@@ -557,12 +641,20 @@ fn split_rows(lines: &[TextLine], columns: &[Column], words: &[Word], h: f64) ->
             if under.len() == pieces {
                 let some = pieces < populated;
                 let sub_heading = headed && under.iter().all(|(c, ..)| *c == 0);
+                let wraps = !named(l) && under.iter().any(|(c, b, _, a)| (rest(*c, a, b) || runs_on(b)) && full(*c, a, b));
                 return (near && row_pitch.is_some())
+                    || (some && near && wraps && under.iter().all(|(c, b, _, a)| full(*c, a, b)))
                     || (some
                         && under.iter().all(|(c, b, _, a)| {
-                            runs_on(b) && (near || full(*c, a, b))
+                            (runs_on(b) || rest(*c, a, b)) && (near || full(*c, a, b))
                                 || (!sub_heading && columns.get(*c).is_some_and(|col| carries_on(a, b, col, words)))
                         }));
+            }
+            // Headings of several lines, those of the names set beside the last.
+            let heading = |l: &TextLine| l.pieces().all(|(_, p)| !is_figure(&p.text));
+            let new = l.pieces().filter(|(c, _)| under.iter().all(|u| u.0 != *c)).all(|(c, _)| c == 0);
+            if i < first_figures && near && row_pitch.is_some() && new && under.len() > 1 && members().all(heading) {
+                return true;
             }
             // A text that starts above the line its row's figures are on.
             let above = prev.pieces().count();
