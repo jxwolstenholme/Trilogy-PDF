@@ -227,6 +227,8 @@ pub(super) struct Grid {
     /// Where each column starts and ends.
     pub columns: Vec<[f64; 2]>,
     pub rect: Rect,
+    /// The cells, by row and column, where a figure stands apart from a text beside it.
+    pub apart: Vec<[usize; 2]>,
 }
 
 /// The pieces of one region on one text line, and the columns they go in.
@@ -400,7 +402,12 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             c.push(text);
         }
     };
+    let mut apart: BTreeSet<[usize; 2]> = BTreeSet::new();
     for (r, (_, members)) in rows.iter().enumerate() {
+        for &i in members {
+            let found = lines.get(i).into_iter().flat_map(|l| stands_apart(l, words)).chain(in_line_with(&lines, i, words));
+            apart.extend(found.map(|c| [r, c]));
+        }
         for (column, chunk) in members.iter().filter_map(|&i| lines.get(i)).flat_map(TextLine::pieces) {
             put(r, column, chunk.text.as_str());
         }
@@ -420,11 +427,15 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             }
         }
     }
+    // Rows and columns with nothing in them go, so the rest move up.
+    let row_of = |r: usize| cells.iter().take(r).filter(|r| r.iter().any(|c| !c.is_empty())).count();
+    let apart: Vec<[usize; 2]> = apart.into_iter().map(|[r, c]| [row_of(r), c]).collect();
     let rows: Vec<Vec<String>> =
         cells.into_iter().filter(|r| r.iter().any(|c| !c.is_empty())).map(|r| r.into_iter().map(|c| in_one_cell(&c)).collect()).collect();
     let used: Vec<bool> = (0..columns.len()).map(|c| rows.iter().any(|r| r.get(c).is_some_and(|t| !t.is_empty()))).collect();
     let keep = |c: usize| used.get(c).copied().unwrap_or(false);
     Grid {
+        apart: apart.into_iter().map(|[r, c]| [r, used.iter().take(c).filter(|u| **u).count()]).collect(),
         rows: rows.into_iter().map(|r| r.into_iter().enumerate().filter(|(c, _)| keep(*c)).map(|(_, t)| t).collect()).collect(),
         columns: columns.iter().enumerate().filter(|(c, _)| keep(*c)).map(|(_, c)| c.text.unwrap_or([c.from, c.to])).collect(),
         rect: [
@@ -434,6 +445,53 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             frame.ys.last().copied().unwrap_or(0.0),
         ],
     }
+}
+
+/// The columns in which `line` has a figure and a text side by side with more than the space
+/// between words from one to the other.
+fn stands_apart(line: &TextLine, words: &[Word]) -> impl Iterator<Item = usize> {
+    let pieces: Vec<(usize, &Chunk)> = line.pieces().collect();
+    let inside = |c: &Chunk| c.words.iter().skip(1).any(|&i| words.get(i).is_some_and(|w| w.apart));
+    let beside =
+        |a: &Chunk, b: &Chunk| is_figure(&a.text) != is_figure(&b.text) && b.words.first().and_then(|&i| words.get(i)).is_some_and(|w| w.apart);
+    let mut out: Vec<usize> = pieces.iter().filter(|(_, c)| inside(c)).map(|(k, _)| *k).collect();
+    out.extend(pieces.windows(2).filter_map(|w| match w {
+        [(k, a), (n, b)] if k == n && beside(a, b) => Some(*k),
+        _ => None,
+    }));
+    out.into_iter()
+}
+
+/// The columns in which line `own` has a figure and a text side by side though the figure is
+/// where other lines have a column of figures: the next column, which this line has nothing in,
+/// or one in the same cells, told by where figures of different lengths end.
+fn in_line_with(lines: &[TextLine], own: usize, words: &[Word]) -> Vec<usize> {
+    /// How many lines above and below are looked at.
+    const NEARBY: usize = 60;
+    let Some(line) = lines.get(own) else { return Vec::new() };
+    let near = own.saturating_sub(NEARBY)..own + NEARBY + 1;
+    let others = || lines.iter().enumerate().skip(near.start).take(near.len()).filter(move |(i, _)| *i != own).map(|(_, l)| l);
+    let word = |i: &usize| words.get(*i);
+    let next_has = |column: usize, w: &Word| {
+        line.pieces().all(|(c, _)| c != column + 1)
+            && others().flat_map(TextLine::pieces).any(|(c, p)| {
+                let shared = p.rect[2].min(w.rect[2]) - p.rect[0].max(w.rect[0]);
+                c == column + 1 && is_figure(&p.text) && 2.0 * shared > (p.rect[2] - p.rect[0]).min(w.rect[2] - w.rect[0])
+            })
+    };
+    let ends_with = |column: usize, w: &Word| {
+        let tol = 0.06 * w.height();
+        let same = |v: &&Word| is_figure(&v.text) && (v.rect[2] - w.rect[2]).abs() <= tol;
+        let one = |l: &TextLine| l.pieces().filter(|(c, _)| *c == column).flat_map(|(_, p)| &p.words).filter_map(word).find(same).map(|v| v.rect[0]);
+        let lefts: Vec<f64> = others().filter_map(one).collect();
+        lefts.len() >= 2 && lefts.iter().any(|x| (x - w.rect[0]).abs() > 4.0 * tol)
+    };
+    let mixed = |p: &Chunk| p.words.iter().filter_map(word).any(|w| !is_figure(&w.text) && !is_sign(&w.text));
+    let found = line.pieces().filter(|(_, p)| mixed(p)).filter(|(c, p)| {
+        let mut figures = p.words.iter().filter_map(word).filter(|w| is_figure(&w.text));
+        figures.any(|w| next_has(*c, w) || ends_with(*c, w))
+    });
+    found.map(|(c, _)| c).collect()
 }
 
 /// The lines of a cell as one text. A figure a narrow cell broke in the middle is put together:
@@ -452,22 +510,19 @@ fn in_one_cell(lines: &[&str]) -> String {
     out
 }
 
+/// The column with the most of `r` in it.
+fn column_of(columns: &[Column], r: &Rect) -> Option<usize> {
+    let from = columns.partition_point(|c| c.to <= r[0]);
+    let near = columns.iter().enumerate().skip(from).take_while(|(_, c)| c.from < r[2]);
+    near.max_by(|a, b| a.1.shared(r).total_cmp(&b.1.shared(r))).map(|(i, _)| i)
+}
+
 /// `chunk` in two or more where a wide space in it falls between two columns: narrow columns can
 /// be nearer one another than the cells of wider ones. With `given`, columns the person parted,
 /// any space a line goes through.
 fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column], given: bool) -> Vec<Chunk> {
     /// Wider than the space between two words, in letter heights.
     const WIDE: f64 = 0.4;
-    let column = |r: &Rect| {
-        let from = columns.partition_point(|c| c.to <= r[0]);
-        columns
-            .iter()
-            .enumerate()
-            .skip(from)
-            .take_while(|(_, c)| c.from < r[2])
-            .max_by(|a, b| a.1.shared(r).total_cmp(&b.1.shared(r)))
-            .map(|(i, _)| i)
-    };
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut last: Option<&Word> = None;
     for &i in &chunk.words {
@@ -479,7 +534,8 @@ fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column], given: bool)
                     .get(from)
                     .is_some_and(|c| c.to < centre(&w.rect)[0] && (is_figure(&w.text) || is_figure(&p.text) || c.to <= w.rect[0]));
             }
-            !is_sign(&p.text) && w.rect[0] - p.rect[2] > WIDE * w.height().min(p.height()) && column(&p.rect) != column(&w.rect)
+            let wide = w.apart || w.rect[0] - p.rect[2] > WIDE * w.height().min(p.height());
+            wide && !is_sign(&p.text) && column_of(columns, &p.rect) != column_of(columns, &w.rect)
         });
         match out.last_mut().filter(|_| !cut) {
             Some(c) => c.push(i),

@@ -1,6 +1,7 @@
 //! Tables on a document's pages, for Export to Excel. The window, the command line and the
 //! automation tool all find tables with [`find`] and write them with [`workbook`].
 
+use pdfcraft_cos::{DecodeBudget, Document, Object};
 use pdfcraft_export::tables::{self, Glyph, PageInput, PageTables};
 pub use pdfcraft_export::tables::{Dates, Joined, Table, joined, stays_text};
 pub use pdfcraft_export::xlsx::Cell;
@@ -26,7 +27,7 @@ pub struct Area {
 pub enum Note {
     /// There is no text to read: a scan, or a drawing whose letters are lines.
     NoText,
-    /// The page's content is missing or damaged in the file, so there may have been text.
+    /// The page's content is missing or damaged in the file, so some or all of its text is.
     Damaged,
     NoTable,
     /// The page has more on it than is read, so a table or some of its text may be missing.
@@ -39,6 +40,9 @@ pub enum Note {
     LeftOut,
     /// Figures with a raised mark or a word beside them were kept as text.
     Marked,
+    /// The page has one column of figures and no table: it can be a column of the table on the
+    /// page before, which had no room there.
+    ColumnAlone,
 }
 
 impl Note {
@@ -52,6 +56,7 @@ impl Note {
             Note::Crowded => "two_figures_in_a_cell",
             Note::LeftOut => "figures_left_out",
             Note::Marked => "figures_kept_as_text",
+            Note::ColumnAlone => "column_alone",
         }
     }
 }
@@ -108,7 +113,7 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
     if let Some(p) = wanted.iter().find(|p| **p >= source.pages) {
         return Err(format!("page {} does not exist", p.saturating_add(1)));
     }
-    let doc = pdfcraft_cos::Document::open_with_password(source.bytes.clone(), source.config.password.as_deref()).map_err(|e| e.to_string())?;
+    let doc = Document::open_with_password(source.bytes.clone(), source.config.password.as_deref()).map_err(|e| e.to_string())?;
     let mut renderer = PageRenderer::new(source.bytes.clone(), source.config.clone());
     let search: std::collections::HashSet<usize> = pages.iter().copied().collect();
     let mut found = Found { areas: vec![Marked::default(); areas.len()], ..Found::default() };
@@ -154,6 +159,7 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
         let mut on_page = if search.contains(&page) { tables::find(page, &input) } else { PageTables { page, ..PageTables::default() } };
         partly |= on_page.partly_read;
         let nothing = search.contains(&page) && on_page.tables.is_empty();
+        let alone = on_page.lone_column && found.tables.last().is_some_and(|t| t.page + 1 == page);
         if let Some(last) = found.tables.last_mut().filter(|t| t.page + 1 == page) {
             match tables::rest_of(last, &on_page) {
                 Some(rest) => on_page.tables.insert(0, rest),
@@ -180,7 +186,7 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
         }
         new.sort_by(|(a, _), (b, _)| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
         if new.is_empty() && !areas.iter().any(|a| a.page == page) {
-            found.notes.push((page, Note::NoTable));
+            found.notes.push((page, if alone { Note::ColumnAlone } else { Note::NoTable }));
         }
         for (t, area) in new {
             if let Some(m) = area.and_then(|i| found.areas.get_mut(i)) {
@@ -192,6 +198,9 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
             return Err(format!("there are more than {MAX_TABLES} tables: choose fewer pages"));
         }
         let new = found.tables.get(before..).unwrap_or_default();
+        if is_cut_short(&doc, page) {
+            found.notes.push((page, Note::Damaged));
+        }
         if partly {
             found.notes.push((page, Note::PartlyRead));
         }
@@ -208,16 +217,36 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
 }
 
 /// Whether the page has content the file does not hold, or holds in a form that can't be read.
-fn is_damaged(doc: &pdfcraft_cos::Document, page: usize) -> bool {
+fn is_damaged(doc: &Document, page: usize) -> bool {
     let Some(p) = pdfcraft_model::page_at(doc, page) else { return true };
     let Some(contents) = p.dict.get(b"Contents") else { return false };
     let contents = doc.resolve(contents);
-    let missing = |o: &pdfcraft_cos::Object| !matches!(doc.resolve(o).as_ref(), pdfcraft_cos::Object::Stream(_));
+    let missing = |o: &Object| !matches!(doc.resolve(o).as_ref(), Object::Stream(_));
     let gone = match contents.as_array() {
         Some(parts) => parts.iter().any(missing),
         None => missing(&contents),
     };
-    gone || snap::geometry_with_limits(doc, page, LINES).map_or(true, |g| g.unreadable > 0)
+    gone || !reads_whole(doc, &contents) || snap::geometry_with_limits(doc, page, LINES).map_or(true, |g| g.unreadable > 0)
+}
+
+/// Whether every stream of a page's `contents` decodes with nothing wrong in it.
+fn reads_whole(doc: &Document, contents: &Object) -> bool {
+    let mut budget = DecodeBudget::page();
+    let mut reads = |o: &Object| match doc.resolve(o).as_ref() {
+        // Past the limit is not damage.
+        Object::Stream(s) => budget.decode_strict(doc, s).is_ok() || budget.exhausted(),
+        _ => true,
+    };
+    match contents.as_array() {
+        Some(parts) => parts.iter().all(reads),
+        None => reads(contents),
+    }
+}
+
+/// Whether some of the page's content was read only up to where it is damaged.
+fn is_cut_short(doc: &Document, page: usize) -> bool {
+    let contents = pdfcraft_model::page_at(doc, page).and_then(|p| p.dict.get(b"Contents").cloned());
+    contents.is_some_and(|c| DecodeBudget::page().decode_contents_with_damage(doc, &c).iter().any(|r| matches!(r, Ok((_, true)))))
 }
 
 /// A character that stands for one the file does not name. The bullets of symbol fonts are known.

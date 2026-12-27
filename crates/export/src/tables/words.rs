@@ -83,9 +83,17 @@ impl Turn {
 pub(super) struct Word {
     pub text: String,
     pub rect: Rect,
+    /// It begins a cell of its own, however near the word before it is: see [`super::aligned`].
+    pub begins: bool,
+    /// The gap before it, with a figure on one side, is wider than the space between words.
+    pub apart: bool,
 }
 
 impl Word {
+    fn new(text: String, rect: Rect) -> Word {
+        Word { text, rect, begins: false, apart: false }
+    }
+
     pub(super) fn height(&self) -> f64 {
         self.rect[3] - self.rect[1]
     }
@@ -185,7 +193,7 @@ fn parted(word: Word, letters: &[(String, Rect)], parts: &[f64]) -> Vec<Word> {
         let (Some(a), Some(b)) = (letters.get(..k), letters.get(k..)) else { continue };
         let piece = |l: &[(String, Rect)]| {
             let rect = l.iter().map(|(_, r)| *r).reduce(|a, b| join(&a, &b))?;
-            Some(Word { text: l.iter().map(|(t, _)| t.as_str()).collect(), rect })
+            Some(Word::new(l.iter().map(|(t, _)| t.as_str()).collect(), rect))
         };
         if let (Some(p), Some(q)) = (piece(a), piece(b))
             && is_figure(&p.text)
@@ -252,7 +260,7 @@ pub(super) fn words(input: &PageInput, turn: Turn, vertical: &[Rule], parts: &[f
                 }
             }
             _ => {
-                close(current.replace(Word { text: text.to_string(), rect }), &mut letters);
+                close(current.replace(Word::new(text.to_string(), rect)), &mut letters);
                 tallest = rect;
             }
         }
@@ -264,6 +272,7 @@ pub(super) fn words(input: &PageInput, turn: Turn, vertical: &[Rule], parts: &[f
         last = rect;
     }
     close(current, &mut letters);
+    super::aligned::mark(&mut out);
     out
 }
 
@@ -329,7 +338,7 @@ pub(super) struct Chunk {
 }
 
 /// A gap between words wider than this many letter heights parts two cells.
-const CELL_GAP: f64 = 0.7;
+pub(super) const CELL_GAP: f64 = 0.7;
 /// Between two whole figures a narrower gap does: `1,250 3,400` is never one cell's text.
 const FIGURE_GAP: f64 = 0.34;
 /// Between a text and an amount or a date, wider than any space in a sentence that isn't stretched.
@@ -347,7 +356,7 @@ pub(super) fn chunks(words: &[Word], line: &[usize], parted: impl Fn(usize, usiz
     for &i in line {
         let Some(w) = words.get(i) else { continue };
         let joins = last.zip(out.last()).is_some_and(|(p, c)| {
-            if parted(p, i) {
+            if w.begins || parted(p, i) {
                 return false;
             }
             let gap = w.rect[0] - c.rect[2];

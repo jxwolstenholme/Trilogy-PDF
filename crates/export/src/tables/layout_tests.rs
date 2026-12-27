@@ -276,7 +276,11 @@ fn figures_beside_a_table_that_are_not_in_it_are_counted() {
 }
 
 fn body(texts: &[&str]) -> Vec<Cell> {
-    let mut rows = vec![vec!["Ref".to_string()]];
+    under("Rate", texts)
+}
+
+fn under(heading: &str, texts: &[&str]) -> Vec<Cell> {
+    let mut rows = vec![vec![heading.to_string()]];
     rows.extend(texts.iter().map(|t| vec![t.to_string()]));
     let t = Table { rows, headings: 1, ..Table::default() };
     sheets(&joined(&[t], true))[0].rows[1..].iter().map(|r| r.cells[0].clone()).collect()
@@ -303,6 +307,9 @@ fn money_and_areas_with_mixed_decimals_stay_numbers() {
         &["£1.1", "£1.2", "£1.10"],
         &["1.2", "1.15", "1.30"],
         &["10.10", "10.9", "10.2"],
+        &["1.00", "1.05", "1.10", "1.15"],
+        &["22.05", "22.10", "22.50", "23.00"],
+        &["0.95", "1.00", "1.05", "1.10"],
     ] {
         assert!(body(figures).iter().all(|c| matches!(c, Cell::Number(..))), "{figures:?}: {:?}", body(figures));
     }
@@ -588,4 +595,195 @@ fn figures_that_words_keep_as_text_are_counted() {
         &[&["Unit", "Rent", "Terms"], &["1", "£5,000", "None"], &["2", "£50 pa", "Lease of 5 years from 25/12/2026"], &["3", "£7,000", "£60 psf"]];
     set(&mut d, 50.0, 16.0, &[(60.0, 'l'), (200.0, 'r'), (260.0, 'l')], text);
     assert_eq!(find(0, &d.page).tables[0].marked(), 2);
+}
+
+#[test]
+fn item_numbers_are_told_by_their_heading_or_their_steps() {
+    let text = |heading, texts: &[&str]| under(heading, texts).iter().all(|c| !matches!(c, Cell::Number(..)));
+    assert!(text("Item", &["1.1", "1.2", "1.3"]) && text("Ref.", &["2.01", "2.02", "2.05"]) && text("No.", &["1.1", "1.2", "2.1"]));
+    assert!(text("Rate", &["1.01", "1.02", "1.03", "1.04", "1.05", "1.06", "1.07", "1.08", "1.09", "1.10"]));
+    assert!(!text("Rate", &["1.1", "1.2", "1.3"]) && !text("Item", &["1.3", "1.1", "2.5"]));
+}
+
+/// A rent roll whose longest name ends `gap` before the rents, which end at one place.
+fn rent_roll(gap: f64, text: &[&[&str]], columns: &[(f64, char)]) -> Draw {
+    let near = text.iter().skip(1).map(|r| width(r[0], 10.0) + width(r[1], 10.0)).fold(0.0, f64::max);
+    let end = 50.0 + near + gap;
+    let at: Vec<(f64, char)> = [(50.0, 'l'), (end, 'r')].into_iter().chain(columns.iter().map(|(x, how)| (end + x, *how))).collect();
+    let mut d = Draw::default();
+    set(&mut d, 50.0, 15.0, &at, text);
+    d
+}
+
+const LONG_NAME: &[&[&str]] = &[
+    &["Tenant", "Rent", "Area", "Use"],
+    &["Costa Limited", "84,375", "1,875", "Retail"],
+    &["Marlow and Finch Opticians Limited", "435,750", "950", "Class E"],
+    &["Greggs plc", "40,800", "1,020", "Retail"],
+    &["Orion Legal LLP", "478,230", "8,390", "Office"],
+    &["Total", "1,039,155", "12,235", ""],
+];
+
+#[test]
+fn figures_close_to_the_longest_name_keep_their_column() {
+    let small: &[&[&str]] = &[
+        &["Item", "Units", "Beds", "Status"],
+        &["Phase 2 ground floor", "12", "24", "Let"],
+        &["Unit 4", "150", "310", "Under offer"],
+        &["12 High Street", "8", "9", "Let"],
+        &["Total", "170", "343", ""],
+    ];
+    for text in [LONG_NAME, small] {
+        for gap in [3.4, 4.0, 5.0, 6.5, 8.0, 12.0, 20.0] {
+            assert_eq!(rent_roll(gap, text, &[(60.0, 'r'), (90.0, 'l')]).only(), rows(text), "{gap}");
+        }
+    }
+    // Several names as near as that, and a total wider than the space beside them.
+    let near: &[&[&str]] = &[
+        &["Tenant", "Rent", "Area", "Use"],
+        &["Marlow and Finch Limited", "8,750", "950", "Class E"],
+        &["Hartwell Dental Partners", "40,800", "1,020", "Retail"],
+        &["Oakwood House Company", "478,230", "8,390", "Office"],
+        &["Costa", "9,000", "390", "Office"],
+        &["Total", "1,039,155,000", "12,235", ""],
+    ];
+    for gap in [3.4, 5.0, 8.0] {
+        assert_eq!(rent_roll(gap, near, &[(60.0, 'r'), (90.0, 'l')]).only(), rows(near), "{gap}");
+    }
+}
+
+#[test]
+fn a_text_close_after_a_column_of_figures_is_a_column() {
+    let text: &[&[&str]] = &[
+        &["Unit", "Area", "Use", "Rent"],
+        &["A", "950", "Office", "12,000"],
+        &["B", "875", "Retail", "9,500"],
+        &["C", "1,640", "Class E", "8,250"],
+        &["Total", "3,465", "", "29,750"],
+    ];
+    for gap in [3.4, 4.0, 5.0, 8.0] {
+        let mut d = Draw::default();
+        set(&mut d, 50.0, 15.0, &[(50.0, 'l'), (120.0, 'r'), (120.0 + gap, 'l'), (260.0, 'r')], text);
+        assert_eq!(d.only(), rows(text), "{gap}");
+    }
+}
+
+#[test]
+fn a_figure_that_stands_apart_in_a_text_is_counted() {
+    let table = |odd: &[(&str, f64)]| {
+        let mut d = Draw::default();
+        let names = ["12 High Street", "Unit 4", "Phase 2", "Fees at 5%", "Plot 1.2 and yard"];
+        for (i, name) in names.iter().enumerate() {
+            let y = 50.0 + 15.0 * i as f64;
+            d.text(50.0, y, 10.0, name).right(300.0, y, 10.0, "1,250").right(360.0, y, 10.0, "980");
+        }
+        let y = 50.0 + 15.0 * names.len() as f64;
+        d.right(300.0, y, 10.0, "2,250").right(360.0, y, 10.0, "1,980");
+        for (t, x) in odd {
+            d.text(*x, y, 10.0, t);
+        }
+        let t = find(0, &d.page).tables.remove(0);
+        t.marked() + t.crowded()
+    };
+    assert_eq!(table(&[("Shop", 50.0)]), 0);
+    assert_eq!(table(&[("Shop 4,000", 50.0)]), 0, "a space apart is one text");
+    assert_eq!(table(&[("Shop", 50.0), ("4,000", 50.0 + width("Shop", 10.0) + 4.2)]), 1);
+    assert_eq!(table(&[("Shop", 50.0), ("750", 50.0 + width("Shop", 10.0) + 5.0)]), 1);
+}
+
+/// With two lines there is little to line up with, so a figure as near as a word can stay with
+/// the name. It is counted, unless it is the name's own.
+#[test]
+fn a_figure_with_the_name_where_the_other_rows_have_a_column_is_counted() {
+    for (name, own) in [("Oakwood House Management", "750"), ("Unit 9 and yard", "88")] {
+        for gap in [3.0, 3.4, 4.0, 6.0] {
+            let mut d = Draw::default();
+            let left = 50.0 + width(name, 10.0) + gap;
+            let right = left + width(own, 10.0);
+            d.text(50.0, 50.0, 10.0, name).text(left, 50.0, 10.0, own).right(right + 60.0, 50.0, 10.0, "12,500");
+            d.text(50.0, 65.0, 10.0, "Unit 4").right(right, 65.0, 10.0, "61").right(right + 60.0, 65.0, 10.0, "9,250");
+            let t = find(0, &d.page).tables.remove(0);
+            let apart = t.rows.first().and_then(|r| r.get(1)).is_some_and(|c| c == own);
+            assert!(apart || t.marked() == 1, "{name} {gap}: {:?}", t.rows);
+        }
+    }
+    let mut d = Draw::default();
+    for (i, name) in ["Unit 4", "Phase 2", "12 High Street", "Shop 10"].iter().enumerate() {
+        let y = 50.0 + 15.0 * i as f64;
+        d.text(50.0, y, 10.0, name).right(300.0, y, 10.0, "1,250");
+        if i != 1 {
+            d.right(200.0, y, 10.0, "61");
+        }
+    }
+    assert_eq!(find(0, &d.page).tables.remove(0).marked(), 0, "an empty cell beside a name with a number");
+}
+
+#[test]
+fn words_with_two_amounts_side_by_side_are_counted() {
+    let of = |t: &str| Table { rows: rows(&[&["Unit", "Rent"], &[t, "1"]]), headings: 1, ..Table::default() }.crowded();
+    assert_eq!(of("Boots UK Ltd 84,375 1,875"), 1);
+    assert_eq!(of("From £5,000 to £6,000"), 0);
+    assert_eq!(of("Unit 4 and 5"), 0);
+}
+
+#[test]
+fn rents_in_steps_in_one_ruled_cell_stay_in_it() {
+    let mut d = Draw::default();
+    d.grid(&[50.0, 150.0, 260.0, 340.0], &[50.0, 70.0, 116.0, 136.0, 156.0]);
+    d.text(55.0, 54.0, 10.0, "Unit").text(155.0, 54.0, 10.0, "Terms").right(335.0, 54.0, 10.0, "Rent");
+    d.text(55.0, 74.0, 10.0, "Shop");
+    for (i, (year, rent)) in [("Year 1", "£5,000"), ("Year 2", "£6,000"), ("Year 3", "£7,000")].iter().enumerate() {
+        let y = 74.0 + 13.0 * i as f64;
+        d.text(155.0, y, 10.0, year).right(335.0, y, 10.0, rent);
+    }
+    d.text(55.0, 120.0, 10.0, "Store").text(155.0, 120.0, 10.0, "Fixed").right(335.0, 120.0, 10.0, "£900");
+    d.text(55.0, 140.0, 10.0, "Yard").text(155.0, 140.0, 10.0, "Fixed").right(335.0, 140.0, 10.0, "£800");
+    let t = find(0, &d.page).tables;
+    let shop = &t[0].rows[1];
+    assert_eq!(t[0].rows.len(), 4, "{t:#?}");
+    assert_eq!((shop[0].as_str(), shop[2].as_str()), ("Shop", "£5,000 £6,000 £7,000"));
+    assert!(t[0].crowded() > 0, "and that is said");
+}
+
+#[test]
+fn a_row_cut_by_the_end_of_the_page_is_one_row() {
+    let heading: &[&str] = &["Unit", "Tenant", "Rent"];
+    let one: &[&[&str]] = &[heading, &["Unit 1", "Costa", "9,000"], &["Unit 2", "The Trustees of the Hallam", "86,573"]];
+    let two: &[&[&str]] = &[&["Unit 3", "Greggs", "72,767"], &["Unit 4", "Boots", "18,273"]];
+    let columns = [(50.0, 'l'), (130.0, 'l'), (400.0, 'r')];
+    let whole = rows(&[heading, one[1], &["Unit 2", "The Trustees of the Hallam Road Pension Scheme", "86,573"], two[0], two[1]]);
+    let pages = |start: f64, headed: bool, rest: &[&str]| {
+        let mut a = Draw::default();
+        set(&mut a, 700.0, 20.0, &columns, one);
+        let mut b = Draw::default();
+        if headed {
+            set(&mut b, 50.0, 20.0, &columns, &[heading]);
+        }
+        set(&mut b, start, 20.0, &columns, &[&[rest][..], two].concat());
+        let tables: Vec<Table> = [&a, &b].iter().enumerate().flat_map(|(i, d)| find(i, &d.page).tables).collect();
+        joined(&tables, true)
+    };
+    // Under headings repeated close above it, further off, and with none.
+    for (start, headed) in [(64.0, true), (70.0, true), (50.0, false)] {
+        let j = pages(start, headed, &["", "Road Pension Scheme", ""]);
+        assert_eq!(j.len(), 1, "{start} {headed}: {j:#?}");
+        assert_eq!(j[0].rows, whole, "{start} {headed}");
+    }
+    // A figure with no name is a row of its own.
+    let j = pages(70.0, true, &["", "", "95,573"]);
+    assert_eq!(j[0].rows.len(), 6, "{j:#?}");
+}
+
+#[test]
+fn a_column_alone_on_a_page_is_told_from_text() {
+    let page = |texts: &[&str], how: char| {
+        let mut d = Draw::default();
+        let text: Vec<[&str; 1]> = texts.iter().map(|t| [*t]).collect();
+        set(&mut d, 50.0, 15.0, &[(120.0, how)], &text.iter().map(|t| &t[..]).collect::<Vec<_>>());
+        find(1, &d.page)
+    };
+    assert!(page(&["WAULT", "4", "2", "5", "4"], 'r').lone_column);
+    assert!(page(&["Rent", "£1,250", "£975", "£12,000"], 'l').lone_column);
+    assert!(!page(&["Contents", "The site", "Planning", "12"], 'l').lone_column);
+    assert!(!page(&["4"], 'c').lone_column, "a page number");
 }

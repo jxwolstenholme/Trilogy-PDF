@@ -408,7 +408,7 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
         (
             Tone::Warn,
             on(Note::Damaged, false),
-            tl!("These pages are damaged in the file, so a table on them can't be read: {pages}. Ask for a new copy of the file."),
+            tl!("These pages are damaged in the file: {pages}. A table on them, or part of one, may be missing. Ask for a new copy of the file."),
         ),
         (Tone::Info, on(Note::NoTable, false), tl!("No table was found on these pages: {pages}. Draw a box round a table to take it anyway.")),
         (
@@ -439,7 +439,14 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
             Tone::Warn,
             on(Note::Marked, false),
             tl!(
-                "Some figures on these pages have a footnote mark or a word in the same cell: {pages}. They stay as text, so Excel doesn't add them up."
+                "Some figures on these pages have a footnote mark, a word or a name in the same cell: {pages}. They stay as text, so Excel doesn't add them up."
+            ),
+        ),
+        (
+            Tone::Warn,
+            on(Note::ColumnAlone, false),
+            tl!(
+                "These pages have one column of figures and no table: {pages}. It may be a column of the table on the page before, so that table may have a column missing."
             ),
         ),
     ];

@@ -6,6 +6,7 @@
 //! [`joined`] puts together tables that carry on over pages, and [`sheets`] turns tables into
 //! worksheets.
 
+mod aligned;
 mod columns;
 mod grid;
 mod sheets;
@@ -65,6 +66,9 @@ pub struct Table {
     pub above: Vec<String>,
     /// Lines with figures close above or below it that are in no table.
     pub left_out: usize,
+    /// The cells, by row and column, where a figure stands apart from a text beside it: it may
+    /// be another column's.
+    pub apart: Vec<[usize; 2]>,
 }
 
 impl Table {
@@ -73,10 +77,17 @@ impl Table {
         self.rows.iter().flatten().filter(|t| value::is_crowded(t)).count()
     }
 
-    /// How many cells hold a figure that stays text for a raised mark (`125¹`) or a word
-    /// (`£50 pa`) beside it, so that it is in no sum.
+    /// How many cells hold a figure that stays text for a raised mark (`125¹`), a word (`£50 pa`)
+    /// or a name beside it, so that it is in no sum. In the first column, where a name can have a
+    /// figure (`Fees at 5%`), only one that stands apart from it counts.
     pub fn marked(&self) -> usize {
-        self.rows.iter().skip(self.headings).flat_map(|r| r.iter().skip(1)).filter(|t| value::is_marked(t) || value::is_worded(t)).count()
+        let apart: std::collections::HashSet<[usize; 2]> = self.apart.iter().copied().collect();
+        let body = self.rows.iter().enumerate().skip(self.headings).flat_map(|(r, row)| row.iter().enumerate().map(move |(c, t)| (r, c, t)));
+        body.filter(|(r, c, t)| {
+            let stays = value::is_marked(t) || value::is_worded(t);
+            (*c > 0 && stays) || (apart.contains(&[*r, *c]) && !value::is_crowded(t))
+        })
+        .count()
     }
 }
 
@@ -97,6 +108,9 @@ pub struct PageTables {
     pub partly_read: bool,
     /// The lines with figures in no table, above all the tables: see [`rest_of`].
     pub top: Vec<LooseLine>,
+    /// It has no table, and one column of figures: after a page with a table, it can be the
+    /// column that had no room there.
+    pub lone_column: bool,
 }
 
 /// A line of text in no table.
@@ -176,8 +190,31 @@ pub fn find(page: usize, input: &PageInput) -> PageTables {
     let rest: Vec<usize> = (0..words.len()).filter(|i| !used.get(*i).copied().unwrap_or(true)).collect();
     let rest = text_lines(&words, &rest);
     let mut tables: Vec<Table> = grids.into_iter().map(|g| table(page, turn, g)).collect();
+    let lone_column = tables.is_empty() && is_lone_column(&words, &rest);
     let top = beside_tables(&words, &rest, turn, &mut tables);
-    PageTables { page, tables, partly_read, top }
+    PageTables { page, tables, partly_read, top, lone_column }
+}
+
+/// Whether most of `lines`, all the text of a page, are single figures that line up.
+fn is_lone_column(words: &[Word], lines: &[Line]) -> bool {
+    const LEAST: usize = 3;
+    let mut figures: Vec<Rect> = Vec::new();
+    for l in lines {
+        if let [c] = chunks(words, &l.words, |_, _| false).as_slice()
+            && value::is_figure(&c.text)
+        {
+            figures.push(c.rect);
+        }
+    }
+    let Some(h) = figures.first().map(|r| r[3] - r[1]) else { return false };
+    let places: [fn(&Rect) -> f64; 3] = [|r| r[0], |r| r[2], |r| centre(r)[0]];
+    let lined_up = |of: fn(&Rect) -> f64| {
+        let mut at: Vec<f64> = figures.iter().map(of).collect();
+        at.sort_by(f64::total_cmp);
+        let middle = at.get(at.len() / 2).copied().unwrap_or(0.0);
+        at.iter().filter(|x| (**x - middle).abs() <= 0.3 * h).count()
+    };
+    places.into_iter().map(lined_up).max().is_some_and(|n| n >= LEAST && n * 5 >= lines.len() * 3)
 }
 
 /// Marks the words `at` as in a table.
@@ -353,6 +390,7 @@ fn table(page: usize, turn: Turn, grid: Grid) -> Table {
         parts,
         sideways: turn.sideways(),
         rows: grid.rows,
+        apart: grid.apart,
         ..Table::default()
     }
 }

@@ -85,7 +85,6 @@ fn paint(ui: &mut Ui, n: usize, rect: [f64; 4], picture: &Picture, parts: &[f64]
     let color = |c: craft::theme::Rgba| egui::Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
     let (paper, edge, ink, muted) = (color(colors.surface.sunken), color(colors.line.border), color(colors.text.normal), color(colors.text.muted));
     let (mark, ring) = (color(colors.accent.text), color(colors.line.focus));
-    let measuring = craft::ui::runtime::measure::active(ui.ctx());
     let [wide, high] = [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32];
     if !(wide > 0.0 && high > 0.0) {
         return None;
@@ -115,6 +114,10 @@ fn paint(ui: &mut Ui, n: usize, rect: [f64; 4], picture: &Picture, parts: &[f64]
             let fitted = FontId::proportional((size * word.width() / galley.size().x.max(1.0)).min(size));
             inside.text(word.left_center(), Align2::LEFT_CENTER, text, fitted, ink);
         }
+    }
+    // The lines take no room. A measuring pass is a disabled one, and a line shown in it would lose the focus.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return None;
     }
     let [from, to] = ends(rect, picture.sideways);
     let mut out = None;
@@ -146,9 +149,6 @@ fn paint(ui: &mut Ui, n: usize, rect: [f64; 4], picture: &Picture, parts: &[f64]
         }
         let resize = if picture.sideways { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal };
         let response = response.on_hover_cursor(resize);
-        if measuring {
-            continue;
-        }
         if response.clicked() || response.drag_started() {
             response.request_focus();
         }

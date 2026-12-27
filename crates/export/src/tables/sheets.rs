@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::value::{Dated, column, dated};
+use super::value::{Dated, column, dated, is_figure};
 use super::{Table, has_figure};
 use crate::xlsx::{Cell, NumberFormat, Row, Sheet};
 
@@ -82,9 +82,39 @@ fn other_title(first: &Table, next: &Table) -> bool {
     !known.is_empty() && titles(next).first().is_some_and(|t| !known.contains(t))
 }
 
-/// How many of `next`'s first rows repeat `first`'s headings, when `next` carries on the table
-/// `first` starts and `last` is the part before it; `None` when it does not.
-fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<usize> {
+/// Whether `row`, the first of a page, is the rest of `above`, the last of the page before: it
+/// has no name of its own, and texts alone, each under a text to go on from. Figures are never
+/// moved: one with no name is a row's own.
+fn goes_on(above: &[String], row: &[String]) -> bool {
+    let mut texts = row.iter().zip(above).filter(|(t, _)| !t.is_empty()).peekable();
+    texts.peek().is_some()
+        && row.first().is_some_and(String::is_empty)
+        && above.first().is_some_and(|t| !t.is_empty())
+        && texts.all(|(t, over)| !over.is_empty() && !is_figure(over) && !is_figure(t))
+}
+
+/// What `row` has after the words of `heading`, by column, when that is all it has besides them:
+/// the rest of the row above, close under the headings repeated on its page.
+fn after_heading(heading: &[String], row: &[String]) -> Option<Vec<String>> {
+    if heading.len() != row.len() {
+        return None;
+    }
+    let rest: Vec<String> =
+        words_of(heading).zip(words_of(row)).map(|(h, r)| r.strip_prefix(h.as_slice()).map(|r| r.join(" "))).collect::<Option<_>>()?;
+    rest.iter().any(|t| !t.is_empty()).then_some(rest)
+}
+
+/// How a table goes on from the one on the page before.
+struct Rest {
+    /// How many of its first rows repeat the headings.
+    repeated: usize,
+    /// The rest of the last row, when it is in the last of those.
+    row: Option<Vec<String>>,
+}
+
+/// How `next` carries on the table `first` starts, where `last` is the part before it; `None`
+/// when it does not.
+fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<Rest> {
     if next.page != last.page + 1 || next.columns.len() != first.columns.len() {
         return None;
     }
@@ -98,18 +128,26 @@ fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<usize> {
     let repeats = |h: &[Vec<String>]| h.iter().any(several) && h.len() <= next.rows.len() && h.iter().zip(&next.rows).all(|(a, b)| same_row(a, b));
     let titles = headings.iter().take_while(|r| !several(r)).count();
     if let Some(h) = (0..=titles).filter_map(|title| headings.get(title..)).find(|h| repeats(h)) {
-        return Some(h.len());
+        return Some(Rest { repeated: h.len(), row: None });
+    }
+    let end = last.rows.last().map_or(&[][..], Vec::as_slice);
+    if let (Some((heading, over)), true) = (headings.split_last(), next.rows.len() >= headings.len())
+        && several(heading)
+        && over.iter().zip(&next.rows).all(|(a, b)| same_row(a, b))
+        && let Some(row) = next.rows.get(over.len()).and_then(|r| after_heading(heading, r)).filter(|r| goes_on(end, r))
+    {
+        return Some(Rest { repeated: headings.len(), row: Some(row) });
     }
     // No heading of its own: a row of several texts over figures would be another table's,
     // unless the first page has the same row among its own.
     let known = |r: &Vec<String>| first.rows.iter().skip(first.headings).any(|f| same_row(f, r));
-    let own_heading = next.rows.iter().take(next.headings.max(1)).any(|r| !has_figure(r) && several(r) && !known(r));
-    (!own_heading && same_places(last, next)).then_some(0)
+    let own_heading = next.rows.iter().take(next.headings.max(1)).any(|r| !has_figure(r) && several(r) && !known(r) && !goes_on(end, r));
+    (!own_heading && same_places(last, next)).then_some(Rest { repeated: 0, row: None })
 }
 
 /// `tables`, in page order, with the last table of a page joined to the first of the next page
 /// where that one carries it on: the same columns, under the same headings or none. With `join`
-/// off each stays on its own.
+/// off each stays on its own. A row whose text goes on over the page is put together.
 pub fn joined(tables: &[Table], join: bool) -> Vec<Joined> {
     let mut out: Vec<Joined> = Vec::new();
     for (i, t) in tables.iter().enumerate() {
@@ -119,10 +157,20 @@ pub fn joined(tables: &[Table], join: bool) -> Vec<Joined> {
             carries_on(first, last, t)
         });
         match (on, out.last_mut()) {
-            (Some(repeated), Some(j)) => {
+            (Some(Rest { repeated, row }), Some(j)) => {
                 j.pages[1] = t.page;
                 j.parts.push(i);
-                j.rows.extend(t.rows.iter().skip(repeated).cloned());
+                let mut rows = t.rows.iter().skip(repeated).cloned().peekable();
+                // A row cut at the foot of the page before is one row.
+                if let Some(end) = j.rows.last_mut()
+                    && let Some(rest) = row.or_else(|| rows.next_if(|r| goes_on(end, r)))
+                {
+                    for (cell, t) in end.iter_mut().zip(rest).filter(|(_, t)| !t.is_empty()) {
+                        cell.push(' ');
+                        cell.push_str(&t);
+                    }
+                }
+                j.rows.extend(rows);
                 j.repeated += repeated;
             }
             _ => out.push(Joined { pages: [t.page; 2], parts: vec![i], rows: t.rows.clone(), headings: t.headings, repeated: 0 }),
@@ -151,7 +199,8 @@ impl Joined {
         for c in 0..columns {
             let texts: Vec<String> = self.rows.iter().map(|r| text(r, c)).collect();
             let (head, body) = texts.split_at(self.headings.min(texts.len()));
-            let strs = |t: &[String]| -> Vec<Cell> { column(&t.iter().map(String::as_str).collect::<Vec<_>>()) };
+            let heading = head.join(" ");
+            let strs = |t: &[String]| -> Vec<Cell> { column(heading.trim(), &t.iter().map(String::as_str).collect::<Vec<_>>()) };
             for (row, cell) in rows.iter_mut().zip(strs(head).into_iter().chain(strs(body))) {
                 row.cells.push(match &cell {
                     Cell::Text(t) if dates == Dates::DayFirst => match dated(t) {

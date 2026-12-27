@@ -203,10 +203,15 @@ fn the_lines_between_columns_are_moved_added_and_removed() {
         }
     }
     assert!(focused(&s), "Tab reaches the line");
-    s.h.key_press(egui::Key::ArrowRight);
-    s.settle();
-    let after = place(&s, "Column line 1 of box 1");
-    assert!(after > before);
+    // One press after another, each waiting for its search: the line keeps the focus by itself.
+    let mut after = before;
+    for _ in 0..4 {
+        s.h.key_press(egui::Key::ArrowRight);
+        s.settle();
+        let now = place(&s, "Column line 1 of box 1");
+        assert!(now > after && focused(&s), "{after} to {now}, focus {}", focused(&s));
+        after = now;
+    }
     // By the pointer.
     let line = s.h.get_by_label("Column line 1 of box 1").rect().center();
     s.h.drag_at(line);
@@ -215,9 +220,13 @@ fn the_lines_between_columns_are_moved_added_and_removed() {
     s.h.run_steps(1);
     s.h.drop_at(line - egui::vec2(30.0, 0.0));
     s.settle();
-    assert!(place(&s, "Column line 1 of box 1") < before);
-    s.h.get_by_label("Column line 1 of box 1").focus();
-    s.h.run_steps(2);
+    let dropped = place(&s, "Column line 1 of box 1");
+    assert!(dropped < before && focused(&s), "a line dropped has the focus");
+    for _ in 0..2 {
+        s.h.key_press(egui::Key::ArrowLeft);
+        s.settle();
+    }
+    assert!(place(&s, "Column line 1 of box 1") < dropped - 1.5, "each press moves it");
     s.h.key_press(egui::Key::Delete);
     s.settle();
     assert!(s.has("Page 1 · 4 rows, 2 columns") && s.has("Shop 007"), "the first two columns share a cell");

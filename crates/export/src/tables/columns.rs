@@ -50,7 +50,8 @@ pub(super) fn gutters(lines: &[Vec<&Chunk>], h: f64, figures_only: bool) -> Gutt
     if figures.len() < 2 {
         return Gutters { at: clear_of(&rows, lines, h, false), rows: Vec::new() };
     }
-    let first = clear_of(&figures, lines, h, false);
+    let mut first = clear_of(&figures, lines, h, false);
+    lined_up(&figures, &mut first, h);
     if first.is_empty() {
         return Gutters::default();
     }
@@ -88,6 +89,53 @@ pub(super) fn gutters(lines: &[Vec<&Chunk>], h: f64, figures_only: bool) -> Gutt
         out.at.push(x);
     }
     if out.at.len() >= MAX_COLUMNS { Gutters::default() } else { out }
+}
+
+/// Adds to `cuts`, in order, those between two columns that reach over one another: a long name
+/// in one row, a wide total in another. Figures of several rows ending, beginning or centred at
+/// one place tell them.
+fn lined_up(rows: &[Vec<&Chunk>], cuts: &mut Vec<f64>, h: f64) {
+    /// The most looked for in one stretch between two gutters.
+    const MOST: usize = 8;
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.15 * h;
+    for _ in 0..MOST {
+        let mut more: Vec<f64> = Vec::new();
+        for k in 0..=cuts.len() {
+            let from = k.checked_sub(1).and_then(|k| cuts.get(k)).copied().unwrap_or(f64::NEG_INFINITY);
+            let to = cuts.get(k).copied().unwrap_or(f64::INFINITY);
+            // The pieces side by side in it.
+            let pairs: Vec<[&Chunk; 2]> = rows
+                .iter()
+                .flat_map(|l| l.windows(2))
+                .filter_map(|w| w.first().copied().zip(w.last().copied()))
+                .filter(|(a, b)| from < (a.rect[0] + a.rect[2]) / 2.0 && (b.rect[0] + b.rect[2]) / 2.0 < to)
+                .map(|(a, b)| [a, b])
+                .collect();
+            let lines_up = |of: &[&[&Chunk; 2]]| {
+                [1, 0].into_iter().any(|side| {
+                    let c: Vec<Rect> = of.iter().filter_map(|p| p.get(side)).filter(|c| is_figure(&c.text)).map(|c| c.rect).collect();
+                    let least = 2.max(c.len().div_ceil(2));
+                    let edges: [fn(&Rect) -> f64; 3] = [|r| r[0], |r| r[2], |r| (r[0] + r[2]) / 2.0];
+                    let at_one = |e: fn(&Rect) -> f64| c.iter().any(|a| c.iter().filter(|b| near(e(a), e(b))).count() >= least);
+                    c.len() * 2 >= of.len() && edges.into_iter().any(at_one)
+                })
+            };
+            // The place most of them part at.
+            let mut best: Option<(usize, f64)> = None;
+            for at in pairs.iter().take(SPAN_SAMPLE).map(|[_, b]| b.rect[0] - 0.05 * h) {
+                let parted: Vec<&[&Chunk; 2]> = pairs.iter().filter(|[a, b]| a.rect[2] <= at && at <= b.rect[0]).collect();
+                if parted.len() >= 2 && best.is_none_or(|b| parted.len() > b.0) && lines_up(&parted) {
+                    best = Some((parted.len(), at));
+                }
+            }
+            more.extend(best.map(|b| b.1));
+        }
+        if more.is_empty() || cuts.len() + more.len() > MAX_COLUMNS {
+            return;
+        }
+        cuts.extend(more);
+        cuts.sort_by(f64::total_cmp);
+    }
 }
 
 /// The gutters of `rows`, the lines of `lines` that tell the columns.

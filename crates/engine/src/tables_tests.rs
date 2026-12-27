@@ -212,6 +212,14 @@ fn a_total_alone_on_the_next_page_is_part_of_the_table() {
 }
 
 #[test]
+fn a_column_that_ran_on_to_the_next_page_is_said() {
+    let table = lines(700.0, &[&[(50.0, "Unit"), (200.0, "Rent")], &[(50.0, "Shop"), (200.0, "5,000")], &[(50.0, "Store"), (200.0, "2,000")]]);
+    let column = lines(700.0, &[&[(50.0, "WAULT")], &[(50.0, "4")], &[(50.0, "2")], &[(50.0, "5")]]);
+    assert_eq!(all(&pdf(&[(A4, table), (A4, column.clone())])).notes, [(1, Note::ColumnAlone)]);
+    assert_eq!(all(&pdf(&[(A4, column)])).notes, [(0, Note::NoTable)], "with no table before it");
+}
+
+#[test]
 fn a_damaged_page_is_not_called_a_scan() {
     let whole = pdf(&[(A4, rents(700.0, true)), (A4, "0 0 200 200 re f".into())]);
     // The first page's content is not in the file any more.
@@ -221,6 +229,27 @@ fn a_damaged_page_is_not_called_a_scan() {
     let mut s = Session::new();
     let id = s.open_new("Schedule.pdf", Arc::new(bytes)).unwrap();
     assert_eq!(all(&s.get(id).unwrap().export_source()).notes, [(0, Note::Damaged), (1, Note::NoText)]);
+}
+
+#[test]
+fn a_page_whose_content_is_garbled_is_said_to_be_damaged() {
+    let content = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), rents(700.0, true).as_bytes()).raw.to_vec();
+    let notes = |bad: &[u8]| {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R {A4} /Contents 5 0 R /Resources << /Font << /F 3 0 R >> >> >>"))
+            .stream("/Filter /FlateDecode", bad);
+        let mut s = Session::new();
+        let id = s.open_new("Schedule.pdf", Arc::new(pdf.build())).unwrap();
+        all(&s.get(id).unwrap().export_source()).notes
+    };
+    let garbled: Vec<u8> = content.iter().map(|b| !*b).collect();
+    assert_eq!(notes(&content), [], "whole");
+    assert_eq!(notes(&garbled), [(0, Note::Damaged)], "none of it can be read");
+    let half = content.get(..content.len() * 2 / 3).unwrap_or_default();
+    assert!(notes(half).contains(&(0, Note::Damaged)), "its end is missing: rows may be");
 }
 
 #[test]

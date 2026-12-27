@@ -190,3 +190,18 @@ fn figures_left_out_are_counted_and_warned_of() {
     assert_eq!(listed["tables"][0]["figure_lines_left_out"], 1, "{listed}");
     assert!(listed["warnings"][0].as_str().unwrap().contains("in no table"), "{listed}");
 }
+
+#[test]
+fn figures_kept_as_text_are_counted_and_warned_of() {
+    let rows = [(700, "Unit", "Rent"), (684, "Shop", "5,000 7,500"), (668, "Store", "2,000 pa"), (652, "Yard", "1,000"), (636, "Kiosk", "900")];
+    let texts: Vec<(i32, i32, &str)> = rows.iter().flat_map(|(y, a, b)| [(50, *y, *a), (200, *y, *b)]).collect();
+    // Read as one column, the figures of two are in one cell.
+    let (mut a, _) = opened_page("kept", &texts);
+    let boxed = json!([{ "page": 1, "rect": [40, 130, 300, 215], "columns": [150] }]);
+    let listed = call(&mut a, "doc_tables", json!({ "doc": 2, "boxes": boxed }));
+    let table = &listed["tables"][0];
+    assert_eq!(table["cells"][1], json!(["Shop", "5,000 7,500"]), "{listed}");
+    assert_eq!((&table["cells_with_two_figures"], &table["figures_kept_as_text"]), (&json!(1), &json!(1)), "{listed}");
+    let warned = |what: &str| listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(what));
+    assert!(warned("two or more figures") && warned("does not add them up"), "{listed}");
+}

@@ -175,7 +175,7 @@ fn page_notes(found: &Found) -> Value {
 fn warnings(found: &Found) -> Vec<String> {
     [
         (Note::NoText, "has no text to take. If it is a scan, recognize its text first (ocr_recognize)."),
-        (Note::Damaged, "is damaged in the file: its content is missing or can't be read, so there may have been a table on it."),
+        (Note::Damaged, "is damaged in the file: some or all of its content is missing or can't be read, so a table, or part of one, may be missing."),
         (Note::NoTable, "has no table that could be found. Give a box to take part of a page as a table."),
         (Note::PartlyRead, "has more on it than can be read in full: a table, or part of one, may be missing."),
         (Note::UnknownLetters, "has letters in its tables that the file does not say the meaning of: check them against the page."),
@@ -184,7 +184,11 @@ fn warnings(found: &Found) -> Vec<String> {
             "has cells holding two or more figures, kept as text: columns or rows that could not be told apart. Give a box with columns to part them.",
         ),
         (Note::LeftOut, "has lines with figures close to a table that are in no table, such as a total: give a box round all of it to take them."),
-        (Note::Marked, "has figures with a footnote mark (125\u{b9}) or a word (\u{a3}50 pa) in the same cell, kept as text: Excel does not add them up."),
+        (Note::Marked, "has figures with a footnote mark (125\u{b9}), a word (\u{a3}50 pa) or a name in the same cell, kept as text: Excel does not add them up."),
+        (
+            Note::ColumnAlone,
+            "has one column of figures and no table. It may be a column of the table on the page before that had no room there, so that table may have a column missing.",
+        ),
     ]
     .into_iter()
     .filter_map(|(note, text)| {

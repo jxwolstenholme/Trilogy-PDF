@@ -135,10 +135,14 @@ pub(crate) fn is_worded(text: &str) -> bool {
     (2..=WORDS).contains(&words.len()) && figures == 1 && amounts == 1
 }
 
-/// Whether `text` is nothing but two or more figures, or figures run together: the sign of
-/// columns or rows that were not told apart.
+/// Whether `text` is nothing but two or more figures, has two amounts side by side among its
+/// words, or has figures run together: the sign of columns or rows that were not told apart.
 pub(crate) fn is_crowded(text: &str) -> bool {
     let (mut figures, mut others) = (0usize, false);
+    let amounts: Vec<bool> = text.split_whitespace().filter(|t| !is_sign(t)).map(|t| is_amount(t) && !is_date(t)).collect();
+    if amounts.windows(2).any(|w| w == [true, true]) {
+        return true;
+    }
     for t in text.split_whitespace().filter(|t| !is_sign(t)) {
         let run_together = || {
             t.contains(',') && t.bytes().filter(u8::is_ascii_digit).count() > 4 && t.chars().all(|c| c.is_ascii_digit() || ",.£€$()%-".contains(c))
@@ -167,7 +171,7 @@ pub(super) fn is_amount(text: &str) -> bool {
 
 /// A date in figures (`01/02/2024`, `1.2.24`, `2024-02-01`), for telling a row of data from a
 /// heading. It stays text.
-fn is_date(text: &str) -> bool {
+pub(super) fn is_date(text: &str) -> bool {
     let t = text.trim();
     ['/', '.', '-'].into_iter().any(|sep| {
         let parts: Vec<&str> = t.split(sep).collect();
@@ -250,34 +254,54 @@ fn is_padded_code(text: &str) -> bool {
     t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether `texts` are item numbers of one list: `1.1`, `1.2` ... `1.10`, where `1.10` is not
-/// `1.1`. They go up as item numbers do, all the way down, and go from `.9` or lower to `.10`
-/// where numbers would go down; or some have three parts (`1.1.2`).
-fn is_item_list(texts: &[&str]) -> bool {
-    let mut last: Vec<u32> = Vec::new();
-    let (mut tens, mut parts, mut deep) = (false, 0usize, false);
+/// A heading of item numbers.
+fn numbers_items(heading: &str) -> bool {
+    let last = heading.split(|c: char| !c.is_alphanumeric()).rfind(|w| !w.is_empty()).map(str::to_lowercase);
+    last.is_some_and(|w| matches!(w.as_str(), "item" | "ref" | "reference" | "no" | "nos" | "number" | "clause" | "section" | "para" | "paragraph"))
+}
+
+/// Whether `texts` under `heading` are item numbers of one list: `1.1`, `1.2` ... `1.10`, where
+/// `1.10` is not `1.1`. They go up as item numbers do, all the way down, and the heading says
+/// so, or they go from `.9` or another single digit to `.10` where numbers would go down, or
+/// from `.01` to `.10` by ones, or some have three parts (`1.1.2`). Rents and rates that go up
+/// (`1.05`, `1.10`) are numbers.
+fn is_item_list(heading: &str, texts: &[&str]) -> bool {
+    let mut last: Vec<&str> = Vec::new();
+    let (mut tens, mut parts, mut deep, mut ones) = (false, 0usize, false, 0usize);
+    let value = |p: &str| p.parse::<u32>().unwrap_or(0);
     for t in texts.iter().map(|t| t.trim()).filter(|t| t.starts_with(|c: char| c.is_ascii_digit())) {
-        let item: Option<Vec<u32>> = t.split('.').map(|p| if p.len() > 3 { None } else { p.parse().ok() }).collect();
-        let Some(item) = item else { return false };
-        if item <= last {
+        let item: Vec<&str> = t.split('.').collect();
+        if item.iter().any(|p| p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit())) {
             return false;
         }
-        let under_one = |a: &[u32], b: &[u32]| a.len() == b.len() && a.split_last().zip(b.split_last()).is_some_and(|(a, b)| a.1 == b.1);
-        tens |= item.len() > 1 && item.last() == Some(&10) && under_one(&last, &item) && last.last().is_some_and(|n| *n < 10);
+        if item.iter().map(|p| value(p)).le(last.iter().map(|p| value(p))) {
+            return false;
+        }
+        let end = item.last().copied().unwrap_or_default();
+        if let (Some((before, first)), Some((_, own))) = (last.split_last(), item.split_last())
+            && first == own
+        {
+            tens |= item.len() > 1 && end == "10" && before.len() == 1;
+            ones = if before.len() == 2 && end.len() == 2 && value(end) == value(before) + 1 { ones + 1 } else { 0 };
+        }
+        if item.len() == 2 && end == "01" {
+            ones = 1;
+        }
+        tens |= end == "10" && ones == 10;
         parts += usize::from(item.len() > 1);
         deep |= item.len() > 2;
         last = item;
     }
-    parts > 2 && (tens || deep)
+    parts > 2 && (tens || deep || numbers_items(heading))
 }
 
-/// One column's cells, from its texts below the heading: numbers where they are clearly numbers.
+/// One column's cells, from its texts below `heading`: numbers where they are clearly numbers.
 /// The column settles what a cell alone does not: whole numbers beside codes such as `007` are
 /// codes too, and `(2)` is minus two only among other numbers.
-pub(crate) fn column(texts: &[&str]) -> Vec<Cell> {
+pub(crate) fn column(heading: &str, texts: &[&str]) -> Vec<Cell> {
     let read: Vec<Option<Number>> = texts.iter().map(|t| number(t)).collect();
     let codes = texts.iter().any(|t| is_padded_code(t));
-    let items = is_item_list(texts);
+    let items = is_item_list(heading, texts);
     let sure = read.iter().flatten().filter(|n| !n.unsure).count();
     let words = texts.iter().zip(&read).filter(|(t, n)| n.is_none() && !t.trim().is_empty() && !is_figure(t)).count();
     texts
@@ -435,12 +459,12 @@ mod tests {
 
     #[test]
     fn the_column_settles_what_a_cell_alone_does_not() {
-        let numbers = |texts: &[&str]| column(texts).iter().map(|c| matches!(c, Cell::Number(..))).collect::<Vec<_>>();
+        let numbers = |texts: &[&str]| column("", texts).iter().map(|c| matches!(c, Cell::Number(..))).collect::<Vec<_>>();
         assert_eq!(numbers(&["007", "012", "100"]), [false; 3], "100 is a code beside 007");
         assert_eq!(numbers(&["0", "12", "100"]), [true; 3]);
         assert_eq!(numbers(&["1,200", "(20)", "-"]), [true, true, false]);
         assert_eq!(numbers(&["(1)", "(2)", "See note"]), [false; 3], "note numbers");
         assert_eq!(numbers(&["", "Vacant", "£5"]), [false, false, true]);
-        assert_eq!(column(&["", "x"]), [Cell::Empty, Cell::text("x")]);
+        assert_eq!(column("", &["", "x"]), [Cell::Empty, Cell::text("x")]);
     }
 }

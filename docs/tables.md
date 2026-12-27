@@ -17,7 +17,8 @@ In the preview, numbers are set to the right. The window warns you, with the pag
 
 - **a cell holds two or more figures**, because the columns or rows could not be told apart. They stay as text;
 - **lines with figures close to a table were left out**. One may be a total;
-- **a figure has a footnote mark or a word in its cell**, such as 125¹ or £50 pa. It stays as text, so Excel doesn't add it up;
+- **a figure has a footnote mark, a word or a name in its cell**, such as 125¹, £50 pa, or a rent that could not be told from the tenant's name beside it. It stays as text, so Excel doesn't add it up;
+- **a page has one column of figures alone**. It may be a column of the table on the page before that had no room there, so that table may have a column missing;
 - a page is a scan, is damaged, or has too much on it to read in full.
 
 No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, and a line of small capitals close under a row can be read as part of it.
@@ -37,12 +38,12 @@ A box you have drawn shows the same lines.
 
 ## Tables over several pages
 
-A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. A total alone at the top of the next page is added to its table when it lines up. Tables under different titles, such as Building A and Building B, stay apart even when their headings are the same. Untick **Join tables that carry on over pages** to keep each page apart.
+A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. A total alone at the top of the next page is added to its table when it lines up. A row whose words go on over the page becomes one row; figures are never moved to another row. Tables under different titles, such as Building A and Building B, stay apart even when their headings are the same. Untick **Join tables that carry on over pages** to keep each page apart.
 
 ## What becomes a number
 
 - Amounts, percentages and negatives become numbers and keep their look: £1,250,000, 12.5%, (3,400), -20.
-- Codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down, and so does a column of item numbers such as 1.1, 1.2 to 1.10.
+- Codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down, and so does a column of item numbers such as 1.1, 1.2 to 1.10, or any under a heading such as Item, Ref or No. that go up. Rents and rates that go up, such as 1.05, 1.10, are numbers.
 - Dates stay as they are written, unless you tick **UK dates (day/month/year)**. They then become Excel dates, with 3/4/2026 read as 3 April. Dates that can't be read for sure, such as one with a two-figure year, stay as text, and the window says how many.
 - Anything unclear stays text, such as 1.250,00 or 12/3.
 - Text that looks like a formula stays text.
