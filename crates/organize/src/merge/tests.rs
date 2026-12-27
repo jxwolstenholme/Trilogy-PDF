@@ -683,3 +683,33 @@ fn an_answer_without_a_name_comes_once_to_a_comment_with_several_versions() {
     let (added, _, _, _) = merge(&mut dst, &copy);
     assert_eq!((added, said(&dst).iter().filter(|s| s.contains("agreed")).count()), (1, 1));
 }
+
+/// `doc` with the comment `contents` changed to say "done".
+fn changed_to_done(doc: &Document, contents: &str) -> Document {
+    let mut doc = doc.clone();
+    let at = find(&doc, contents).0;
+    doc.update_dict(at, |d| d.set(b"Contents".to_vec(), PdfString::text("done"))).expect("sets");
+    saved(&doc)
+}
+
+#[test]
+fn a_comment_that_is_here_as_it_was_is_matched_before_one_changed_since() {
+    let nameless = CLOUD.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "");
+    // The copy had it twice, and one of the two was changed here.
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &sheet(&[&nameless, &nameless])).0, 2);
+    let mut dst = changed_to_done(&saved(&dst), "move this wall");
+    assert_eq!(merge(&mut dst, &sheet(&[&nameless, REPLY])), (1, 1, 0, 0));
+    assert_eq!(find(&dst, "agreed").1.reference(b"IRT"), Some(find(&dst, "move this wall").0), "the answer is to the one it was made for");
+}
+
+#[test]
+fn a_comment_changed_here_stands_for_one_of_two_alike_in_a_copy() {
+    let nameless = CLOUD.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "");
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &sheet(&[&nameless])).0, 1);
+    let mut dst = changed_to_done(&saved(&dst), "move this wall");
+    let (added, duplicates, ..) = merge(&mut dst, &sheet(&[&nameless, &nameless]));
+    assert_eq!((added, duplicates), (1, 1), "the second is not lost");
+    assert_eq!(said(&dst), ["done", "move this wall"]);
+}

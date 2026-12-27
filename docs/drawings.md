@@ -82,6 +82,7 @@ Everyone's name, dates, text, layers and measurements come along, and layers wit
 
 - A copy with another number of pages, or pages of another size, gets a warning and is left out until you tick **Merge … all the same**. Each comment goes to the page with the same number and to the same place on it, so check those pages afterwards.
 - Some programs save comments without a name or the date they were made. If such a comment was changed in one copy, its reply can come in twice: once under each version. Two versions whose colour or opacity differs by half a percent or less count as the same.
+- Some programs may remove the notes this app keeps about merged comments. If copies go round through such a program, leave **A colour for each person** off, or comments may come in again as changed versions.
 - A copy with the same number and size of pages can still be the wrong one. If its pages look reordered, or their text is not the drawing's, the window says so and lists the pages. It checks the first 100 pages that have comments, and it can't tell for scans and pages with almost no text. Another sheet of the same project with the same title block may not be noticed either, as most of its text is the same: check the sheet number. The copy is merged unless you untick it.
 - A damaged copy is repaired as far as it can be, and the window says that comments may be missing. Those the file still lists but no longer holds are counted as not brought in. Ask for the copy again if you can.
 - Anything that can't be brought in is counted and listed with the reason.

@@ -126,6 +126,32 @@ fn each_copy_that_is_left_out_says_so_in_its_own_tick_and_keeps_the_keyboard() {
     assert!(can_merge(&h) && says(&h, "merge level-1.pdf all the same"));
 }
 
+#[test]
+fn a_long_file_name_wraps_and_does_not_widen_the_window() {
+    let wide = |name: &str| {
+        let path = format!("/copies/{name}.pdf");
+        let mut h = window(&[(path.as_str(), copy(2, &["Ana"]))]);
+        shot(&mut h, &format!("merge-name-{}.png", name.len()));
+        let window = h.get_by_role_and_label(Role::Dialog, "Merge Marked-up Copies").rect();
+        let label = format!("It will be left out unless you tick this: merge {name}.pdf all the same");
+        let tick = h.get_by_role_and_label(Role::CheckBox, &label);
+        assert!(window.contains_rect(tick.rect()), "{:?} in {window:?}", tick.rect());
+        tick.focus();
+        h.steps(2);
+        h.key_press(egui::Key::Space);
+        h.steps(4);
+        let label = format!("Merge {name}.pdf all the same");
+        let ticked = h.get_by_role_and_label(Role::CheckBox, &label);
+        assert!(ticked.is_focused() && can_merge(&h), "{name}");
+        window.width()
+    };
+    let short = wide("a");
+    for name in ["Riverside Quarter Block B ground floor general arrangement marked up by Ana for coordination".to_owned(), "x".repeat(90)] {
+        let width = wide(&name);
+        assert!(width <= short + 1.0, "{width} for {name}, {short} for a short one");
+    }
+}
+
 /// A drawing of one page for each of `sheets`, which are its words, with a note by `who` on the first.
 fn set(who: &str, sheets: &[&str]) -> Vec<u8> {
     let n = sheets.len();

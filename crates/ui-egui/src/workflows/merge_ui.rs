@@ -12,7 +12,7 @@ use craft::host::{PickRequest, Picked, Wake};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Swatch, SwatchShape};
-use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, LeastWidth, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Spinner, Text};
 use craft::ui::form::FieldGroup;
@@ -364,7 +364,8 @@ fn choosing(ui: &mut Ui, offered: &[Offered], choices: &mut Choices, add_files: 
     let report = preview.and_then(|p| p.as_ref().ok()).map(|r| &r.report);
     let any = choices.copies.iter().any(|t| t.merge);
     Text::new(tl!("Choose the marked-up copies of this drawing. Each comment goes to the page with the same number.").to_string()).show(ui);
-    Stack::new().scroll(Scroll::vertical()).room_height(LIST_ROOM).show(ui, |ui, _| {
+    // As wide as the lines of text around it: a long file name wraps, and the window stays as it is.
+    Stack::new().width(LeastWidth::Line).scroll(Scroll::vertical()).room_height(LIST_ROOM).show(ui, |ui, _| {
         FieldGroup::new(tl!("Marked-up copies")).show(ui, |ui, _| {
             if offered.is_empty() {
                 caption(ui, tl!("Open the copies first, or add their files here.").to_string());
