@@ -8,7 +8,8 @@ use craft::behavior::{Input, Sense};
 use craft::ui::contract::{Common, Component, Cx, Focus as _, MeasureCx, NoValue, Outcome, Role, Show as _};
 use craft::ui::runtime::env::Env;
 use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
-use egui::{Rect, Response, Ui, Vec2, vec2};
+use egui::layers::ShapeIdx;
+use egui::{LayerId, Rect, Response, Ui, Vec2, vec2};
 
 /// More passes than the window takes to settle, so one too small to show the page doesn't go on for ever.
 const PASSES: u8 = 60;
@@ -18,9 +19,16 @@ const SETTLED: u8 = 2 * PER_ASK;
 /// after. Asked again before then, it would move twice.
 const PER_ASK: u8 = 3;
 
-/// A page on its way into view.
+/// The passes the window isn't seen for: until the page has been asked for, passed and come back to.
+const UNSEEN: u8 = PER_ASK + 2;
+
+/// A page on its way into view, or brought there.
 pub(super) struct ToPage {
     page: String,
+    /// It is still on its way. After that this only keeps the page's rows where they are.
+    moving: bool,
+    /// The layer the window paints in.
+    layer: Option<LayerId>,
     /// The passes left.
     passes: u8,
     /// How many of the last passes had the page in view at the same place, and where that is.
@@ -33,7 +41,7 @@ pub(super) struct ToPage {
 
 impl ToPage {
     pub(super) fn new(page: &str) -> Self {
-        Self { page: page.to_owned(), passes: PASSES, settled: 0, at: None, before: None, name_focused: None }
+        Self { page: page.to_owned(), moving: true, layer: None, passes: PASSES, settled: 0, at: None, before: None, name_focused: None }
     }
 
     /// The name on new comments, in view and with the focus.
@@ -41,19 +49,36 @@ impl ToPage {
         Self { name_focused: Some(false), ..Self::new("comment") }
     }
 
-    /// Whether this goes on for the pass that starts now: it ends when the person does something.
-    pub(super) fn goes_on(&mut self, ctx: &egui::Context) -> bool {
+    /// Starts a pass: the moving ends when the person does something.
+    pub(super) fn start_pass(&mut self, ctx: &egui::Context) {
+        if !self.moving {
+            return;
+        }
         // The first pass can still have the press that opened the window.
         let acted = self.passes < PASSES && ctx.input(|i| i.events.iter().any(person_acted));
         self.passes = self.passes.saturating_sub(1);
         self.before = self.at.take();
-        !acted && self.passes > 0
+        self.moving = !acted && self.passes > 0;
     }
 
-    /// Whether the page is there to stay, after a pass.
-    pub(super) fn arrived(&mut self) -> bool {
+    /// Ends a pass: the moving ends when the page is there to stay. The first passes of it aren't painted, so the
+    /// window is seen first with the page in place.
+    pub(super) fn end_pass(&mut self, ctx: &egui::Context) {
+        if !self.moving {
+            return;
+        }
+        if self.passes >= PASSES - UNSEEN
+            && let Some(layer) = self.layer
+        {
+            ctx.graphics_mut(|layers| {
+                let painted = layers.entry(layer);
+                for at in 0..painted.next_idx().0 {
+                    painted.reset_shape(ShapeIdx(at));
+                }
+            });
+        }
         self.settled = if self.at.is_some() && self.at == self.before { self.settled + 1 } else { 0 };
-        self.settled >= SETTLED && self.name_focused != Some(false)
+        self.moving = self.settled < SETTLED || self.name_focused == Some(false);
     }
 
     pub(super) fn is(&self, page: &str) -> bool {
@@ -62,7 +87,7 @@ impl ToPage {
 
     /// Whether the name still has to take the focus.
     pub(super) fn wants_name(&self) -> bool {
-        self.name_focused == Some(false)
+        self.moving && self.name_focused == Some(false)
     }
 
     pub(super) fn name_has_focus(&mut self, focused: bool) {
@@ -73,6 +98,11 @@ impl ToPage {
 
     /// Asks for the page around `ui` to be shown from its top; called just under its heading.
     pub(super) fn reveal(&mut self, ui: &mut Ui) {
+        if !self.moving {
+            RevealPage { common: Common::new(), wanted: None }.show(ui);
+            return;
+        }
+        self.layer = Some(ui.layer_id());
         let view = ui.clip_rect();
         // The heading and the card's edge above this.
         let above = 2.0 * Env::of(ui).tokens.size.control.sm;

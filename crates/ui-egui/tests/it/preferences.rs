@@ -224,6 +224,39 @@ fn opening_preferences_at_a_page_brings_it_into_view() {
     shows(&h, "Enable Acrobat JavaScript");
 }
 
+/// The tops of the pieces of text `text` that show in the last frame.
+fn painted(h: &H, text: &str) -> Vec<f32> {
+    fn walk(shape: &egui::Shape, clip: egui::Rect, text: &str, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text && clip.contains(t.visual_bounding_rect().center()) => out.push(t.pos.y),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|shape| walk(&shape.shape, shape.clip_rect, text, &mut out));
+    out
+}
+
+/// Preferences opened on a page is seen first with that page in place: not at its top, nor on the way.
+#[test]
+fn preferences_opened_at_a_page_is_not_seen_moving_there() {
+    use craft::keymap::CommandRef;
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 920.0));
+    h.run_steps(2);
+    crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" })));
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        assert_eq!(painted(&h, "Interface language"), [0.0; 0], "the top of the window is not seen");
+        seen.extend(painted(&h, "Appearance Mode"));
+        h.run_steps(1);
+    }
+    let place = painted(&h, "Appearance Mode");
+    assert_eq!(place.len(), 1);
+    assert!(seen.len() >= 10 && seen.iter().all(|top| *top == place[0]), "the page keeps its place from when it is seen: {seen:?}");
+}
+
 #[test]
 fn preference_rows_apply_live_and_survive_closing() {
     for case in cases() {

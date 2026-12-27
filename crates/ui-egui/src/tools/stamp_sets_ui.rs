@@ -402,19 +402,25 @@ mod tests {
     fn preferences_that_cannot_be_written_are_said_once_until_they_can() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = started(&dir);
+        let ctx = egui::Context::default();
+        let said = |app: &mut PdfCraftApp| crate::notices::texts(app, &ctx).iter().filter(|text| text.contains("can't be saved")).count();
         let fits = pictures(1 << 20);
         app.custom_stamps = pictures(usize::try_from(craft::settings::store::MAX_CONFIG_BYTES).unwrap() + (1 << 20));
         app.save_settings();
-        assert!(said(&mut app).contains("can't be saved"));
+        assert_eq!(said(&mut app), 1);
         app.save_settings();
-        assert_eq!(said(&mut app), "[]", "not again every time the app tries");
+        assert_eq!(said(&mut app), 1, "not again every time the app tries");
         app.custom_stamps = fits.clone();
         app.save_settings();
-        assert_eq!(said(&mut app), "[]");
+        assert_eq!(said(&mut app), 0, "it goes once they are saved");
         assert!(started(&dir).custom_stamps == fits);
         app.custom_stamps = pictures(usize::try_from(craft::settings::store::MAX_CONFIG_BYTES).unwrap() + (1 << 20));
         app.save_settings();
-        assert!(said(&mut app).contains("can't be saved"), "a new failure is said again");
+        assert_eq!(said(&mut app), 1, "a new failure is said again");
+        app.save_settings();
+        app.custom_stamps.clear();
+        app.save_settings();
+        assert_eq!(said(&mut app), 0);
     }
 
     #[test]

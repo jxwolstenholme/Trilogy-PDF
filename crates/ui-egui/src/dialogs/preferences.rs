@@ -437,8 +437,8 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let PreferencesSession { state, draft, selection, host, to_page, answers } = &mut session;
         let ctx = ui.ctx().clone();
-        if to_page.as_mut().is_some_and(|to| !to.goes_on(&ctx)) {
-            *to_page = None;
+        if let Some(to) = to_page.as_mut() {
+            to.start_pass(&ctx);
         }
         let output = {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
@@ -455,8 +455,8 @@ impl PdfCraftApp {
                 .embedded()
                 .show(ui, &mut prefs)
         };
-        if to_page.as_mut().is_some_and(ToPage::arrived) {
-            *to_page = None;
+        if let Some(to) = to_page.as_mut() {
+            to.end_pass(&ctx);
         }
         if let Some(request) = output.pick_color {
             let answers = Arc::clone(answers);

@@ -498,7 +498,8 @@ impl PdfCraftApp {
             organize_zoom: 1.0,
             image_import: None,
             custom_stamps: Vec::new(),
-            settings_unsaved: false,
+            settings_error: None,
+            settings_notice: None,
             stamp_dialog: None,
             optimize_run: None,
             reduce_quality: Default::default(),
@@ -994,7 +995,7 @@ impl PdfCraftApp {
         dialogs::show(self, ui);
         crate::notices::show(self, ui);
         // A notice or progress change made after the notices' turn (a finished job's result) is posted next pass: ask for it.
-        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() {
+        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() || crate::notices::settings_notice_is_due(self) {
             ctx.request_repaint();
         }
         for view in &mut self.views {
