@@ -647,6 +647,31 @@ fn a_table_over_pages_is_joined_without_its_repeated_heading() {
 }
 
 #[test]
+fn only_a_table_under_the_same_headings_is_joined() {
+    let table = |page: usize, rows: &[[&str; 3]], headings: usize| Table {
+        page,
+        rect: [0.0, 0.0, 300.0, 100.0],
+        columns: vec![[0.0, 90.0], [100.0, 190.0], [200.0, 290.0]],
+        rows: rows.iter().map(|r| r.map(String::from).to_vec()).collect(),
+        headings,
+    };
+    let (group, rent, cost) = (["", "2024", "2025"], ["Unit", "Rent", "Area"], ["Unit", "Area", "Rent"]);
+    let (title, data) = (["Schedule", "", ""], ["Shop", "1,200", "85"]);
+    let first = table(0, &[group, rent, data], 2);
+    let joins = |first: &Table, next: Table| {
+        let j = joined(&[first.clone(), next], true);
+        (j.len() == 1).then_some(j[0].repeated)
+    };
+    assert_eq!(joins(&first, table(1, &[group, rent, data], 2)), Some(2));
+    assert_eq!(joins(&first, table(1, &[data, data], 0)), Some(0));
+    // The columns mean something else under the second heading row.
+    assert_eq!(joins(&first, table(1, &[group, cost, data], 2)), None);
+    assert_eq!(joins(&first, table(1, &[title, cost, data], 2)), None);
+    // A title the first page alone has.
+    assert_eq!(joins(&table(0, &[title, rent, data], 2), table(1, &[rent, data], 1)), Some(1));
+}
+
+#[test]
 fn two_tables_on_a_page_have_a_worksheet_each() {
     let mut d = Draw::default();
     spaced_schedule(&mut d, 50.0);

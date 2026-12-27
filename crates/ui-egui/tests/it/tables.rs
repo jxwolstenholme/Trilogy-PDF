@@ -104,6 +104,9 @@ fn the_dialog_shows_the_tables_and_writes_those_ticked() {
     s.h.get_by_role_and_label(Role::Dialog, "Export to Excel");
     assert!(s.has("Page 1 · 4 rows, 3 columns") && s.has("Page 2 · 3 rows, 3 columns"));
     assert!(s.has("£31,250"), "the preview shows the first table's cells");
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        s.h.render().unwrap().save(Path::new(&dir).join("tables-to-excel.png")).unwrap();
+    }
     s.h.get_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Page 1 "))).expect("a tick box").click();
     s.settle();
     s.click("Export…");

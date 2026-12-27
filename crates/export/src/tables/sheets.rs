@@ -39,12 +39,16 @@ fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<usize> {
     if next.page != last.page + 1 || next.columns.len() != first.columns.len() {
         return None;
     }
-    let repeated = first.rows.iter().take(first.headings).zip(&next.rows).take_while(|(a, b)| same_row(a, b)).count();
-    if repeated > 0 {
-        return Some(repeated);
+    let several = |r: &Vec<String>| r.iter().filter(|t| !t.is_empty()).nth(1).is_some();
+    // All the heading rows, or those under a title that only the first page has. Some of them
+    // alone would put figures under headings that are not theirs.
+    let headings = first.rows.get(..first.headings).unwrap_or_default();
+    let repeats = |h: &[Vec<String>]| h.iter().any(several) && h.len() <= next.rows.len() && h.iter().zip(&next.rows).all(|(a, b)| same_row(a, b));
+    if let Some(h) = (0..headings.len()).filter_map(|title| headings.get(title..)).find(|h| repeats(h)) {
+        return Some(h.len());
     }
     // No heading of its own: a row of several texts over figures would be another table's.
-    let own_heading = next.rows.first().is_some_and(|r| !has_figure(r) && r.iter().filter(|t| !t.is_empty()).nth(1).is_some());
+    let own_heading = next.rows.iter().take(next.headings.max(1)).any(|r| !has_figure(r) && several(r));
     (!own_heading && same_places(last, next)).then_some(0)
 }
 
