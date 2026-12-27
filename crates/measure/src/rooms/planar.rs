@@ -1,5 +1,6 @@
 //! Lines cut up where they meet, and the closed regions they make.
 use super::index::{Index, Piece};
+use super::steps::Steps;
 use super::{TooMany, at, cross, dot, foot, sub};
 use crate::{Point, distance};
 use std::collections::HashMap;
@@ -190,14 +191,15 @@ fn cut_pair(cuts: &mut Cuts, lines: &[Line], (i, j): (u32, u32), eps: f64) {
 }
 
 impl Planar {
-    pub fn new(lines: &[Line], eps: f64) -> Result<Self, TooMany> {
+    pub fn new(lines: &[Line], eps: f64, steps: &Steps) -> Result<Self, TooMany> {
         let pieces: Vec<Piece> = lines.iter().map(|l| l.ends).collect();
-        let index = Index::new(&pieces, eps)?;
+        let index = Index::new(&pieces, eps, steps)?;
         let mut cuts: Cuts = Vec::new();
         let mut pairs = 0usize;
         for cell in index.cells() {
-            pairs = pairs.saturating_add(cell.len().saturating_mul(cell.len()) / 2);
-            if pairs > MAX_PAIRS || cuts.len() > MAX_PIECES {
+            let here = cell.len().saturating_mul(cell.len()) / 2;
+            pairs = pairs.saturating_add(here);
+            if !steps.take(here) || pairs > MAX_PAIRS || cuts.len() > MAX_PIECES {
                 return Err(TooMany);
             }
             for (n, &i) in cell.iter().enumerate() {
@@ -238,13 +240,16 @@ impl Planar {
                 last = v;
             }
             add(last, to);
-            if edges.len() > MAX_PIECES {
+            if edges.len() > MAX_PIECES || !steps.take(1) {
                 return Err(TooMany);
             }
         }
+        if !steps.take(edges.len().saturating_mul(20)) {
+            return Err(TooMany);
+        }
         let points = welder.points;
         let pieces: Vec<Piece> = edges.iter().map(|e| [at(&points, e.a as usize), at(&points, e.b as usize)]).collect();
-        let index = Index::new(&pieces, eps)?;
+        let index = Index::new(&pieces, eps, steps)?;
         let mut out = Self { points, edges, index, ..Self::default() };
         out.trace();
         Ok(out)
@@ -300,12 +305,11 @@ impl Planar {
     }
 
     /// The half facing `from` of the nearest edge to its left that `counts` allows.
-    fn left_of(&self, from: Point, counts: impl Fn(&Edge) -> bool) -> Option<Half> {
+    fn left_of(&self, from: Point, counts: impl Fn(usize) -> bool) -> Option<Half> {
         let mut best: Option<(f64, Half)> = None;
         self.index.leftwards(from, |i| {
-            let e = self.edges.get(i)?;
             let [a, b] = self.piece(i);
-            if (a[1] > from[1]) == (b[1] > from[1]) || !counts(e) {
+            if (a[1] > from[1]) == (b[1] > from[1]) || !counts(i) {
                 return None;
             }
             let x = a[0] + (b[0] - a[0]) * ((from[1] - a[1]) / (b[1] - a[1]));
@@ -391,8 +395,9 @@ impl Planar {
         // From the left: what is left of an island's leftmost corner has its region already.
         holes.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, corner, n) in holes {
-            let own = n;
-            let beside = self.left_of(corner, |_| true).map(|h| at(&loop_of, h as usize)).filter(|l| *l != own);
+            // Its own edges are at or right of the corner, whatever the rounding of where they pass it says.
+            let other = |i: usize| [0, 1].iter().all(|side| at(&loop_of, i.saturating_mul(2).saturating_add(*side)) != n);
+            let beside = self.left_of(corner, other).map(|h| at(&loop_of, h as usize));
             let region = beside.map(|l| at(&region_of, l as usize)).filter(|r| *r != NONE).unwrap_or(OUTSIDE);
             if let Some(slot) = region_of.get_mut(n as usize) {
                 *slot = region;

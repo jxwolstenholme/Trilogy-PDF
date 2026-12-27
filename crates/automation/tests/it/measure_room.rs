@@ -127,3 +127,61 @@ fn a_room_that_cant_be_told_is_refused_and_adds_nothing() {
     assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["count"], 0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_measured_area_is_put_right_by_its_corners() {
+    let dir = workdir("reshape");
+    let (mut a, doc) = open(&dir);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let args =
+        json!({"doc":doc,"page":1,"at":shown(120.0, 120.0),"gap":2.5,"add":true,"cut_out":true,"label":"Unit 1","layer":"GIA","color":"#336699"});
+    ok(&mut a, "measure_room", args);
+    let listed = |a: &mut Automation| ok(a, "measure_list", json!({"doc":doc}))["measurements"][0].clone();
+    let before = listed(&mut a);
+    assert!((value(&before) - 99.0).abs() < 0.01, "{before}");
+
+    // Half as deep, which leaves the column in it.
+    let half = json!([shown(56.0, 56.0), shown(156.0, 56.0), shown(156.0, 106.0), shown(56.0, 106.0)]);
+    let out = ok(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":1,"points":half}));
+    assert!((value(&out) - 49.0).abs() < 0.01, "{out}");
+    let after = listed(&mut a);
+    for kept in ["label", "layer", "author", "scale", "id", "extras"] {
+        assert_eq!(after[kept], before[kept], "{kept}");
+    }
+    assert_ne!(after["points"], before["points"]);
+    // The cut-outs as well, in the same step.
+    let hole = json!([[shown(60.0, 60.0), shown(80.0, 60.0), shown(80.0, 80.0), shown(60.0, 80.0)]]);
+    let out = ok(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":1,"points":half,"cutouts":hole}));
+    assert!((value(&out) - 46.0).abs() < 0.01, "{out}");
+    for _ in 0..2 {
+        ok(&mut a, "edit_undo", json!({"doc":doc}));
+    }
+    assert_eq!(listed(&mut a), before);
+    // The way every other shape's points are set does the same.
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":1,"points":half}));
+    assert!((value(&listed(&mut a)) - 49.0).abs() < 0.01);
+
+    let bow_tie = json!([shown(56.0, 56.0), shown(156.0, 156.0), shown(156.0, 56.0), shown(56.0, 156.0)]);
+    let inside_the_column = json!([shown(82.0, 82.0), shown(88.0, 82.0), shown(88.0, 88.0), shown(82.0, 88.0)]);
+    for bad in [json!([]), json!([[1, 1], [2, 2]]), json!([[1, 1], [2, 2], "x"]), json!(7), bow_tie, inside_the_column] {
+        assert!(a.call("measure_reshape", &json!({"doc":doc,"page":1,"index":1,"points":bad})).is_err(), "{bad}");
+    }
+    for index in [0, 2, -1] {
+        assert!(a.call("measure_reshape", &json!({"doc":doc,"page":1,"index":index,"points":half})).is_err());
+    }
+    assert!((value(&listed(&mut a)) - 49.0).abs() < 0.01, "refused changes change nothing");
+}
+
+#[test]
+fn what_may_be_wrong_comes_with_the_room() {
+    let dir = workdir("doubts");
+    let (mut a, doc) = open(&dir);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    // The door is wider than is closed, so the outline runs on into the other room.
+    let seen = ok(&mut a, "measure_room", json!({"doc":doc,"page":1,"at":shown(120.0, 120.0)}));
+    let doubts = seen["room"]["doubts"].as_array().unwrap();
+    let wide = doubts.iter().find(|d| d["kind"] == "wide_opening").unwrap_or_else(|| panic!("{seen}"));
+    assert!(wide["text"].as_str().unwrap().contains("wider"), "{wide}");
+    let seen = ok(&mut a, "measure_room", json!({"doc":doc,"page":1,"at":shown(120.0, 120.0),"gap":2.5}));
+    assert!(seen["room"]["doubts"].as_array().unwrap().iter().all(|d| d["kind"] != "wide_opening"), "{seen}");
+}

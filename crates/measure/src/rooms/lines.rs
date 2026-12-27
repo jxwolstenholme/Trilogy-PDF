@@ -1,14 +1,19 @@
 //! Which of a drawing's lines are walls. All lengths are real metres.
 use super::index::{Index, Piece};
-use super::planar::{Groups, Kind, LONE, Level, Line, NEVER, Planar, Quick, WALL, Welder, turn};
+use super::planar::{Edge, Groups, Kind, LONE, Level, Line, NEVER, Planar, Quick, WALL, Welder, turn};
+use super::steps::Steps;
 use super::{TooMany, at, cross, dot, foot, sub, unit};
 use crate::snap::Look;
 use crate::{Point, distance};
 
 /// The thickest wall whose two faces are taken for one.
 pub(super) const WALL_MOST: f64 = 0.7;
+/// The thickest wall an opening is closed in.
+pub(super) const WALL_THICK: f64 = 1.0;
 /// Two faces closer than this need no further proof that they are one wall's.
-const WALL_USUAL: f64 = 0.35;
+pub(super) const WALL_USUAL: f64 = 0.35;
+/// The longest side of what may be clicked on by mistake: a table, a bed, a column.
+pub(super) const FURNITURE: f64 = 2.6;
 /// The radius of a door swing.
 const DOOR: std::ops::RangeInclusive<f64> = 0.35..=1.7;
 
@@ -35,13 +40,13 @@ fn set<T>(list: &mut [T], i: usize, value: T) {
 }
 
 /// The lines, each as likely a wall as it looks.
-pub(super) fn classify(drawn: &[Drawn], eps: f64) -> Result<Vec<Line>, TooMany> {
+pub(super) fn classify(drawn: &[Drawn], eps: f64, steps: &Steps) -> Result<Vec<Line>, TooMany> {
     let pieces: Vec<Piece> = drawn.iter().map(|d| d.ends).collect();
-    let index = Index::new(&pieces, eps)?;
+    let index = Index::new(&pieces, eps, steps)?;
     let mut never: Vec<bool> = drawn.iter().map(|d| d.look.dashed).collect();
     let swings = door_swings(&pieces, &index, eps, &mut never);
     let straight = straight_runs(&pieces, eps);
-    hatching(&pieces, &index, &straight, eps, &mut never);
+    hatching(&pieces, &index, &straight, eps, &mut never, steps);
     let paired = paired(drawn, &pieces, &index, eps, &never);
     let weights = Weights::of(drawn, &pieces, &paired);
     // A run broken into pieces is one line: it is a wall if a good part of it is.
@@ -171,7 +176,7 @@ fn paired(drawn: &[Drawn], pieces: &[Piece], index: &Index, eps: f64, never: &[b
             let pairs = found.iter().filter(|(far, _, j)| {
                 // Further off, it counts only if the other isn't already closer to a face of its own: a worktop's front runs
                 // alongside a wall too.
-                *far <= WALL_USUAL || *far <= WALL_MOST && at(&nearest, *j as usize).0 >= far * 0.6
+                *far <= WALL_USUAL || *far <= WALL_MOST && at(&nearest, *j as usize).0 >= far * 0.75
             });
             pairs.count() as f64 / found.len().max(1) as f64
         })
@@ -214,7 +219,7 @@ impl Weights {
 }
 
 /// Lines repeated at even steps, six or more: hatching, floor tiles, stair treads.
-fn hatching(pieces: &[Piece], index: &Index, straight: &[u32], eps: f64, never: &mut [bool]) {
+fn hatching(pieces: &[Piece], index: &Index, straight: &[u32], eps: f64, never: &mut [bool], steps: &Steps) {
     const LEAST: usize = 6;
     struct Row {
         off: f64,
@@ -286,16 +291,17 @@ fn hatching(pieces: &[Piece], index: &Index, straight: &[u32], eps: f64, never: 
         };
         let mut done = vec![false; rows.len()];
         for (i, row) in rows.iter().enumerate() {
-            if at(&done, i) {
+            if at(&done, i) || !steps.take(200) {
                 continue;
             }
             let next = rows.iter().skip(i.saturating_add(1)).take_while(|r| r.off <= row.off + WALL_MOST).take(200);
-            let steps: Vec<f64> =
+            let ahead: Vec<f64> =
                 next.filter(|r| r.off - row.off > (eps * 3.0).max(0.005) && beside(row, r)).map(|r| r.off - row.off).take(12).collect();
-            for step in steps {
+            for step in ahead {
                 let mut members = vec![i];
                 let mut last = row;
                 while members.len() < rows.len()
+                    && steps.take(32)
                     && let Some(n) = step_on(last, step)
                     && let Some(r) = rows.get(n)
                 {
@@ -516,8 +522,12 @@ pub(super) fn text(plan: &mut Planar, pt: f64) {
             })
             .take(64)
     };
+    let steps = plan.index.steps();
     let mut row: Vec<usize> = Vec::new();
     for (i, (group, b)) in small.iter().enumerate() {
+        if !steps.take(200) {
+            return;
+        }
         if beside(i, size(b) * 0.9).take(2).count() == 2 {
             row.push(*group);
             // The first and last of a row have only one beside them.
@@ -534,9 +544,9 @@ pub(super) fn text(plan: &mut Planar, pt: f64) {
 }
 
 /// Joints across gaps up to `most` between a line's loose end and the line it was meant to meet.
-pub(super) fn joints(lines: &[Line], most: f64, eps: f64) -> Result<Vec<Line>, TooMany> {
+pub(super) fn joints(lines: &[Line], most: f64, eps: f64, steps: &Steps) -> Result<Vec<Line>, TooMany> {
     let pieces: Vec<Piece> = lines.iter().map(|l| l.ends).collect();
-    let index = Index::new(&pieces, eps)?;
+    let index = Index::new(&pieces, eps, steps)?;
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.level > NEVER) {
         for end in line.ends {
@@ -577,4 +587,84 @@ pub(super) fn joints(lines: &[Line], most: f64, eps: f64) -> Result<Vec<Line>, T
         }
     }
     Ok(out)
+}
+
+/// Take single lines for walls where they carry a wall on: round a chimney breast, or along a wall too thick for its two
+/// faces to be told to belong together. From where a wall's line stops, that is the shortest way along single lines to
+/// another place on a wall.
+pub(super) fn carry_on(plan: &mut Planar) {
+    const FAR: f64 = 60.0;
+    const MOST: usize = 600;
+    let steps = plan.index.steps().clone();
+    let mut ways: Vec<Vec<(u32, u32)>> = vec![Vec::new(); plan.points.len()];
+    let mut walls: Vec<u32> = vec![0; plan.points.len()];
+    for (i, e) in plan.edges.iter().enumerate().filter(|(_, e)| e.level > NEVER) {
+        for (v, other) in [(e.a, e.b), (e.b, e.a)] {
+            if let Some(ways) = ways.get_mut(v as usize) {
+                ways.push((other, i as u32));
+            }
+            if e.level >= WALL
+                && let Some(n) = walls.get_mut(v as usize)
+            {
+                *n = n.saturating_add(1);
+            }
+        }
+    }
+    // A line drawn a little past the corner it was meant for doesn't stop there.
+    let past = |e: &Edge| at(&walls, e.a as usize).max(at(&walls, e.b as usize)) > 2 && distance(plan.point(e.a), plan.point(e.b)) < 0.1;
+    let stops = |v: u32| {
+        let mut own = ways.get(v as usize).into_iter().flatten().filter_map(|(_, e)| plan.edges.get(*e as usize)).filter(|e| e.level >= WALL);
+        at(&walls, v as usize) == 1 && !own.any(past)
+    };
+    let ends: Vec<u32> = (0..plan.points.len() as u32).filter(|v| stops(*v)).collect();
+    let none = Vec::new();
+    for start in ends {
+        let near = |v: u32| ways.get(v as usize).unwrap_or(&none);
+        if near(start).len() < 2 || !steps.take(near(start).len()) {
+            continue;
+        }
+        let mut best: Quick<u32, (f64, u32)> = Quick::default();
+        best.insert(start, (0.0, u32::MAX));
+        let mut next = std::collections::BTreeSet::from([(0u64, start)]);
+        let mut looked = 0;
+        let mut goal = None;
+        while let Some((_, v)) = next.pop_first() {
+            looked += 1;
+            if looked > MOST || !steps.take(near(v).len().saturating_add(4)) {
+                break;
+            }
+            if v != start && at(&walls, v as usize) > 0 {
+                goal = Some(v);
+                break;
+            }
+            let so_far = best.get(&v).map_or(0.0, |b| b.0);
+            for &(to, edge) in near(v).iter().filter(|(_, e)| at(&plan.edges, *e as usize).level < WALL) {
+                let far = so_far + length(plan.piece(edge as usize));
+                if far <= FAR && best.get(&to).is_none_or(|(b, _)| far < *b) {
+                    best.insert(to, (far, edge));
+                    next.insert(((far * 1e6) as u64, to));
+                }
+            }
+        }
+        let mut path = Vec::new();
+        let mut v = goal;
+        while let Some(now) = v
+            && let Some(&(_, edge)) = best.get(&now)
+            && let Some(e) = plan.edges.get(edge as usize)
+        {
+            path.push(edge);
+            v = Some(if e.a == now { e.b } else { e.a });
+        }
+        // No further than a wall is thick may be the end of a wall at an opening. One that doesn't quite meet the faces is
+        // closed with the opening.
+        let cap = goal.is_some_and(|v| best.get(&v).is_some_and(|b| b.0 <= WALL_MOST));
+        if cap && path.iter().any(|e| at(&plan.edges, *e as usize).kind == Kind::Joint) {
+            continue;
+        }
+        for edge in path {
+            if let Some(e) = plan.edges.get_mut(edge as usize) {
+                e.level = WALL;
+            }
+        }
+    }
 }

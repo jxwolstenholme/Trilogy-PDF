@@ -5,6 +5,8 @@ use pdfcraft_testkit::Pdf;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+mod furnished;
+
 /// A page's content in metres from a corner of the building, at 1:100.
 #[derive(Clone)]
 struct Plan {
@@ -157,7 +159,7 @@ fn a_room_follows_the_inside_of_its_walls_and_closes_its_doors() {
     assert_eq!(left.openings.len(), 2);
     let right = plan.measures([8.0, 3.0], RIGHT, 0.01);
     assert_eq!((right.outline.len(), right.openings.len()), (4, 1));
-    assert!(!right.single_lines && !right.crossed);
+    assert!(right.doubts.is_empty(), "{:?}", right.doubts);
     // Inside the swing of a door is still the room.
     plan.measures([5.5, 2.3], RIGHT, 0.01);
 }
@@ -233,13 +235,13 @@ fn grid_and_dimension_lines_across_a_room_are_not_walls() {
         plan.rect([x, 1.55, x + 0.1, 1.75], "s")
     });
     let room = plan.measures([1.0, 1.0], LEFT, 0.02);
-    assert!(room.crossed, "it says that lines were ignored");
+    assert!(room.doubts.contains(&Doubt::LinesInside), "it says that lines were ignored");
     assert!(room.shapes.is_empty(), "figures aren't columns: {:?}", room.shapes);
     plan.measures([3.0, 2.2], LEFT, 0.02);
     plan.measures([8.0, 4.0], RIGHT, 0.02);
     // Told that single lines are walls, it stops at them.
     let single = plan.find_with([1.0, 1.0], Options { single_lines: true, ..Options::default() }).unwrap();
-    assert!(plan.area(&single) < LEFT * 0.5 && single.single_lines);
+    assert!(plan.area(&single) < LEFT * 0.5 && single.doubts.contains(&Doubt::SingleLines));
 }
 
 #[test]
@@ -295,7 +297,7 @@ fn a_curved_wall_is_followed() {
         .arc([5.0, 3.0], [7.7, 3.0], half);
     let want = 4.7 * 5.4 + std::f64::consts::PI * 2.7 * 2.7 / 2.0;
     let room = plan.measures([3.0, 3.0], want, want * 0.003);
-    assert!(room.outline.len() > 8 && !room.single_lines);
+    assert!(room.outline.len() > 8 && !room.doubts.contains(&Doubt::SingleLines));
 }
 
 #[test]
@@ -371,7 +373,7 @@ fn a_plan_of_single_lines_has_rooms_too() {
         [4.0, 2.9, 4.0, 5.0],
     ]);
     let room = plan.measures([1.0, 1.0], 20.0, 0.01);
-    assert!(room.single_lines, "it says what it took for walls");
+    assert!(room.doubts.contains(&Doubt::SingleLines), "it says what it took for walls");
     assert_eq!(room.openings.len(), 1);
     plan.measures([6.0, 1.0], 25.0, 0.01);
 }
@@ -497,6 +499,46 @@ fn a_dense_sheet_is_answered_or_refused_at_the_limit() {
     let open = dense(400).find_with([2.5, 2.0], narrow);
     assert!(open.is_ok_and(|room| room.outline.len() > 8), "the strokes are all there is round it");
     assert_eq!(dense(1000).find_with([2.5, 2.0], narrow), Err(NoRoom::TooMany));
+}
+
+#[test]
+fn a_search_cut_short_says_so_and_gives_no_outline() {
+    let plan = house();
+    let doc = plan.doc();
+    let geometry = snap::geometry(&doc, 0).unwrap();
+    let click = plan.at([2.5, 2.0]);
+    let scale = crate::scale_set_at(&doc, 0, click).unwrap().unwrap();
+    let within = |most: u64| {
+        let steps = Steps::new(most);
+        (find_within(&geometry, click, [[0.0, 0.0], [842.0, 595.0]], &scale, Options::default(), &steps), steps.spent())
+    };
+    let (whole, spent) = within(MOST_STEPS);
+    assert!(!spent && whole.is_ok());
+    let mut most = 1;
+    let mut short = 0;
+    while within(most).1 {
+        assert_eq!(within(most).0, Err(NoRoom::TooBusy), "after {most} steps");
+        short += 1;
+        most += most / 8 + 1;
+    }
+    assert!(short > 20, "the steps are counted all the way");
+    assert_eq!(within(most).0, whole);
+}
+
+#[test]
+fn a_sheet_too_crowded_to_be_sure_is_refused() {
+    // Short lines all over a large sheet, and a click between them where nothing closes a room.
+    let mut plan = Plan { page: "/MediaBox [0 0 3370 2384]".into(), ..Plan::new() };
+    let mut seed = 1u64;
+    let mut any = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    for _ in 0..150_000 {
+        let (x, y) = (any() * 3370.0, any() * 2384.0);
+        writeln!(plan.content, "{x:.2} {y:.2} m {:.2} {:.2} l S", x + any() * 12.0 - 6.0, y + any() * 12.0 - 6.0).unwrap();
+    }
+    assert_eq!(plan.find_with([38.0, 17.0], Options::default()), Err(NoRoom::TooBusy));
 }
 
 #[test]

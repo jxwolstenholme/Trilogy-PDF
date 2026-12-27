@@ -21,7 +21,7 @@ use pdfcraft_engine::{
     measure::{
         self, Point,
         length::LengthUnit,
-        rooms::{DEFAULT_GAP, NoRoom, Options},
+        rooms::{DEFAULT_GAP, Doubt, NoRoom, Options},
         snap::Geometry,
     },
 };
@@ -103,12 +103,37 @@ fn why(e: NoRoom) -> &'static str {
             "The room isn't closed: there is an opening wider than the largest one closed, or a gap in the walls. Try a wider opening, or use the Area tool."
         ),
         NoRoom::SheetEdge => tl!("That is outside the building or open to the edge of the sheet. Click inside a room."),
-        NoRoom::OnWall => tl!("That is on a line or inside a wall. Click in the open part of the room."),
+        NoRoom::OnWall => {
+            tl!("That is on a line, inside a wall or on something in the room, such as a column. Click in the open part of the room.")
+        }
+        NoRoom::TooBusy => tl!("The drawing is too busy here to be sure of the room. Use the Area tool and click the corners."),
         NoRoom::TooMany => tl!("There are too many lines here to follow (the limit is 300,000). Use the Area tool."),
         NoRoom::Unclear => tl!("The outline can't be told from the lines here. Use the Area tool."),
         NoRoom::NoScale => tl!("Set the scale of this page first, so the room can be measured."),
         NoRoom::NoPage => tl!("The page can't be read."),
         NoRoom::BadGap => tl!("The widest opening must be from 0 to 20 metres."),
+    }
+}
+
+fn doubt(d: Doubt) -> &'static str {
+    match d {
+        Doubt::SingleLines => {
+            tl!("Single lines were taken for walls, because nothing else closes the room. Check that the outline follows walls and not a grid line.")
+        }
+        Doubt::LinesInside => {
+            tl!("There are lines inside the outline that could be walls. If one of them is a wall, the room is smaller than this.")
+        }
+        Doubt::Furniture => tl!(
+            "Something drawn against a wall, such as a worktop, a wardrobe or a bed, was counted as part of the room. If it is a wall, the room is smaller than this."
+        ),
+        Doubt::CloseLines => tl!(
+            "Several lines run close together along the walls. The outline follows the innermost, which may be a skirting, a pipe or a cupboard front. If it is, the room is larger than this."
+        ),
+        Doubt::FreeStanding => tl!("Something that stands on its own was taken for a wall. If it is furniture, the room is larger than this."),
+        Doubt::WideOpening => {
+            tl!("The outline runs on through an opening wider than the widest one closed. If that is where the room ends, it is smaller than this.")
+        }
+        Doubt::Small => tl!("This is small enough to be a cupboard, a shaft or a piece of furniture. Check that it is the space you meant."),
     }
 }
 
@@ -248,14 +273,15 @@ pub(super) fn section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document
             let words = if state.room.cut_out { tl!("Closed shapes taken off: {n}") } else { tl!("Closed shapes inside, not taken off: {n}") };
             lines.push(crate::i18n::fmt(words, &[("n", &room.shapes.len().to_string())]));
         }
-        if room.single_lines {
-            lines.push(tl!("Single lines were taken for walls. Check that none is a dimension or grid line.").to_owned());
-        }
-        if room.crossed {
-            lines.push(tl!("Single lines across the room were not taken for walls. If they are, tick Single lines are walls.").to_owned());
-        }
-        let tone = if room.single_lines || room.crossed { Tone::Warn } else { Tone::Neutral };
-        Notice::new(tone, tl!("Check the outline, then add it.")).lines(lines).show(ui);
+        // What may be wrong comes before what was done.
+        let mut said: Vec<String> = room.doubts.iter().map(|d| doubt(*d).to_owned()).collect();
+        said.append(&mut lines);
+        let notice = if room.doubts.is_empty() {
+            Notice::new(Tone::Neutral, tl!("Check the outline, then add it."))
+        } else {
+            Notice::new(Tone::Warn, tl!("This area may be wrong. Check the outline before you add it."))
+        };
+        notice.lines(said).show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {
             add = Button::new(tl!("Add room area")).enabled(doc.allows_annotation()).show(ui).clicked();
             if Button::new(tl!("Discard outline")).show(ui).clicked() {

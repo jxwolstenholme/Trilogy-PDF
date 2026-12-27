@@ -1,5 +1,6 @@
 //! A grid over line pieces, to find those near a point or along a line without looking at them all.
 use super::TooMany;
+use super::steps::Steps;
 use crate::Point;
 
 /// The most cells along a side.
@@ -20,11 +21,12 @@ pub(super) struct Index {
     items: Vec<u32>,
     /// How far from a line its pieces are still found.
     pad: f64,
+    steps: Steps,
 }
 
 impl Index {
     /// An index that finds a piece from as far as `pad` away.
-    pub fn new(pieces: &[Piece], pad: f64) -> Result<Self, TooMany> {
+    pub fn new(pieces: &[Piece], pad: f64, steps: &Steps) -> Result<Self, TooMany> {
         let mut low = [f64::MAX; 2];
         let mut high = [f64::MIN; 2];
         for [x, y] in pieces.iter().flatten() {
@@ -32,7 +34,7 @@ impl Index {
             high = [high[0].max(*x), high[1].max(*y)];
         }
         if pieces.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self { steps: steps.clone(), ..Self::default() });
         }
         let (w, h) = (high[0] - low[0] + 4.0 * pad, high[1] - low[1] + 4.0 * pad);
         let cell = (w * h / pieces.len() as f64).sqrt().max(w.max(h) / SIDE as f64).max(pad * 2.0).max(1e-9);
@@ -45,6 +47,7 @@ impl Index {
             start: Vec::new(),
             items: Vec::new(),
             pad,
+            steps: steps.clone(),
         };
         let mut counts = vec![0u32; index.cols.saturating_mul(index.rows).saturating_add(1)];
         let mut entries = 0usize;
@@ -56,7 +59,7 @@ impl Index {
                 }
                 true
             });
-            if entries > MAX_ENTRIES {
+            if entries > MAX_ENTRIES || !steps.take(4) {
                 return Err(TooMany);
             }
         }
@@ -120,6 +123,10 @@ impl Index {
         self.items.get(from as usize..to as usize).unwrap_or_default()
     }
 
+    pub fn steps(&self) -> &Steps {
+        &self.steps
+    }
+
     pub fn cells(&self) -> impl Iterator<Item = &[u32]> + '_ {
         (0..self.start.len().saturating_sub(1)).map(|at| self.cell_items(at))
     }
@@ -130,8 +137,12 @@ impl Index {
             return;
         }
         self.along(probe, |at| {
-            self.cell_items(at).iter().for_each(|&i| visit(i as usize));
-            true
+            let items = self.cell_items(at);
+            let more = self.steps.take(items.len().saturating_add(1));
+            if more {
+                items.iter().for_each(|&i| visit(i as usize));
+            }
+            more
         });
     }
 
@@ -147,7 +158,11 @@ impl Index {
             if hit > self.origin[0] + (c as f64 + 1.0) * self.cell {
                 return;
             }
-            for &i in self.cell_items(r.saturating_mul(self.cols).saturating_add(c)) {
+            let items = self.cell_items(r.saturating_mul(self.cols).saturating_add(c));
+            if !self.steps.take(items.len().saturating_add(1)) {
+                return;
+            }
+            for &i in items {
                 if let Some(x) = visit(i as usize) {
                     hit = hit.max(x);
                 }

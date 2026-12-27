@@ -2,6 +2,8 @@
 use pdfcraft_content::{Matrix, Op};
 use pdfcraft_cos::Object;
 
+use crate::Point;
+
 /// Brighter than this can't be told from the paper.
 const PAPER: f32 = 0.97;
 
@@ -79,4 +81,40 @@ fn brightness(op: &Op) -> f32 {
         _ => 0.5,
     };
     bright as f32
+}
+
+/// The box round what a clipping path lets show, in user space: all of it for an upright rectangle, a little more
+/// than it for any other shape. `None` lets everything show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Clip(Option<[Point; 2]>);
+impl Clip {
+    /// What holds once a path of these segments has been painted: clipped to it as well if it `clips`, which is then done.
+    pub fn after(self, clips: &mut bool, path: &[[f32; 4]]) -> Self {
+        if !std::mem::take(clips) {
+            return self;
+        }
+        self.within(path.iter().flat_map(|s| [[s[0], s[1]], [s[2], s[3]]]).map(|p| p.map(f64::from)))
+    }
+    /// Clipped to the box round `points` as well; no points let nothing show.
+    pub fn within(self, points: impl IntoIterator<Item = Point>) -> Self {
+        let [mut low, mut high] = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        for p in points {
+            low = [low[0].min(p[0]), low[1].min(p[1])];
+            high = [high[0].max(p[0]), high[1].max(p[1])];
+        }
+        if let Some([l, h]) = self.0 {
+            low = [low[0].max(l[0]), low[1].max(l[1])];
+            high = [high[0].min(h[0]), high[1].min(h[1])];
+        }
+        Self(Some([low, high]))
+    }
+    /// What shows of a line. One along the edge of the box does.
+    pub fn shown(self, line: [Point; 2]) -> Option<[Point; 2]> {
+        const EDGE: f64 = 0.01;
+        let Some([low, high]) = self.0 else { return Some(line) };
+        if low[0] > high[0] || low[1] > high[1] {
+            return None;
+        }
+        crate::rooms::clip(line, [low.map(|v| v - EDGE), high.map(|v| v + EDGE)])
+    }
 }

@@ -1,8 +1,9 @@
 //! Where walls end, and the straight lines that close the openings between them. All lengths are real metres.
+use super::furniture::frame;
 use super::index::{Index, Piece};
-use super::lines::WALL_MOST;
+use super::lines::WALL_THICK;
 use super::outline::straighten;
-use super::planar::{Half, Kind, Line, Planar, Quick, WALL};
+use super::planar::{Groups, Half, Kind, Line, Planar, Quick, WALL};
 use super::{TooMany, at, cross, dot, sub, unit};
 use crate::{Point, distance};
 
@@ -24,10 +25,41 @@ struct WallEnd {
     face: f64,
     /// On a shape of its own no bigger than a column.
     column: bool,
+    /// Which of the loops it is on.
+    own: usize,
 }
 
+/// How far a closure can be relied on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Trust {
+    /// It starts or ends at what may well be furniture.
+    Doubtful,
+    /// It starts or ends at a thin piece that stands on its own: a partition with a door at each end, or a screen.
+    Likely,
+    Sure,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Closure {
+    pub ends: Piece,
+    /// An opening, rather than the end of a wall left open.
+    pub opening: bool,
+    /// From the end of a wall to the end of another.
+    pub between: bool,
+    pub trust: Trust,
+    /// How thick the free-standing piece at an end is, if there is one.
+    pub narrow: f64,
+}
+
+/// A free-standing shape no wider than this may be furniture.
+const BLOCK: f64 = 1.2;
+/// One no longer than this may be, whatever its shape.
+const SMALL: f64 = 3.0;
+/// One no thicker than this is likely a partition.
+const THIN: f64 = 0.17;
+
 /// The wall ends round a closed loop with the room on its left.
-fn wall_ends(ring: &[Point], island: bool, out: &mut Vec<WallEnd>) {
+fn wall_ends(ring: &[Point], island: bool, own: usize, out: &mut Vec<WallEnd>) {
     let n = ring.len();
     if n < 2 {
         return;
@@ -45,15 +77,15 @@ fn wall_ends(ring: &[Point], island: bool, out: &mut Vec<WallEnd>) {
             let off = sub(this, corner);
             // The wall is on the right.
             let depth = -cross(ahead, off);
-            if !(-0.02..=WALL_MOST).contains(&depth) || dot(ahead, off) > OUT_OF_LINE || dot(ahead, off) < -WALL_MOST {
+            if !(-0.02..=WALL_THICK).contains(&depth) || dot(ahead, off) > OUT_OF_LINE || dot(ahead, off) < -WALL_THICK {
                 break;
             }
             let back = sub(next, this);
             if dot(unit(back), ahead) < -0.96 && (depth > 0.02 || step == 1) {
                 let thick = depth.max(0.0);
-                out.push(WallEnd { at: corner, ahead, left: true, thick, face: distance(before, corner), column });
+                out.push(WallEnd { at: corner, ahead, left: true, thick, face: distance(before, corner), column, own });
                 let ahead = unit([-back[0], -back[1]]);
-                out.push(WallEnd { at: this, ahead, left: false, thick, face: distance(this, next), column });
+                out.push(WallEnd { at: this, ahead, left: false, thick, face: distance(this, next), column, own });
                 break;
             }
         }
@@ -76,18 +108,28 @@ fn clear(plan: &Planar, [a, b]: Piece) -> bool {
     free
 }
 
-/// What closes the openings up to `most` wide of the region the loops of `plan` in `starts` bound. The third of each is
-/// whether it is an opening, rather than the end of a wall left open.
-pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, eps: f64) -> Result<Vec<(Piece, bool)>, TooMany> {
+/// What closes the openings up to `most` wide of the region the loops of `plan` in `starts` bound, the first of them
+/// from the outside if it is `enclosed`.
+pub(super) fn closures(plan: &Planar, starts: &[Half], enclosed: bool, most: f64, single: bool, eps: f64) -> Result<Vec<Closure>, TooMany> {
+    let steps = plan.index.steps();
     let mut ends: Vec<WallEnd> = Vec::new();
+    // Per loop: how thick it is if it stands free and may be furniture.
+    let mut blocks: Vec<Option<f64>> = Vec::with_capacity(starts.len());
+    let mut loop_of: Quick<u32, usize> = Quick::default();
     for (n, h) in starts.iter().enumerate() {
-        wall_ends(&straighten(&plan.ring(*h), eps), n > 0, &mut ends);
+        let ring = straighten(&plan.ring(*h), eps);
+        let (long, narrow, fills) = frame(&ring);
+        blocks.push(((n > 0 || !enclosed) && (narrow <= BLOCK && fills >= 0.8 || long <= SMALL)).then_some(narrow));
+        if at(&blocks, n).is_some() {
+            loop_of.extend(plan.walk(*h).map(|h| (h / 2, n)));
+        }
+        wall_ends(&ring, n > 0, n, &mut ends);
     }
     if ends.len() > MAX_ENDS {
         return Err(TooMany);
     }
     let spots: Vec<Piece> = ends.iter().map(|e| [e.at, e.at]).collect();
-    let index = Index::new(&spots, 0.05)?;
+    let index = Index::new(&spots, 0.05, steps)?;
     // Those within `reach` ahead of an end and `aside` of its line.
     let ahead_of = |end: &WallEnd, reach: f64, aside: f64, take: &mut dyn FnMut(usize, &WallEnd, f64, f64)| {
         let mut lane = -aside;
@@ -105,17 +147,19 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, 
             lane += 0.05;
         }
     };
-    let mut out: Vec<(Piece, bool)> = Vec::new();
+    let mut out: Vec<(Closure, [usize; 2])> = Vec::new();
     // Both ends of an opening ask for the same line.
     let mut known: Quick<[i64; 4], ()> = Quick::default();
-    let mut add = |[a, b]: Piece, opening: bool| {
+    let mut add = |[a, b]: Piece, opening: bool, between: bool, on: [usize; 2]| {
         let [a, b] = if (a[0], a[1]) <= (b[0], b[1]) { [a, b] } else { [b, a] };
         let key = [a[0], a[1], b[0], b[1]].map(|v| (v * 1e6).round() as i64);
         if distance(a, b) > eps && known.insert(key, ()).is_none() {
-            out.push(([a, b], opening));
+            out.push((Closure { ends: [a, b], opening, between, trust: Trust::Sure, narrow: 0.0 }, on));
         }
     };
     let mut met = vec![false; ends.len()];
+    // Pieces of one wall with openings between them stand or fall together.
+    let mut chains = Groups::new(starts.len());
     for (i, end) in ends.iter().enumerate() {
         let mut best: Option<(f64, usize, Point)> = None;
         ahead_of(end, most, OUT_OF_LINE, &mut |j, other, along, side| {
@@ -129,7 +173,14 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, 
             }
         });
         if let Some((_, j, to)) = best {
-            add([end.at, to], true);
+            let other = ends.get(j);
+            add([end.at, to], true, true, [end.own, other.map_or(end.own, |o| o.own)]);
+            if let Some(other) = other
+                && (end.thick - other.thick).abs() <= 0.12
+                && end.thick.min(other.thick) >= 0.5 * end.thick.max(other.thick)
+            {
+                chains.join(end.own, other.own);
+            }
             for k in [i, j] {
                 if let Some(m) = met.get_mut(k) {
                     *m = true;
@@ -137,16 +188,24 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, 
             }
         }
     }
+    let mut anchored: Vec<bool> = vec![false; starts.len()];
+    for n in (0..starts.len()).filter(|n| at(&blocks, *n).is_none()) {
+        let chain = chains.of(n);
+        if let Some(slot) = anchored.get_mut(chain) {
+            *slot = true;
+        }
+    }
+    let mut free = |n: usize| at(&blocks, n).filter(|_| !at(&anchored, chains.of(n)));
     for (end, met) in ends.iter().zip(&met) {
         // The two faces of a wall that stop side by side, with nothing across.
         let mut mate: Option<(f64, Point)> = None;
         if end.thick <= 0.0 {
-            let across = |s: f64| [end.at[0] - end.ahead[1] * WALL_MOST * s, end.at[1] + end.ahead[0] * WALL_MOST * s];
+            let across = |s: f64| [end.at[0] - end.ahead[1] * WALL_THICK * s, end.at[1] + end.ahead[0] * WALL_THICK * s];
             index.near([across(-1.0), across(1.0)], |j| {
                 if let Some(other) = ends.get(j) {
                     let off = sub(other.at, end.at);
                     let (along, side) = (dot(end.ahead, off).abs(), cross(end.ahead, off).abs());
-                    if other.thick <= 0.0 && side > 0.02 && side <= WALL_MOST && along < 0.05 && dot(end.ahead, other.ahead) > 0.97 {
+                    if other.thick <= 0.0 && side > 0.02 && side <= WALL_THICK && along < 0.05 && dot(end.ahead, other.ahead) > 0.97 {
                         let nearer = mate.is_none_or(|(b, _)| side < b);
                         if nearer && clear(plan, [end.at, other.at]) {
                             mate = Some((side, other.at));
@@ -155,7 +214,7 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, 
                 }
             });
             if let Some((_, to)) = mate {
-                add([end.at, to], false);
+                add([end.at, to], false, true, [end.own, end.own]);
             }
         }
         let thick = mate.map_or(end.thick, |(t, _)| t);
@@ -165,28 +224,53 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], most: f64, single: bool, 
         }
         // No wall end opposite: on to the wall the opening runs up to.
         let to = [end.at[0] + end.ahead[0] * most, end.at[1] + end.ahead[1] * most];
-        let mut hit: Option<(f64, bool)> = None;
+        let mut hit: Option<(f64, bool, Option<usize>)> = None;
+        // Beyond what stands free in between.
+        let mut past: Option<(f64, bool)> = None;
         plan.index.near([end.at, to], |k| {
             let [p, q] = plan.piece(k);
             let (s, t) = (cross(end.ahead, sub(p, end.at)), cross(end.ahead, sub(q, end.at)));
             if s.min(t) <= eps && s.max(t) >= -eps && (s - t).abs() > 1e-9 {
                 let share = (s / (s - t)).clamp(0.0, 1.0);
                 let x = dot(end.ahead, sub(p, end.at)) + dot(end.ahead, sub(q, p)) * share;
-                if x > 0.02 && x <= most && hit.is_none_or(|(b, _)| x < b) {
-                    hit = Some((x, dot(end.ahead, unit(sub(q, p))).abs() < 0.5));
+                if x <= 0.02 || x > most {
+                    return;
+                }
+                let across = dot(end.ahead, unit(sub(q, p))).abs() < 0.5;
+                let on = loop_of.get(&(k as u32)).copied().filter(|n| free(*n).is_some());
+                if hit.is_none_or(|(b, ..)| x < b) {
+                    hit = Some((x, across, on));
+                }
+                if on.is_none() && past.is_none_or(|(b, _)| x < b) {
+                    past = Some((x, across));
                 }
             }
         });
-        if let Some((x, true)) = hit {
-            add([end.at, [end.at[0] + end.ahead[0] * x, end.at[1] + end.ahead[1] * x]], true);
+        let to = |x: f64| [end.at, [end.at[0] + end.ahead[0] * x, end.at[1] + end.ahead[1] * x]];
+        if let Some((x, true, on)) = hit {
+            add(to(x), true, false, [end.own, on.unwrap_or(end.own)]);
+            if let (Some(_), Some((x, true))) = (on, past) {
+                add(to(x), true, false, [end.own, end.own]);
+            }
         }
     }
-    Ok(out)
+    let judged = out.into_iter().map(|(closure, on)| {
+        // A shape's own opening is as good as the shape: the door of a small room that stands free.
+        let own = closure.between && on[0] == on[1];
+        let narrow = on.into_iter().filter(|_| !own).filter_map(&mut free).fold(None, |most: Option<f64>, n| Some(most.map_or(n, |m| m.max(n))));
+        let trust = match narrow {
+            None => Trust::Sure,
+            Some(n) if n <= THIN => Trust::Likely,
+            Some(_) => Trust::Doubtful,
+        };
+        Closure { trust, narrow: narrow.unwrap_or_default(), ..closure }
+    });
+    Ok(judged.collect())
 }
 
 /// The lines of `plan` with the closures added.
-pub(super) fn closed(plan: &Planar, closures: &[(Piece, bool)]) -> Vec<Line> {
+pub(super) fn closed(plan: &Planar, closures: &[Closure]) -> Vec<Line> {
     let drawn = plan.edges.iter().enumerate().map(|(i, e)| Line { ends: plan.piece(i), level: e.level, kind: e.kind });
-    let added = closures.iter().enumerate().map(|(i, (ends, _))| Line { ends: *ends, level: WALL, kind: Kind::Closure(i as u32) });
+    let added = closures.iter().enumerate().map(|(i, c)| Line { ends: c.ends, level: WALL, kind: Kind::Closure(i as u32) });
     drawn.chain(added).collect()
 }

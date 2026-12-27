@@ -133,6 +133,20 @@ impl Automation {
         let found = found.ok_or_else(|| failed("there is no saved area or volume at that page and index"))?;
         Ok((page, index, found.extras.cutouts))
     }
+    /// Move the corners of a saved area or volume, and with `cutouts` those of what is cut out of it.
+    pub(crate) fn measurement_reshape(&mut self, a: &Args) -> Result<Value> {
+        let (page, index, _) = self.measured_area(a)?;
+        let points = self.points_on(a, page, a.get("points"))?;
+        let mut edits = vec![Edit::ReshapeAnnotation { page, index, points }];
+        if let Some(outlines) = a.get("cutouts") {
+            let outlines = outlines.as_array().filter(|l| l.len() <= measure::MAX_POINTS);
+            let outlines = outlines.ok_or_else(|| ToolError::InvalidArgs("cutouts must be a list of outlines, each a list of [x,y]".into()))?;
+            let cutouts = outlines.iter().map(|o| self.points_on(a, page, Some(o))).collect::<Result<Vec<_>>>()?;
+            edits.push(Edit::SetCutouts { page, index, cutouts });
+        }
+        let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Reshape comment".into(), edits } };
+        self.apply_area(a, page, index, edit)
+    }
     pub(crate) fn measurement_cutout(&mut self, a: &Args) -> Result<Value> {
         let (page, index, mut cutouts) = self.measured_area(a)?;
         let new = a.get("cutouts").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= measure::MAX_POINTS);
@@ -156,7 +170,11 @@ impl Automation {
         self.apply_cutouts(a, page, index, cutouts)
     }
     fn apply_cutouts(&mut self, a: &Args, page: usize, index: usize, cutouts: Vec<Vec<measure::Point>>) -> Result<Value> {
-        let mut out = self.apply(a, Edit::SetCutouts { page, index, cutouts })?;
+        self.apply_area(a, page, index, Edit::SetCutouts { page, index, cutouts })
+    }
+    /// Apply `edit` to an area, and say what it then measures.
+    fn apply_area(&mut self, a: &Args, page: usize, index: usize, edit: Edit) -> Result<Value> {
+        let mut out = self.apply(a, edit)?;
         let all = self.doc(a)?.measurements().map_err(failed)?;
         if let Some(m) = all.measurements.iter().find(|m| m.page == page && m.index == index) {
             out["reading"] = json!(m.reading);
@@ -205,8 +223,8 @@ impl Automation {
             "points": shown(&room.outline)?,
             "shapes": room.shapes.iter().map(|s| shown(s)).collect::<Result<Vec<_>>>()?,
             "openings": room.openings.iter().map(|o| shown(o)).collect::<Result<Vec<_>>>()?,
-            "single_lines": room.single_lines,
-            "crossed": room.crossed,
+            // What may be wrong with it: worth passing on to whoever will use the area.
+            "doubts": room.doubts.iter().map(|d| json!({"kind":d,"text":d.to_string()})).collect::<Vec<_>>(),
             "reading": reading,
         });
         if !a.opt_bool("add")?.unwrap_or(false) {
