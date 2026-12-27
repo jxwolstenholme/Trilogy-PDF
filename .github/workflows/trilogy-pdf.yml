@@ -1,15 +1,20 @@
 name: Trilogy PDF
 
-# Checks and installers for the team. Every push to main (or to a claude/ branch) makes the installers, kept with the run for
-# 30 days. A tag such as v1.0.1 (the version in Cargo.toml) also publishes them on the Releases page,
-# where Help > Check for updates looks. Uses only GitHub's own runners and actions, and no secrets:
+# Checks and installers for the team. To save build minutes nothing runs on a push: it runs for a tag such as
+# v1.0.1 (the version in Cargo.toml), which also publishes the installers on the Releases page, where
+# Help > Check for updates looks, or by hand from the Actions page. The Windows build, which costs more per
+# minute, waits for the checks to pass. Uses only GitHub's own runners and actions, and no secrets:
 # the builds are unsigned unless signing secrets are added (packaging/windows/sign.ps1).
 on:
   push:
-    branches: [main, "claude/**"]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      what:
+        description: What to run
+        type: choice
+        options: [checks, installer, checks and installer]
+        default: checks
 
 permissions:
   contents: read
@@ -25,10 +30,11 @@ env:
 jobs:
   checks:
     name: Checks (${{ matrix.name }})
+    if: inputs.what != 'installer'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - name: engine
@@ -51,6 +57,9 @@ jobs:
 
   windows:
     name: Windows installer
+    needs: checks
+    # Without the checks only when they were not asked for.
+    if: ${{ !cancelled() && inputs.what != 'checks' && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -71,7 +80,7 @@ jobs:
             dist/release/*.msi
             dist/release/*.zip
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
   release:
     name: Publish the release
