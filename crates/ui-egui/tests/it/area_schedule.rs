@@ -155,6 +155,25 @@ fn rows_picked_in_the_schedule_are_selected_to_edit() {
 }
 
 #[test]
+fn a_name_being_typed_is_kept_when_another_button_is_clicked() {
+    let (mut h, id) = harness(Arc::new(ScriptedFiles::new()), &[100.0]);
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(3);
+    fill(&mut h, Role::TextInput, "Name", "Suite 1");
+    let depth = h.state().session.get(id).unwrap().undo_depth();
+    // Pressed and let go within one frame, so both changes are asked for at once.
+    let at = h.get_by_label("Move selection to this layer").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(5);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(schedule(&h, id).rows[0].name, "Suite 1");
+    assert!(doc.undo_depth() >= depth + 2, "the layer was set too");
+}
+
+#[test]
 fn a_file_without_areas_says_so_and_offers_no_export() {
     let files = Arc::new(ScriptedFiles::new());
     let (mut h, _) = harness(files.clone(), &[]);
