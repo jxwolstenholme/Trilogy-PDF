@@ -8,6 +8,8 @@ use std::collections::HashSet;
 mod ink;
 pub(crate) use ink::Look;
 use ink::{Clip, Ink};
+mod layers;
+use layers::Layers;
 
 /// Open subpaths remembered for a fill, which closes each of them.
 const MAX_OPEN_SUBPATHS: usize = Limits::DEFAULT.segments;
@@ -300,6 +302,7 @@ struct Walker<'a> {
     ink: Ink,
     /// What a content stream starts clipped to.
     clip: Clip,
+    layers: Layers<'a>,
 }
 impl Walker<'_> {
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
@@ -497,7 +500,9 @@ impl Walker<'_> {
                     {
                         path.edge(a, b);
                     }
-                    self.geometry.paint(&mut path, ink.look(&paint, matrix), clip);
+                    let mut look = ink.look(&paint, matrix);
+                    look.invisible |= self.layers.hidden();
+                    self.geometry.paint(&mut path, look, clip);
                     clip = after;
                     closures.clear();
                     current = None;
@@ -542,7 +547,9 @@ impl Walker<'_> {
                                 }
                                 let outer = (self.ink, self.clip);
                                 (self.ink, self.clip) = (ink, self.framed(clip, &s.dict, m));
+                                let open = self.layers.enter(&s.dict);
                                 self.walk(o, res, m, depth + 1)?;
+                                self.layers.leave(open);
                                 (self.ink, self.clip) = outer;
                                 // A form that hit a bound ends this walk too: more `Do`s would
                                 // only repeat the work of copying its resources.
@@ -556,7 +563,10 @@ impl Walker<'_> {
                         }
                     }
                 }
-                other => ink.set(other, &op),
+                other => {
+                    ink.set(other, &op);
+                    self.layers.follow(other, &op, resources);
+                }
             }
         }
         Ok(())
@@ -575,6 +585,15 @@ pub fn geometry(doc: &Document, page_index: usize) -> Result<Geometry> {
 
 /// The page's geometry for snapping, within `limits`.
 pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -> Result<Geometry> {
+    read(doc, page_index, limits, HashSet::new())
+}
+
+/// The page's geometry with what the layers `hidden` hold marked as not showing: a room has no walls there.
+pub fn geometry_shown(doc: &Document, page_index: usize, hidden: HashSet<ObjRef>) -> Result<Geometry> {
+    read(doc, page_index, Limits::DEFAULT, hidden)
+}
+
+fn read(doc: &Document, page_index: usize, limits: Limits, hidden: HashSet<ObjRef>) -> Result<Geometry> {
     let limits = limits.indexable();
     let p = crate::page(doc, page_index)?;
     let resources = p.dict.get(b"Resources").map(|o| doc.resolve(o));
@@ -589,6 +608,7 @@ pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -
         limits,
         ink: Ink::default(),
         clip: Clip::default(),
+        layers: Layers::new(doc, hidden),
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
