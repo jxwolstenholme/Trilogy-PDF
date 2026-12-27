@@ -75,7 +75,7 @@ Use this when a whole set has been reissued. You don't need to open the files fi
 2. Choose the PDFs of the old set, then those of the new one. Each can be one file with many sheets, or many files.
 3. Choose **Read Sheets**. Each sheet's drawing number is read from its title block. If none is found there, the page label, the bookmark and then the file name are used. The revision doesn't matter: `A-201 P01` and `A-201 P02` are the same sheet. Hyphens and underscores count as the same.
 4. Check the matches. The list shows where each number was read, and the lines that need you come first. Select a row to choose another match for its sheet, to separate two sheets (**None**), or to leave it out. A number that is on two sheets of a set, or a sheet without a number, is marked for you to match: it is never guessed.
-   A number is doubtful when it seems to be cut short, when it could be a level, a revision or a project number, or when the title block and the file name disagree. The note says which. Those sheets are not compared until you match them or tick **These are the same sheet**, or **This sheet has no match** for a sheet on its own. **Confirm all doubtful matches** ticks every doubtful pair.
+   A number is doubtful when it looks like only part of a number, when it could be a level, a revision or a project number, or when the title block and the file name disagree. The note says which. A short style such as `C01` isn't doubted when at least four sheets of the set count up in it. Those sheets are not compared until you match them or tick **These are the same sheet**, or **This sheet has no match** for a sheet on its own. **Confirm all doubtful matches** ticks every doubtful pair. The summary, the notes and the bookmarks keep a record of each number that was in doubt, and say whether it was confirmed on its own or with all the others.
 5. Choose **Compare**. You can carry on working, or cancel it from its progress card.
 
 The result is a new PDF. The first pages are a summary; each line leads to that sheet's overlay, and there is a bookmark for each drawing number. The originals are not changed.
@@ -83,9 +83,11 @@ The result is a new PDF. The first pages are a summary; each line leads to that 
 What the summary says:
 
 - **Changed**: something visible differs, however small. A new revision letter in the title block is a change too. Notes add what kind of change it is:
-  - *Tiny differences*: everything drawn is still in its place to within about 0.2 mm on the paper, and the words are the same. A new export can make such differences. The sheet still counts as changed, because a line that really moved by so little looks no different.
+  - *The difference is tiny*: the whole sheet moved by less than 0.2 mm, as a new export can do, and nothing else on it changed. This is only said when it is certain. A new export that moves each line by a different amount doesn't get this note.
   - *Only colours differ*: the lines and words are the same.
-  - *The text of comments or form fields has changed*: this is noted even when the comment is a sticky note that looks the same.
+  - *The text of comments or form fields has changed*: this is noted even when the comment is a sticky note that looks the same, or when two comments changed places.
+  - *The review status of a comment has changed*: for example, it was accepted or rejected.
+  - *These may be different drawings*: the numbers match, but the titles are those of different drawings, or hardly any of the text or lines is the same. The number may have been read wrongly. Look at these first: the summary says how many there are.
 - **Unchanged**: nothing visible differs, and the comments and stamps look and say the same.
 - **Added** or **Removed**: the drawing number is only in the new or the old set. A letter joined to the number may be part of it, so `1234-A-101-C` and `1234-A-101-D` appear as one removed and one added sheet. A note points from one to the other: match them if the letter is the revision.
 - **Not compared**: the reason is in the notes, for example a doubtful number that nobody confirmed, a file that couldn't be opened, or a picture on the sheet that couldn't be read. Look at these sheets yourself.

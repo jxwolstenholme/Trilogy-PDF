@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pdfcraft_engine::sheet_sets::{
-    Doubt, DrawingSet, NumberSource, Pairing, RowFlag, SetFile, SetsJob, SetsOptions, SheetResult, read_set, same_files,
+    Doubt, DrawingSet, NumberSource, Pairing, RowFlag, SetFile, SetsJob, SetsOptions, Settled, SheetResult, read_set, same_files,
 };
 use serde_json::{Value, json};
 
@@ -101,7 +101,7 @@ fn listing(old: &DrawingSet, new: &DrawingSet, pairing: &Pairing) -> Value {
             let number = s.number.as_ref();
             let source = number.map(|n| source_name(n.source));
             let doubt = number.and_then(|n| n.doubt.as_ref()).map(|doubt| match doubt {
-                Doubt::Unfinished => "it seems to go on on another line".to_owned(),
+                Doubt::Unfinished => "it looks like only part of a number".to_owned(),
                 Doubt::Weak => "it may be a level, a revision or a project number".to_owned(),
                 Doubt::Named(source, other) => format!("the {} says {other}", source_name(*source)),
                 Doubt::Rival(other) => format!("the title block gives {other} too"),
@@ -137,5 +137,9 @@ fn sheet(s: &SheetResult) -> Value {
     let place = |p: &Option<(String, usize, Option<String>)>| {
         p.as_ref().map(|(file, page, revision)| json!({ "file": file, "page": page, "revision": revision }))
     };
-    json!({ "name": s.name, "result": s.status.label().to_lowercase(), "old": place(&s.old), "new": place(&s.new), "overlay_page": s.overlay, "notes": s.notes })
+    let confirmed = s.confirmed.map(|how| match how {
+        Settled::One => "one by one",
+        Settled::Together => "all at once",
+    });
+    json!({ "name": s.name, "result": s.status.label().to_lowercase(), "old": place(&s.old), "new": place(&s.new), "overlay_page": s.overlay, "notes": s.notes, "may_be_different": s.different, "confirmed": confirmed })
 }

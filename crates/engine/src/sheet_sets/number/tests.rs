@@ -325,3 +325,114 @@ fn a_title_block_with_a_drawing_and_a_sheet_number_that_differ_is_doubtful() {
     let counted = [both[2], (2000.0, 1606.0, 12.0, "A-101"), both[0], (2000.0, 1566.0, 12.0, "3 of 12")];
     assert_eq!(full(Clues { frames: &sheet(&counted), ..Clues::default() }).doubt, None);
 }
+
+/// How wide `text` is in a [`line`] of height `h`.
+fn wide(h: f64, text: &str) -> f64 {
+    line(0.0, 0.0, h, text).last().map_or(0.0, |w| w.rect[2])
+}
+
+/// `lines` one under the other in one cell, `lead` text heights apart, set at its left (0), middle (0.5) or right (1).
+fn in_cell(lines: &[&str], lead: f64, align: f64) -> [Frame; 1] {
+    let at = |h: f64, text: &str| 2050.0 + (260.0 - wide(h, text)) * align;
+    let mut all = vec![(at(5.0, "DRAWING NUMBER"), 1550.0, 5.0, "DRAWING NUMBER")];
+    all.extend(lines.iter().enumerate().map(|(i, text)| (at(12.0, text), 1558.0 + 12.0 * lead * i as f64, 12.0, *text)));
+    sheet(&all)
+}
+
+#[test]
+fn a_long_number_goes_on_in_a_centred_right_aligned_or_lower_line() {
+    for lines in [
+        &["1234-ABC-XX-01", "DR-A-1001"][..],
+        &["1234-ABC-XX-01-", "DR-A-1001"],
+        &["1234-ABC-XX-01-DR-A", "1001"],
+        &["1234-ABC-XX-01-DR-A-", "1001"],
+        &["1234-ABC", "XX-01-DR-A-1001"],
+        &["1234-ABC-", "XX-01-", "DR-A-1001"],
+        &["1234-ABC", "XX-01", "DR-A-1001"],
+    ] {
+        for (lead, align) in [(1.2, 0.0), (1.2, 0.5), (1.2, 1.0), (2.2, 0.0), (2.2, 0.5), (2.2, 1.0)] {
+            let read = full(Clues { frames: &in_cell(lines, lead, align), ..Clues::default() });
+            assert_eq!((read.number.as_str(), read.doubt), ("1234-ABC-XX-01-DR-A-1001", None), "{lines:?} {lead} {align}");
+        }
+    }
+}
+
+#[test]
+fn the_start_of_a_reference_is_doubtful_wherever_its_end_is() {
+    for text in [
+        "1234-ABC",
+        "1234-ABC-XX",
+        "1234-ABC-XX-01",
+        "1234-ABC-Z2-03",
+        "1234_ABC_XX_01",
+        "1234-ABC-XX-01-DR",
+        "1234-ABC-XX-01-DR-A",
+        "1234-ABC-XX-01-A",
+    ] {
+        let alone = full(Clues { frames: &in_cell(&[text], 1.2, 0.0), ..Clues::default() });
+        assert_eq!((alone.number.as_str(), alone.doubt), (text, Some(Doubt::Unfinished)));
+    }
+    assert_eq!(full(Clues { frames: &in_cell(&["1234-A"], 1.2, 0.0), ..Clues::default() }).doubt, Some(Doubt::Weak));
+    for text in
+        ["A-101", "1234-A-101", "1234-A-101-C", "1234-ARC-101.1", "1234-GA-01", "1234/A/110", "1234-ABC-XX-01-DR-A-1001", "1234-ABC-A-101", "A101"]
+    {
+        assert_eq!(full(Clues { frames: &in_cell(&[text], 1.2, 0.0), ..Clues::default() }).doubt, None, "{text}");
+    }
+}
+
+#[test]
+fn a_count_of_sheets_a_title_or_the_next_row_says_nothing_against_the_number() {
+    let with = |more: &[(f64, f64, f64, &str)]| {
+        let mut all = vec![(2050.0, 1550.0, 5.0, "DRAWING NUMBER"), (2050.0, 1558.0, 12.0, "A-101")];
+        all.extend_from_slice(more);
+        full(Clues { frames: &sheet(&all), ..Clues::default() })
+    };
+    for more in [
+        &[(2250.0, 1550.0, 5.0, "SHEET NO."), (2250.0, 1558.0, 12.0, "3/20")][..],
+        &[(2250.0, 1550.0, 5.0, "SHEET NO."), (2250.0, 1558.0, 12.0, "3 / 20")],
+        &[(2050.0, 1573.0, 12.0, "L01 Plan")],
+        &[(2050.0, 1573.0, 12.0, "Block-2 Plan")],
+    ] {
+        let read = with(more);
+        assert_eq!((read.number.as_str(), read.doubt), ("A-101", None), "{more:?}");
+    }
+    // Rows of a caption and its value, close together.
+    for under in ["Job No.", "Project No:", "Contract"] {
+        let rows =
+            [(2000.0, 1550.0, 9.0, "Drawing No."), (2080.0, 1550.0, 9.0, "A-101"), (2000.0, 1562.0, 9.0, under), (2080.0, 1562.0, 9.0, "1234")];
+        let read = full(Clues { frames: &sheet(&rows), ..Clues::default() });
+        assert_eq!((read.number.as_str(), read.doubt), ("A-101", None), "{under}");
+    }
+    // A count alone is no number.
+    assert_eq!(title_block(&[(2050.0, 1550.0, 5.0, "SHEET NO."), (2050.0, 1558.0, 12.0, "3/20")]), None);
+}
+
+#[test]
+fn a_file_name_with_the_sheets_revision_or_only_a_general_word_does_not_contradict() {
+    let block = sheet(&[(2000.0, 1600.0, 10.0, "Drawing No. A-101 Rev B")]);
+    let doubt = |name| full(Clues { frames: &block, label: "1", file_name: Some(name), ..Clues::default() }).doubt;
+    for name in
+        ["A-101-B.pdf", "A101B Ground Floor Plan.pdf", "A-101 B.pdf", "Drawing-01.pdf", "Tender-Issue-2-1.pdf", "Sheet-14.pdf", "Final-Pack-3.pdf"]
+    {
+        assert_eq!(doubt(name), None, "{name}");
+    }
+    for name in ["A-102-B.pdf", "A102B Ground Floor Plan.pdf"] {
+        assert!(matches!(doubt(name), Some(Doubt::Named(..))), "{name}");
+    }
+}
+
+#[test]
+fn a_short_style_is_trusted_when_the_set_counts_in_it() {
+    let read = |numbers: &[&str], source| {
+        let mut all: Vec<SheetNumber> =
+            numbers.iter().map(|n| SheetNumber { number: (*n).into(), revision: None, source, doubt: weak(n).then_some(Doubt::Weak) }).collect();
+        trust_style(&mut all.iter_mut().collect::<Vec<_>>());
+        all.iter().filter(|n| n.doubt.is_some()).count()
+    };
+    let block = NumberSource::TitleBlock;
+    assert_eq!(read(&["A-101", "C01", "C02", "S-201", "C03", "C04"], block), 0);
+    // Revisions repeat, a few may be anything, and the levels in bookmarks count up too.
+    assert_eq!(read(&["P01", "P02", "P03", "P04", "P02"], block), 5);
+    assert_eq!(read(&["A-101", "C01", "C02"], block), 2);
+    assert_eq!(read(&["L01", "L02", "L03", "L04"], NumberSource::Bookmark), 4);
+}

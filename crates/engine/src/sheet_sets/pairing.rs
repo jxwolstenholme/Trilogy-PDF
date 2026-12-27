@@ -16,6 +16,15 @@ pub enum RowFlag {
     Doubtful,
 }
 
+/// How a person settled a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// By looking at this one row.
+    One,
+    /// Along with every other doubtful pair, at once.
+    Together,
+}
+
 /// A pair of sheets, or a sheet on its own, by their places in their sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingRow {
@@ -23,8 +32,8 @@ pub struct PairingRow {
     pub new: Option<usize>,
     /// Whether to compare it; a sheet left out is named as such in the summary.
     pub include: bool,
-    /// Whether a person has said that the row is right as it is.
-    pub settled: bool,
+    /// How a person has said that the row is right as it is, if one has.
+    pub settled: Option<Settled>,
 }
 
 /// The sheets of two sets, each in exactly one row.
@@ -85,10 +94,10 @@ impl Pairing {
         let mut rows = Vec::new();
         for (key, [a, b]) in &places {
             match (a.as_slice(), b.as_slice()) {
-                ([one], [other]) if !key.is_empty() => rows.push(PairingRow { old: Some(*one), new: Some(*other), include: true, settled: false }),
+                ([one], [other]) if !key.is_empty() => rows.push(PairingRow { old: Some(*one), new: Some(*other), include: true, settled: None }),
                 _ => {
-                    rows.extend(a.iter().map(|i| PairingRow { old: Some(*i), new: None, include: true, settled: false }));
-                    rows.extend(b.iter().map(|i| PairingRow { old: None, new: Some(*i), include: true, settled: false }));
+                    rows.extend(a.iter().map(|i| PairingRow { old: Some(*i), new: None, include: true, settled: None }));
+                    rows.extend(b.iter().map(|i| PairingRow { old: None, new: Some(*i), include: true, settled: None }));
                 }
             }
         }
@@ -105,7 +114,7 @@ impl Pairing {
     /// Why `row` needs a person: a sheet on its own that may have a partner after all, or a number that may have been read
     /// wrongly. Nothing is concluded from such a row until it is settled, by [`Self::pair`] or [`Self::confirm`].
     pub fn flag(&self, row: usize) -> Option<RowFlag> {
-        self.rows.get(row).filter(|r| !r.settled).and_then(|r| self.flagged(r))
+        self.rows.get(row).filter(|r| r.settled.is_none()).and_then(|r| self.flagged(r))
     }
 
     /// Why `row` needed a person before one settled it.
@@ -130,14 +139,14 @@ impl Pairing {
         }
         for row in &mut self.rows {
             if row.old == Some(old) {
-                (row.old, row.settled) = (None, false);
+                (row.old, row.settled) = (None, None);
             }
             if row.new == Some(new) {
-                (row.new, row.settled) = (None, false);
+                (row.new, row.settled) = (None, None);
             }
         }
         self.rows.retain(|r| r.old.is_some() || r.new.is_some());
-        self.rows.push(PairingRow { old: Some(old), new: Some(new), include: true, settled: true });
+        self.rows.push(PairingRow { old: Some(old), new: Some(new), include: true, settled: Some(Settled::One) });
         self.sort();
         true
     }
@@ -145,7 +154,7 @@ impl Pairing {
     /// Parts the pair in `row`, leaving both its sheets on their own. `false` when it is no pair.
     pub fn part(&mut self, row: usize) -> bool {
         let Some(at) = self.rows.get_mut(row).filter(|r| r.old.is_some() && r.new.is_some()) else { return false };
-        at.settled = false;
+        at.settled = None;
         let alone = PairingRow { old: None, ..*at };
         at.new = None;
         self.rows.push(alone);
@@ -156,7 +165,17 @@ impl Pairing {
     /// Notes that a person has said `row` is right as it is, or takes that back.
     pub fn confirm(&mut self, row: usize, on: bool) {
         if let Some(row) = self.rows.get_mut(row) {
-            row.settled = on;
+            row.settled = on.then_some(Settled::One);
+        }
+    }
+
+    /// Notes that a person has said every doubtful pair is right, without a word on any one of them.
+    pub fn confirm_all(&mut self) {
+        for at in 0..self.rows.len() {
+            let doubtful = self.flag(at) == Some(RowFlag::Doubtful);
+            if let Some(row) = self.rows.get_mut(at).filter(|r| doubtful && r.old.is_some() && r.new.is_some()) {
+                row.settled = Some(Settled::Together);
+            }
         }
     }
 
@@ -327,5 +346,16 @@ mod tests {
         assert_eq!(kin(&["A-101"], &["A-102"]), None);
         assert_eq!(kin(&["1234-A-101-C"], &["1234-A-101-C"]), None, "it is paired");
         assert_eq!(kin(&["A"], &["B"]), None);
+    }
+
+    #[test]
+    fn confirming_all_settles_the_doubtful_pairs_and_only_them() {
+        let old = doubtful(doubtful(set(&["A-1", "A-2", "A-3", ""]), 0), 2);
+        let mut p = Pairing::of(&old, &set(&["A-1", "A-2"]));
+        p.confirm_all();
+        let settled: Vec<_> = p.rows().iter().map(|r| r.settled).collect();
+        assert_eq!(settled, [Some(Settled::Together), None, None, None], "{p:?}");
+        p.confirm(0, true);
+        assert_eq!(p.rows()[0].settled, Some(Settled::One));
     }
 }

@@ -12806,6 +12806,8 @@ fn two_drawing_sets_are_paired_listed_corrected_and_compared() {
     assert_eq!(unsure["sheets"][0]["result"], "not compared", "{unsure}");
     let sure = ok(&mut a, "doc_overlay_sets", weak(json!({ "pairs": [[1, 1]] })));
     assert_eq!(sure["sheets"][0]["result"], "unchanged", "{sure}");
+    assert!(sure["sheets"][0]["confirmed"] == "one by one" && sure["sheets"][0]["notes"].to_string().contains("in doubt"), "{sure}");
+    assert_eq!((&sure["sheets"][0]["may_be_different"], &both["sheets"][0]["confirmed"]), (&json!(false), &Value::Null));
     // The wrong file chosen: the same one twice.
     let same = json!({ "old_paths": ["p1.pdf"], "new_paths": ["p1.pdf"], "pairs": [[1, 1]] });
     assert!(ok(&mut a, "doc_overlay_sets", same)["warnings"].to_string().contains("p1.pdf"));

@@ -6,12 +6,13 @@
 //! bytes and no session, so it runs on a worker thread.
 
 mod check;
+mod likeness;
 mod number;
 mod pairing;
 mod run;
 
 pub use number::{Clues, Doubt, Frame, NumberSource, SheetNumber, Word, read_number};
-pub use pairing::{Pairing, PairingRow, RowFlag};
+pub use pairing::{Pairing, PairingRow, RowFlag, Settled};
 pub use run::{DrawingSet, MAX_SHEETS, SetFile, SetsJob, SetsOptions, SetsOutcome, Sheet, SheetResult, SheetStatus, read_set, same_files};
 
 #[cfg(test)]

@@ -225,6 +225,31 @@ fn doubtful_matches_are_confirmed_together() {
     s.press("Confirm all doubtful matches");
     s.h.get_by_label_contains("To check: 0");
     assert!(s.h.query_by_label("Confirm all doubtful matches").is_none());
+    s.press("Compare");
+    s.run_jobs();
+    let (_, id) = s.h.state().active_ids().unwrap();
+    let marks: Vec<String> = s.h.state().session.get(id).unwrap().info.outline.iter().map(|o| o.title.clone()).collect();
+    assert_eq!(marks.iter().filter(|m| m.contains("doubtful number, confirmed")).count(), 2, "{marks:?}");
+    let mut renderer = pdfcraft_render::PageRenderer::new(s.h.state().session.get(id).unwrap().display.clone(), Default::default());
+    let request = pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+    let summary: String = renderer.render(request).text.unwrap().glyphs.iter().map(|g| g.text.as_str()).filter(|t| !t.trim().is_empty()).collect();
+    assert!(summary.contains("allatonce"), "{summary}");
+}
+
+#[test]
+fn drawings_that_look_like_different_ones_are_counted_when_the_comparison_opens() {
+    let mut s = Shell::new("different");
+    assert!(s.h.execute("doc.overlay_sets"));
+    s.h.run_steps(2);
+    let titled = |title: &str| sheet("A-101", &format!("BT /F1 5 Tf 400 100 Td (DRAWING TITLE) Tj 0 -9 Td ({title}) Tj ET"));
+    s.choose("Choose old set…", &[("o1.pdf", titled("Level 01 Plan"))]);
+    s.choose("Choose new set…", &[("n1.pdf", titled("Level 02 Plan"))]);
+    s.press("Read Sheets");
+    s.run_jobs();
+    s.press("Compare");
+    s.run_jobs();
+    let said = support::shown_notice(&s.h).expect("a notice");
+    assert!(said.contains("may be different drawings"), "{said}");
 }
 
 #[test]

@@ -14,6 +14,9 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, ObjRef, Object};
 use pdfcraft_render::{PageRenderer, RenderRequest, RenderWarning, RequestKind, Tile, Unread, device_pixels};
 
+use pdfcraft_organize::{BoxSpec, PageBox};
+
+use super::likeness::ink_in_common;
 use crate::{Document, EditError};
 
 /// Dots per inch of the first look, and of the second when the first finds nothing.
@@ -28,12 +31,16 @@ const TILE: u32 = 4096;
 const EDGE: u32 = 2;
 /// How far a colour channel may be off, of 255: what rounding a coordinate or a scale does, and no eye sees.
 const TOLERANCE: u8 = 2;
+/// The most a whole sheet may move for the difference to be called tiny, in points: 0.2 mm.
+const MAX_MOVE: f64 = 0.57;
+/// How far one letter's move may be from the others', in points: what storing a coordinate in single precision does.
+const SAME_MOVE: f64 = 0.003;
 /// Objects compared before two pages count as described differently.
 const MAX_OBJECTS: usize = 200_000;
 const MAX_DEPTH: usize = 100;
 
 /// What comparing two sheets came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Verdict {
     Same,
     /// Something visible differs; `marks_only` when it is in comments, stamps or form fields, which an overlay leaves out.
@@ -41,11 +48,14 @@ pub(super) enum Verdict {
         marks_only: bool,
         /// What a comment or a field says differs, which its icon may not show.
         marks_text: bool,
-        /// Nothing moved or grew by more than a pixel of the first look: the other way to round a coordinate, or a line
-        /// moved by a fifth of a millimetre.
+        /// A comment was accepted, rejected or otherwise reviewed since.
+        marks_status: bool,
+        /// The whole sheet moved by a fifth of a millimetre at most, and nothing on it did anything else.
         tiny: bool,
         /// Both files draw the same shapes and words, in other colours.
         colours_only: bool,
+        /// How much of the ink is in the same parts of the two sheets, when there is enough of it to tell.
+        lines: Option<f64>,
     },
     /// Nothing was found to differ, but the check wasn't complete.
     Unsure(String),
@@ -66,28 +76,33 @@ pub(super) fn renderer(doc: &Document) -> PageRenderer {
 /// Compares two sheets, the newer one scaled by `scale` about its top left corner. `going` is asked between tiles, and
 /// `false` stops the work with [`EditError::Cancelled`].
 pub(super) fn compare(old: &mut Side, new: &mut Side, scale: f64, going: &mut dyn FnMut() -> bool) -> Result<Verdict, EditError> {
-    let marks_text = said(old) != said(new);
+    let (a, b) = (said(old), said(new));
+    let (marks_text, marks_status) = (other_words(&a.words, &b.words), a.reviews != b.reviews);
+    let marked = marks_text || marks_status;
     let first = drawn_alike(old, new, scale, FIRST_DPI, going)?;
     if !first.alike {
         return Ok(Verdict::Different {
             marks_only: marks_only(old, new, scale, going)?,
             marks_text,
-            // Other words are no rounding, however small they are set.
-            tiny: first.nearly && !marks_text && words(old) == words(new),
-            colours_only: scale == 1.0 && !marks_text && described_alike(old, new, true),
+            marks_status,
+            tiny: first.nearly && !marked && scale == 1.0 && moved_as_one(old, new, going)?,
+            colours_only: scale == 1.0 && !marked && described_alike(old, new, true),
+            lines: first.lines,
         });
     }
-    if !marks_text && scale == 1.0 && described_alike(old, new, false) {
+    if !marked && scale == 1.0 && described_alike(old, new, false) {
         return Ok(Verdict::Same);
     }
     let close = alike_up_close(old, new, scale, going)?;
     let same_words = words(old) == words(new);
-    if marks_text || !close {
+    if marked || !close {
         return Ok(Verdict::Different {
-            marks_only: marks_text && close && same_words && first.left_out.is_none(),
+            marks_only: marked && close && same_words && first.left_out.is_none(),
             marks_text,
-            tiny: !marks_text && same_words,
+            marks_status,
+            tiny: !marked && scale == 1.0 && moved_as_one(old, new, going)?,
             colours_only: false,
+            lines: None,
         });
     }
     if let Some(why) = first.left_out {
@@ -107,6 +122,61 @@ fn extent(old: &Side, new: &Side, scale: f64) -> (f64, f64) {
     (w.max(nw * scale), h.max(nh * scale))
 }
 
+/// Whether the newer sheet is the older one moved as a whole by at most a fifth of a millimetre: moved back by as much as
+/// its text says, it looks the same up close. A sheet without text has nothing to measure the move by, and one that was
+/// moved in any other way fails the look, so the answer is `false` whenever it isn't certain.
+fn moved_as_one(old: &mut Side, new: &mut Side, going: &mut dyn FnMut() -> bool) -> Result<bool, EditError> {
+    let Some(by) = shift(old, new) else { return Ok(false) };
+    let Some(mut renderer) = moved(new, by) else { return Ok(false) };
+    let mut new = Side { renderer: &mut renderer, ..*new };
+    let (w, h) = extent(old, &new, 1.0);
+    let dpi = SECOND_DPI.min((MAX_SECOND_PIXELS / (w * h).max(1.0)).sqrt() * 72.0).max(FIRST_DPI);
+    let drawn = drawn_alike(old, &mut new, 1.0, dpi, going)?;
+    Ok(drawn.alike && drawn.left_out.is_none())
+}
+
+/// How far right and down the newer sheet's text is from the older one's, in points as displayed, when all of it is the
+/// same text moved by the same little.
+fn shift(old: &mut Side, new: &mut Side) -> Option<[f64; 2]> {
+    let glyphs = |side: &mut Side| {
+        let out = side.renderer.render(RenderRequest { page: side.page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+        out.text
+    };
+    let (a, b) = (glyphs(old)?, glyphs(new)?);
+    let (a, b) = (&a.glyphs, &b.glyphs);
+    if a.is_empty() || a.len() != b.len() || a.iter().zip(b).any(|(p, q)| p.text != q.text) {
+        return None;
+    }
+    let moves: Vec<[f64; 2]> =
+        a.iter().zip(b).map(|(p, q)| [f64::from(q.rect[0]) - f64::from(p.rect[0]), f64::from(q.rect[1]) - f64::from(p.rect[1])]).collect();
+    let mut mean = [0.0, 0.0];
+    for by in &moves {
+        for (sum, v) in mean.iter_mut().zip(by) {
+            *sum += v / moves.len() as f64;
+        }
+    }
+    let one = moves.iter().all(|by| by.iter().zip(&mean).all(|(v, m)| (v - m).abs() <= SAME_MOVE));
+    (one && mean.iter().all(|m| m.abs() <= MAX_MOVE)).then_some(mean)
+}
+
+/// What draws the side's page moved back by `by`.
+fn moved(side: &Side, [right, down]: [f64; 2]) -> Option<PageRenderer> {
+    let cos = &side.doc.editor.as_ref()?.cos;
+    if pdfcraft_model::page_at(cos, side.page)?.dict.contains(b"UserUnit") {
+        return None;
+    }
+    let rotation = side.doc.info.pages.get(side.page)?.rotation;
+    let [media, crop, ..] = *pdfcraft_organize::page_boxes(cos).ok()?.get(side.page)?;
+    // The paper moves with the drawing on it, so that the drawing stays.
+    let [x, y] = crate::fill_sign::displayed_offset(i64::from(rotation), [0.0, 0.0], right, -down);
+    let place = |[a, b, c, d]: [f64; 4]| BoxSpec::Rect([a + x, b + y, c + x, d + y]);
+    let mut shown = crate::document::as_displayed(cos).unwrap_or_else(|| cos.clone());
+    pdfcraft_organize::set_page_box(&mut shown, &[side.page], PageBox::Media, place(media)).ok()?;
+    pdfcraft_organize::set_page_box(&mut shown, &[side.page], PageBox::Crop, place(crop)).ok()?;
+    let bytes = pdfcraft_cos::write_incremental(&shown, &pdfcraft_cos::SaveOptions::default()).ok()?;
+    Some(PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig { system_fonts: false, ..side.doc.config.clone() }))
+}
+
 /// The second look.
 fn alike_up_close(old: &mut Side, new: &mut Side, scale: f64, going: &mut dyn FnMut() -> bool) -> Result<bool, EditError> {
     let (w, h) = extent(old, new, scale);
@@ -121,6 +191,8 @@ struct Drawn {
     nearly: bool,
     /// Why the pictures don't show all of both sheets, when they don't.
     left_out: Option<&'static str>,
+    /// The share of ink in common where they first differ, see [`ink_in_common`].
+    lines: Option<f64>,
 }
 
 fn drawn_alike(old: &mut Side, new: &mut Side, scale: f64, dpi: f64, going: &mut dyn FnMut() -> bool) -> Result<Drawn, EditError> {
@@ -155,11 +227,13 @@ fn drawn_alike(old: &mut Side, new: &mut Side, scale: f64, dpi: f64, going: &mut
             match tiles(&a, &b, tile.w as usize, &cut(x, tile.w, width), &cut(y, tile.h, height)) {
                 Tiles::Alike => {}
                 Tiles::Nearly => alike = false,
-                Tiles::Different => return Ok(Drawn { alike: false, nearly: false, left_out }),
+                Tiles::Different => {
+                    return Ok(Drawn { alike: false, nearly: false, left_out, lines: ink_in_common(&a, &b, tile.w as usize) });
+                }
             }
         }
     }
-    Ok(Drawn { alike, nearly: true, left_out })
+    Ok(Drawn { alike, nearly: true, left_out, lines: None })
 }
 
 #[derive(PartialEq, Eq)]
@@ -265,31 +339,70 @@ fn marks(side: &Side) -> Vec<ObjRef> {
 }
 
 /// What the comments and fields of a page say, whether or not it shows: a sticky note is an icon.
-fn said(side: &Side) -> Vec<String> {
-    let Some(editor) = side.doc.editor.as_ref() else { return Vec::new() };
+#[derive(Default)]
+struct Said {
+    /// Each text with the bottom left corner of its comment.
+    words: Vec<(String, [f64; 2])>,
+    /// The review states given to comments, "Accepted" or "Rejected", and who gave them.
+    reviews: Vec<[String; 2]>,
+}
+
+/// Whether two sheets' comments differ in what they say, or two of them changed places.
+fn other_words(old: &[(String, [f64; 2])], new: &[(String, [f64; 2])]) -> bool {
+    if old.len() != new.len() || old.iter().zip(new).any(|((a, _), (b, _))| a != b) {
+        return true;
+    }
+    let near = |p: &[f64; 2], q: &[f64; 2]| (p[0] - q[0]).abs() <= 2.0 && (p[1] - q[1]).abs() <= 2.0;
+    old.iter().any(|(text, at)| {
+        let mut here = new.iter().filter(|(_, place)| near(at, place)).peekable();
+        here.peek().is_some() && !here.any(|(said, _)| said == text)
+    })
+}
+
+fn said(side: &Side) -> Said {
+    let mut out = Said::default();
+    let Some(editor) = side.doc.editor.as_ref() else { return out };
     let cos = &editor.cos;
     let Some(annots) = pdfcraft_model::page_at(cos, side.page).and_then(|p| p.dict.get(b"Annots").map(|a| cos.resolve(a))) else {
-        return Vec::new();
+        return out;
+    };
+    let one = |o: &Object| {
+        let o = cos.resolve(o);
+        o.as_string().map(|s| s.to_text()).or_else(|| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned()))
     };
     let text = |d: &Dict, key: &[u8]| {
-        let said = d.get(key).map(|o| cos.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text()))?;
+        let value = cos.resolve(d.get(key)?);
+        // A list box holds a list of what is chosen in it.
+        let said = value.as_array().map(|all| all.iter().filter_map(&one).collect::<Vec<_>>().join("; ")).or_else(|| one(&value))?;
         let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         (!said.is_empty()).then_some(said)
     };
-    let mut out: Vec<String> = Vec::new();
     for mark in annots.as_array().into_iter().flatten() {
         let mark = cos.resolve(mark);
         let Some(d) = mark.as_dict() else { continue };
-        match d.name(b"Subtype") {
-            Some(b"Link" | b"Popup") => {}
+        let rect: Vec<f64> = d
+            .get(b"Rect")
+            .map(|r| cos.resolve(r))
+            .and_then(|r| Some(r.as_array()?.iter().filter_map(|v| cos.resolve(v).as_f64()).collect()))
+            .unwrap_or_default();
+        let at = [rect.first().copied().unwrap_or(0.0), rect.get(1).copied().unwrap_or(0.0)];
+        let words = match d.name(b"Subtype") {
+            Some(b"Link" | b"Popup") => None,
             Some(b"Widget") => {
                 let parent = || d.get(b"Parent").map(|p| cos.resolve(p)).and_then(|p| text(p.as_dict()?, b"V"));
-                out.extend(text(d, b"V").or_else(parent));
+                text(d, b"V").or_else(parent)
             }
-            _ => out.extend(text(d, b"Contents")),
-        }
+            _ => {
+                if let Some(state) = text(d, b"State") {
+                    out.reviews.push([state, text(d, b"T").unwrap_or_default()]);
+                }
+                text(d, b"Contents")
+            }
+        };
+        out.words.extend(words.map(|w| (w, at)));
     }
-    out.sort_unstable();
+    out.words.sort_by(|a, b| a.0.cmp(&b.0));
+    out.reviews.sort_unstable();
     out
 }
 

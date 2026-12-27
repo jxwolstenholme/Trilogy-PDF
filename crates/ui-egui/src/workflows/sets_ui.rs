@@ -211,7 +211,7 @@ fn sources(sets: &Sets, row: &PairingRow) -> String {
 fn why(doubt: &Doubt) -> String {
     let with = |text: &'static str, other: &str| crate::i18n::fmt(text, &[("number", other)]);
     match doubt {
-        Doubt::Unfinished => tl!("the number may be cut short").to_owned(),
+        Doubt::Unfinished => tl!("looks like only part of a number").to_owned(),
         Doubt::Weak => tl!("may be a level, revision or project number").to_owned(),
         Doubt::Named(NumberSource::FileName, other) => with(tl!("the file name says {number}"), other),
         Doubt::Named(NumberSource::Bookmark, other) => with(tl!("the bookmark says {number}"), other),
@@ -239,7 +239,7 @@ fn remark(sets: &Sets, pairing: &Pairing, at: usize, row: &PairingRow) -> String
         (_, None, (Some(_), None)) => return kin(&sets[1]).unwrap_or_else(|| tl!("Only in the old set").to_owned()),
         (_, None, (None, _)) => return kin(&sets[0]).unwrap_or_else(|| tl!("Only in the new set").to_owned()),
         _ if pairing.differs(row) => tl!("Matched by you: the numbers differ"),
-        _ if row.settled => tl!("Confirmed by you"),
+        _ if row.settled.is_some() => tl!("Confirmed by you"),
         _ => tl!("Will be compared"),
     };
     said.to_owned()
@@ -372,7 +372,7 @@ fn overview(ui: &mut Ui, sets: &Sets, pairing: &Pairing) {
 fn body(ui: &mut Ui, sets: &Sets, pairing: &mut Pairing, selection: &mut Selection<RowKey>) {
     overview(ui, sets, pairing);
     let chosen = selection.items.first().and_then(|k| pairing.rows().iter().position(|r| key(r) == *k));
-    let row = chosen.and_then(|at| pairing.rows().get(at)).copied().unwrap_or(PairingRow { old: None, new: None, include: true, settled: false });
+    let row = chosen.and_then(|at| pairing.rows().get(at)).copied().unwrap_or(PairingRow { old: None, new: None, include: true, settled: None });
     // The row's two sheets, each a list to choose another from; a sheet on its own is only given a partner.
     let mut changed = None;
     let lists = [(tl!("Old sheet:"), row.old, row.new), (tl!("New sheet:"), row.new, row.old)];
@@ -393,18 +393,16 @@ fn body(ui: &mut Ui, sets: &Sets, pairing: &mut Pairing, selection: &mut Selecti
     // Only a row that needs a person has something to confirm.
     if let Some(at) = chosen.filter(|_| pairing.flagged(&row).is_some()) {
         let label = if row.old.is_some() && row.new.is_some() { tl!("These are the same sheet") } else { tl!("This sheet has no match") };
-        let mut settled = row.settled;
+        let mut settled = row.settled.is_some();
         if Checkbox::new(Bind::bound(&mut settled)).label(label).show(ui).value().is_some() {
             pairing.confirm(at, settled);
         }
     }
-    let doubtful: Vec<usize> = (0..pairing.rows().len())
+    let doubtful = (0..pairing.rows().len())
         .filter(|i| pairing.flag(*i) == Some(RowFlag::Doubtful) && pairing.rows().get(*i).is_some_and(|r| r.old.is_some() && r.new.is_some()))
-        .collect();
-    if doubtful.len() > 1 && Button::new(tl!("Confirm all doubtful matches")).show(ui).clicked() {
-        for at in doubtful {
-            pairing.confirm(at, true);
-        }
+        .count();
+    if doubtful > 1 && Button::new(tl!("Confirm all doubtful matches")).show(ui).clicked() {
+        pairing.confirm_all();
     }
     if let (Some((side, sheet)), Some(at)) = (changed, chosen)
         && let Some(next) = choose(pairing, at, side, sheet)
@@ -608,7 +606,7 @@ fn land(app: &mut PdfCraftApp, out: &SetsOutcome) {
     }
     app.set_right(Some(RightPanel::Bookmarks));
     let count = |status: SheetStatus| out.count(status).to_string();
-    app.notify(crate::i18n::fmt(
+    let mut said = crate::i18n::fmt(
         tl!("Changed: {changed}. Unchanged: {same}. Added: {added}. Removed: {removed}. Not compared: {not}. Left out: {out}."),
         &[
             ("changed", &count(SheetStatus::Changed)),
@@ -618,5 +616,11 @@ fn land(app: &mut PdfCraftApp, out: &SetsOutcome) {
             ("not", &count(SheetStatus::NotCompared)),
             ("out", &count(SheetStatus::LeftOut)),
         ],
-    ));
+    );
+    let different = out.sheets.iter().filter(|s| s.different).count();
+    if different > 0 {
+        said.push(' ');
+        said.push_str(&crate::i18n::fmt(tl!("Check first: {count} may be different drawings."), &[("count", &different.to_string())]));
+    }
+    app.notify(said);
 }

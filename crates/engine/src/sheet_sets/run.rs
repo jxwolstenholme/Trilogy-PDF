@@ -6,8 +6,9 @@ use pdfcraft_annot::links::{Highlight, LinkAction, LinkStyle, LinkZoom};
 use pdfcraft_render::{OutlineItem, PageRenderer, PageText, RenderRequest, RequestKind};
 
 use super::check::{self, Side, Verdict};
-use super::number::rejoin;
-use super::{Clues, Doubt, Frame, NumberSource, Pairing, RowFlag, SheetNumber, Word, read_number};
+use super::likeness::{self, Signature};
+use super::number::{rejoin, trust_style};
+use super::{Clues, Doubt, Frame, NumberSource, Pairing, PairingRow, RowFlag, Settled, SheetNumber, Word, read_number};
 use crate::overlay::{OverlayOptions, Placement, Revisions, Sheet as Drawn};
 use crate::{DocId, Document, EditError, Rgb, Session, guard};
 
@@ -36,6 +37,8 @@ pub struct Sheet {
     pub size: (f64, f64),
     /// How far the page is turned to display it, in degrees.
     pub rotation: u16,
+    /// What tells it from other drawings.
+    signature: Signature,
 }
 
 /// The files of a set, with the drawing number of every sheet in them.
@@ -132,6 +135,7 @@ pub fn read_set(files: Vec<SetFile>, mut going: impl FnMut(usize, usize) -> bool
             }
             let size = (f64::from(info.width), f64::from(info.height));
             let text = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text;
+            let words = text.as_ref().map(|t| crate::js::words_with(t, |x, y| [x, y])).unwrap_or_default();
             let frames = text.map(|t| frames(&t, size)).unwrap_or_default();
             let clues = Clues {
                 frames: &frames,
@@ -140,12 +144,14 @@ pub fn read_set(files: Vec<SetFile>, mut going: impl FnMut(usize, usize) -> bool
                 file_name: (pages.len() == 1).then_some(file.name.as_str()),
             };
             let number = guard(|| read_number(&clues)).ok().flatten();
-            out.sheets.push(Sheet { file: at, page, number, size, rotation: info.rotation });
+            let signature = guard(|| Signature::of(&words, size, &clues)).unwrap_or_default();
+            out.sheets.push(Sheet { file: at, page, number, size, rotation: info.rotation, signature });
             done += 1;
         }
     }
     going(total, total);
     drop(shelf);
+    trust_style(&mut out.sheets.iter_mut().filter_map(|s| s.number.as_mut()).collect::<Vec<_>>());
     out.files = files;
     Ok(out)
 }
@@ -258,6 +264,10 @@ pub struct SheetResult {
     /// The page of the result that overlays the two, from 1.
     pub overlay: Option<usize>,
     pub notes: Vec<String>,
+    /// Matched by number, but they look like two different drawings.
+    pub different: bool,
+    /// How a person settled a number that was in doubt.
+    pub confirmed: Option<Settled>,
 }
 
 /// The new document, not opened, and what its summary says.
@@ -314,6 +324,7 @@ impl SetsJob {
         let (mut old, mut new) = (Shelf::new(&self.old.files), Shelf::new(&self.new.files));
         let mut sheets = Vec::with_capacity(rows.len());
         let mut overlays = 0usize;
+        let common = likeness::common_words(self.old.sheets.iter().chain(&self.new.sheets).map(|s| &s.signature));
         for (at, row) in rows.iter().enumerate() {
             let mut keep_going = || going(at, rows.len());
             if !keep_going() {
@@ -322,10 +333,18 @@ impl SetsJob {
             let mut result = self.describe(at);
             if let (true, Some(a), Some(b)) = (row.include && self.pairing.flag(at).is_none(), row.old, row.new) {
                 let (status, notes) = match self.pair(&mut out, &revisions, (&mut old, a), (&mut new, b), &mut keep_going) {
-                    Ok(done) => {
+                    Ok(Pair { status, notes, lines }) => {
                         overlays += 1;
                         result.overlay = Some(overlays);
-                        done
+                        let signature = |set: &'_ DrawingSet, i: usize| set.sheets.get(i).map(|s| s.signature.clone());
+                        if status == SheetStatus::Changed
+                            && let Some((x, y)) = signature(&self.old, a).zip(signature(&self.new, b))
+                            && let Some(why) = lines.and_then(|share| likeness::different(&x, &y, &common, share))
+                        {
+                            result.different = true;
+                            result.notes.push(format!("These may be different drawings: {why}"));
+                        }
+                        (status, notes)
                     }
                     Err(EditError::Cancelled) => return Err(EditError::Cancelled),
                     Err(e) => (SheetStatus::NotCompared, vec![format!("Could not be compared: {e}")]),
@@ -346,6 +365,8 @@ impl SetsJob {
                 new: None,
                 overlay: None,
                 notes: vec![format!("This file of the {which} set could not be opened: {why}")],
+                different: false,
+                confirmed: None,
             }));
         }
         if !going(rows.len(), rows.len()) {
@@ -381,6 +402,10 @@ impl SetsJob {
         {
             notes.push(format!("Paired by hand: {a} with {b}"));
         }
+        let settled = row.filter(|r| self.pairing.flagged(r).is_some()).and_then(|r| r.settled);
+        if let (Some(row), Some(how)) = (row, settled) {
+            notes.extend(self.on_record(&row, how));
+        }
         let name =
             b.or(a).or_else(|| new_place.as_ref().or(old_place.as_ref()).map(|(file, page, _)| format!("{file}, page {page}"))).unwrap_or_default();
         let flag = self.pairing.flag(at);
@@ -395,12 +420,8 @@ impl SetsJob {
                 SheetStatus::NotCompared
             }
             (_, Some(RowFlag::Doubtful), ..) => {
-                for (which, set, i) in [("old", &self.old, old), ("new", &self.new, new)] {
-                    let number = i.and_then(|i| set.sheets.get(i)).and_then(|s| s.number.as_ref());
-                    if let Some((number, doubt)) = number.and_then(|n| Some((&n.number, n.doubt.as_ref()?))) {
-                        notes.push(format!("Check the number {number} of the {which} sheet: {}", why(doubt)));
-                    }
-                }
+                let doubts = self.doubts(old, new).into_iter();
+                notes.extend(doubts.map(|(which, number, why)| format!("Check the number {number} of the {which} sheet: {why}")));
                 notes.push("Nothing was compared: confirm this line first".into());
                 SheetStatus::NotCompared
             }
@@ -416,7 +437,34 @@ impl SetsJob {
             }
             _ => SheetStatus::NotCompared,
         };
-        SheetResult { name, status, old: old_place, new: new_place, overlay: None, notes }
+        SheetResult { name, status, old: old_place, new: new_place, overlay: None, notes, different: false, confirmed: settled }
+    }
+
+    /// What was in doubt about a row that a person settled, and that one did.
+    fn on_record(&self, row: &PairingRow, how: Settled) -> Vec<String> {
+        let who = match (how, row.old.is_some() && row.new.is_some()) {
+            (Settled::Together, _) => "a person confirmed the doubtful matches all at once",
+            (_, true) => "a person confirmed this match",
+            (_, false) => "a person confirmed that it has no match",
+        };
+        let doubts = self.doubts(row.old, row.new);
+        if doubts.is_empty() {
+            let what = match self.pairing.flagged(row) {
+                Some(RowFlag::SameNumber) => "More than one sheet has this number",
+                _ => "No drawing number was found on a sheet",
+            };
+            return vec![format!("{what}; {who}")];
+        }
+        doubts.into_iter().map(|(which, number, why)| format!("The number {number} of the {which} sheet was in doubt ({why}); {who}")).collect()
+    }
+
+    /// The numbers in doubt of a row: whose, the number and why.
+    fn doubts(&self, old: Option<usize>, new: Option<usize>) -> Vec<(&'static str, String, String)> {
+        let of = |which, set: &DrawingSet, i: Option<usize>| {
+            let number = set.sheets.get(i?)?.number.as_ref()?;
+            Some((which, number.number.clone(), why(number.doubt.as_ref()?)))
+        };
+        [of("old", &self.old, old), of("new", &self.new, new)].into_iter().flatten().collect()
     }
 
     /// The sheet of the other set (0: the older) that may be the one in row `at` under another revision.
@@ -447,7 +495,7 @@ impl SetsJob {
         (old_files, a): (&mut Shelf, usize),
         (new_files, b): (&mut Shelf, usize),
         going: &mut dyn FnMut() -> bool,
-    ) -> Result<(SheetStatus, Vec<String>), EditError> {
+    ) -> Result<Pair, EditError> {
         let (a, b) = (self.old.sheets.get(a).ok_or(EditError::NoDocument)?, self.new.sheets.get(b).ok_or(EditError::NoDocument)?);
         let opened = |e: String| EditError::Invalid(e);
         let (old_session, old_id, old_renderer) = old_files.get(a.file).map_err(opened)?;
@@ -485,9 +533,16 @@ impl SetsJob {
         drawn.put_on(out, page)?;
         let mut notes = lined_up(a, b, scale, self.options.fit);
         let marks = [old_doc, new_doc].iter().zip([a.page, b.page]).any(|(d, page)| has_marks(d, page));
+        let mut lines = None;
         let status = match verdict {
             Verdict::Same => SheetStatus::Unchanged,
-            Verdict::Different { marks_only, marks_text, tiny, colours_only } => {
+            Verdict::Different { marks_only, marks_text, marks_status, tiny, colours_only, lines: share } => {
+                if !(marks_only || tiny || colours_only) {
+                    lines = Some(share);
+                }
+                if marks_status {
+                    notes.push("The review status of a comment has changed".into());
+                }
                 if marks_text {
                     notes.push("The text of comments or form fields has changed".into());
                 }
@@ -500,7 +555,7 @@ impl SetsJob {
                     notes.push("Comments, stamps and form fields were checked, but the overlay does not show them".into());
                 }
                 if tiny {
-                    notes.push("The differences are tiny: nothing moved by more than about 0.2 mm on the sheet".into());
+                    notes.push("The difference is tiny: the whole sheet moved by less than 0.2 mm, and nothing else changed".into());
                 }
                 SheetStatus::Changed
             }
@@ -509,7 +564,7 @@ impl SetsJob {
                 SheetStatus::NotCompared
             }
         };
-        Ok((status, notes))
+        Ok(Pair { status, notes, lines })
     }
 
     /// Puts the summary in front of the overlays, with a bookmark and a link for each, and says in `sheets` which page
@@ -529,6 +584,17 @@ impl SetsJob {
                 .into(),
         ];
         lines.extend_from_slice(warnings);
+        let different = sheets.iter().filter(|s| s.different).count();
+        if different > 0 {
+            lines.push(format!("Check first: {different} may be different drawings under one number. The notes say which."));
+        }
+        let confirmed = sheets.iter().filter(|s| s.confirmed.is_some()).count();
+        if confirmed > 0 {
+            let together = sheets.iter().filter(|s| s.confirmed == Some(Settled::Together)).count();
+            let how = if together > 0 { format!(", {together} of them all at once") } else { String::new() };
+            let were = if confirmed == 1 { "1 number in doubt was".to_owned() } else { format!("{confirmed} numbers in doubt were") };
+            lines.push(format!("{were} confirmed by a person{how}. The notes say which."));
+        }
         // The summary's length doesn't depend on the page numbers in it, so it is set once to count its pages.
         let shift = pdfcraft_model::pages(&set_summary(&lines, sheets, false)?.0).len();
         for sheet in sheets.iter_mut() {
@@ -541,11 +607,25 @@ impl SetsJob {
         let style = LinkStyle { visible: false, color: [0.0; 3], width: 1.0, dashed: false, underline: false, highlight: Highlight::Invert };
         for (sheet, (page, rect)) in sheets.iter().zip(places) {
             let Some(target) = sheet.overlay.and_then(|n| n.checked_sub(1)) else { continue };
-            pdfcraft_organize::add_bookmark(out, &[], usize::MAX, &sheet.name, target)?;
+            let mark = match (sheet.different, sheet.confirmed.is_some()) {
+                (true, _) => format!("{} (may be different drawings)", sheet.name),
+                (_, true) => format!("{} (doubtful number, confirmed)", sheet.name),
+                _ => sheet.name.clone(),
+            };
+            pdfcraft_organize::add_bookmark(out, &[], usize::MAX, &mark, target)?;
             pdfcraft_annot::links::add(out, page, rect, &LinkAction::Page { page: target, zoom: LinkZoom::FitPage }, &style)?;
         }
         Ok(())
     }
+}
+
+/// What comparing a pair came to.
+struct Pair {
+    status: SheetStatus,
+    notes: Vec<String>,
+    /// When something on the drawings themselves differs: how much of their linework is in the same parts of the sheet,
+    /// if there is enough of it to tell.
+    lines: Option<Option<f64>>,
 }
 
 /// A document, and where each sheet's line is in it.
@@ -583,7 +663,7 @@ pub fn same_files(old: &DrawingSet, new: &DrawingSet) -> Vec<String> {
 /// Why a number is in doubt.
 fn why(doubt: &Doubt) -> String {
     match doubt {
-        Doubt::Unfinished => "it seems to go on on another line".into(),
+        Doubt::Unfinished => "it looks like only part of a number".into(),
         Doubt::Weak => "it may be a level, a revision or a project number".into(),
         Doubt::Named(NumberSource::FileName, other) => format!("the file name says {other}"),
         Doubt::Named(NumberSource::Bookmark, other) => format!("the bookmark says {other}"),

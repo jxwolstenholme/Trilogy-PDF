@@ -3,6 +3,8 @@
 //! Pure text and geometry: nothing here opens a document. A number is only given when one reading stands out. When two
 //! are as good as each other there is no answer, so that a person decides instead of a guess.
 
+use std::collections::HashMap;
+
 /// Where a drawing number was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberSource {
@@ -16,7 +18,7 @@ pub enum NumberSource {
 /// concluded from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Doubt {
-    /// It seems to go on on another line that could not be read with it.
+    /// It looks like only a part of a longer number.
     Unfinished,
     /// It could as well be a level, a revision or a project number.
     Weak,
@@ -96,6 +98,8 @@ pub struct Clues<'a> {
     pub file_name: Option<&'a str>,
 }
 
+/// How many sheets have to be numbered in a short style before the set's use of it says that it is one.
+const MIN_STYLE: usize = 4;
 /// Captions looked at on one sheet. A real sheet has a handful; the rest of a hostile page is not worth its time.
 const MAX_CAPTIONS: usize = 200;
 /// The most lines one number is read from.
@@ -115,19 +119,45 @@ pub fn read_number(clues: &Clues) -> Option<SheetNumber> {
     .into_iter()
     .filter_map(|(source, text)| {
         let (number, revision) = in_name(text?)?;
-        let doubt = weak(&number).then_some(Doubt::Weak);
+        let doubt = weak(&number).then_some(Doubt::Weak).or_else(|| partial(&number).then_some(Doubt::Unfinished));
         let plain = text?.trim_start().starts_with(number.as_str()) && has_letter(&number) || number.contains(separator);
+        let plain = plain && !general(&number);
         Some((SheetNumber { number, revision, source, doubt }, plain))
     })
     .collect::<Vec<_>>();
     let Some(mut read) = in_title_block(clues.frames, &named) else { return named.into_iter().next().map(|(n, _)| n) };
-    // Another place that plainly names the sheet has to agree: `scan_p005` and `2205 Tender` don't name one.
-    if read.doubt.is_none()
-        && let Some((other, _)) = named.iter().find(|(n, plain)| *plain && n.doubt.is_none() && !agree(&n.key(), &read.key()))
+    // Another place that plainly names the sheet has to agree: `scan_p005` and `2205 Tender` don't name one. It may give
+    // the revision too: `A-101-B`.
+    let revision = read.revision.as_deref().map(key_of).unwrap_or_default();
+    let same = |key: &[String]| agree(key, &read.key()) || key.strip_suffix(revision.as_slice()).is_some_and(|k| agree(k, &read.key()));
+    if matches!(read.doubt, None | Some(Doubt::Unfinished))
+        && let Some((other, _)) = named.iter().find(|(n, plain)| *plain && n.doubt.is_none() && !same(&n.key()))
     {
         read.doubt = Some(Doubt::Named(other.source, other.number.clone()));
     }
     Some(read)
+}
+
+/// Takes back the doubt about short numbers when the set's own numbering shows that they are its style: several sheets
+/// that count `C01`, `C02`, `C03`, where a revision or a project number would repeat.
+pub(super) fn trust_style(numbers: &mut [&mut SheetNumber]) {
+    let style = |n: &SheetNumber| {
+        let digits = |part: String| if has_digit(&part) { "#".to_owned() } else { part };
+        (n.source == NumberSource::TitleBlock).then(|| n.key().into_iter().map(digits).collect::<Vec<_>>())
+    };
+    let mut seen: HashMap<Vec<String>, HashMap<Vec<String>, usize>> = HashMap::new();
+    for number in numbers.iter() {
+        if let Some(style) = style(number) {
+            *seen.entry(style).or_default().entry(number.key()).or_default() += 1;
+        }
+    }
+    for number in numbers.iter_mut().filter(|n| n.doubt == Some(Doubt::Weak)) {
+        let counts = style(number).and_then(|s| seen.get(&s)).is_some_and(|all| all.len() >= MIN_STYLE && all.values().all(|n| *n == 1));
+        // A number that is also the sheet's revision was read from the wrong cell.
+        if counts && number.revision.as_ref() != Some(&number.number) {
+            number.doubt = None;
+        }
+    }
 }
 
 /// Whether two readings can be one sheet's: the same number, or one of them with the project's in front.
@@ -138,6 +168,31 @@ fn agree(a: &[String], b: &[String]) -> bool {
 /// Whether a number is so short that it may be a level, a zone or a revision: `L01`, `P02`.
 fn weak(number: &str) -> bool {
     !number.contains(separator) && matches!(key_of(number).as_slice(), [a, b] if has_letter(a) && has_digit(b) && b.len() <= 2)
+}
+
+/// Whether a number looks like the start of a longer reference, `1234-ABC-XX-01-DR-A`: it stops at a word where the count
+/// of the drawing should be, or after a place in a building with no type of drawing.
+fn partial(number: &str) -> bool {
+    let parts: Vec<&str> = number.split(separator).filter(|p| !p.is_empty()).collect();
+    let [head @ .., before, last] = parts.as_slice() else { return false };
+    let count = |p: &str| p.len() >= 3 && p.bytes().all(|b| b.is_ascii_digit());
+    let typed = parts.iter().any(|p| drawing_type(p));
+    if !has_digit(last) {
+        // One letter after the count is a revision or a variant, `A-101-C`; after anything else it is a role.
+        return last.chars().count() > 1 || typed && !count(before) || parts.len() >= 5 && !count(before);
+    }
+    let company = head.get(1).is_some_and(|p| p.chars().count() >= 3 && p.chars().all(char::is_alphabetic));
+    let everywhere = parts.iter().any(|p| ["XX", "ZZ"].iter().any(|w| p.eq_ignore_ascii_case(w)));
+    !typed && last.chars().count() <= 2 && !count(before) && (parts.len() >= 4 && company || parts.len() >= 3 && everywhere)
+}
+
+/// Whether a name is one a person gives any file: `Drawing-01`, `Tender-Issue-2-1`.
+fn general(name: &str) -> bool {
+    const WORDS: [&str; 26] = [
+        "DRAWING", "DRAWINGS", "DWG", "SHEET", "PAGE", "PLAN", "PLANS", "SCAN", "SET", "PACK", "PACKAGE", "TENDER", "ISSUE", "REVIEW", "DRAFT",
+        "FINAL", "COPY", "FILE", "DOCUMENT", "DOC", "PRINT", "IMAGE", "IMG", "PART", "VOLUME", "PDF",
+    ];
+    name.split(separator).any(|p| WORDS.iter().any(|w| p.eq_ignore_ascii_case(w)))
 }
 
 fn without_extension(name: &str) -> &str {
@@ -232,6 +287,11 @@ fn number_like(text: &str) -> bool {
     }
     // "Rev-P02", "Job-1234": another caption with its value.
     let named = text.split(separator).next().is_some_and(other_caption);
+    // "3/20" counts sheets.
+    let count = text.split_once('/').is_some_and(|(n, of)| {
+        let short = |s: &str| (1..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+        short(n) && short(of) && n.parse::<u16>().ok() <= of.parse::<u16>().ok()
+    });
     let paper = text.strip_prefix(['A', 'a']).is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4"));
     let parts: Vec<&str> = text.split(separator).collect();
     let digits = |n: &str, most: usize| n.len() <= most && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
@@ -242,7 +302,7 @@ fn number_like(text: &str) -> bool {
         }
         _ => false,
     };
-    !paper && !date && !named
+    !paper && !date && !named && !count
 }
 
 /// Whether a word is the caption of something else in a title block, whose value is no drawing number.
@@ -502,10 +562,18 @@ fn clean(text: &str) -> String {
     text.trim_matches(|c: char| !matches!(c, '-' | '_') && !c.is_alphanumeric()).to_owned()
 }
 
+/// What could be a number, or a part of one, on one line.
+struct Line {
+    text: String,
+    revision: Option<String>,
+    rect: [f64; 4],
+    /// Nothing else follows it on the line, as a title's words would.
+    whole: bool,
+}
+
 /// The words that start at `first`, joined up to a revision or to text that doesn't belong. `None` when it counts sheets.
-fn joined_words(words: &Words, first: &Word) -> Option<(String, Option<String>)> {
-    let mut text = clean(&first.text);
-    let mut found = None;
+fn joined_words(words: &Words, first: &Word) -> Option<Line> {
+    let mut line = Line { text: clean(&first.text), revision: None, rect: first.rect, whole: true };
     let run = words.run(first, height(&first.rect) * 1.2);
     for (word, _) in run.iter().skip(1) {
         let next = clean(&word.text);
@@ -515,66 +583,128 @@ fn joined_words(words: &Words, first: &Word) -> Option<(String, Option<String>)>
         if next.eq_ignore_ascii_case("of") {
             return None;
         }
-        let open = text.ends_with(separator) || next.starts_with(separator) || next.is_empty();
+        let open = line.text.ends_with(separator) || next.starts_with(separator) || next.is_empty();
         if open {
-            text.push_str(if next.is_empty() { "/" } else { &next });
-        } else if let Some(r) = revision(&next).filter(|_| has_digit(&text)) {
-            found = Some(r);
+            line.text.push_str(if next.is_empty() { "/" } else { &next });
+        } else if let Some(r) = revision(&next).filter(|_| has_digit(&line.text)) {
+            line.revision = Some(r);
             break;
-        } else if !has_digit(&text) && text.chars().count() <= 3 && has_digit(&next) {
-            text = format!("{text}-{next}");
+        } else if !has_digit(&line.text) && line.text.chars().count() <= 3 && has_digit(&next) {
+            line.text = format!("{}-{next}", line.text);
         } else {
+            line.whole = matches!(letters(&next).as_str(), "REV" | "REVISION");
             break;
         }
+        line.rect = around(&line.rect, &word.rect);
     }
-    Some((text, found))
+    Some(line)
 }
 
-/// The first word of the line right under `of`, set in the same size and from the same edge: where a long number goes on.
-fn next_line<'a>(words: &Words<'a>, of: &Word) -> Option<&'a Word> {
-    let h = height(&of.rect);
-    words
-        .0
-        .iter()
-        .filter(|w| {
-            let gap = w.rect[1] - of.rect[3];
-            (-0.3 * h..=h).contains(&gap) && (height(&w.rect) - h).abs() <= h * 0.2 && (w.rect[0] - of.rect[0]).abs() <= h * 1.5
-        })
-        .min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
-        .copied()
+/// The first word of the next line of the cell that `of` is in, when it is set in the same size and isn't what another
+/// caption names, and the gap to it as a share of the text's height.
+fn next_line<'a>(words: &Words<'a>, of: &[f64; 4]) -> Option<(&'a Word, f64)> {
+    let h = height(of);
+    let below = |w: &&&Word| {
+        let gap = w.rect[1] - of[3];
+        (-0.3 * h..=2.5 * h).contains(&gap) && w.rect[0] < of[2] + h && w.rect[2] > of[0] - h && !beside(of, &w.rect)
+    };
+    let nearest = words.0.iter().filter(below).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))?;
+    if (height(&nearest.rect) - h).abs() > h * 0.2 {
+        return None;
+    }
+    let mut first = *nearest;
+    while let Some((left, _)) = words.left(&first.rect).filter(|(w, gap)| *gap <= h * 1.2 && w.rect[0] < first.rect[0]) {
+        first = left;
+    }
+    (!has_caption(words, first)).then(|| (first, (nearest.rect[1] - of[3]) / h))
+}
+
+/// Whether the text to the left of `value` names it as something else: "Job No.  1234".
+fn has_caption(words: &Words, value: &Word) -> bool {
+    let h = height(&value.rect);
+    let mut at = value;
+    let mut reach = h * 15.0;
+    for _ in 0..4 {
+        let Some((left, _)) = words.left(&at.rect).filter(|(w, gap)| *gap <= reach && w.rect[0] < at.rect[0]) else { return false };
+        let text = letters(&left.text);
+        if left.text.ends_with(':')
+            || other_caption(&text)
+            || ["NO", "NUMBER", "NR", "REF", "TITLE", "CLIENT", "BY", "SHEET"].contains(&text.as_str())
+        {
+            return true;
+        }
+        (at, reach) = (left, h * 1.2);
+    }
+    false
+}
+
+/// Whether `text` is a whole reference by its parts: a type of drawing after where it is, and a count at the end.
+fn reference(text: &str) -> bool {
+    let parts: Vec<&str> = text.split(separator).collect();
+    let short = parts.iter().all(|p| (1..=6).contains(&p.chars().count()) && p.chars().all(char::is_alphanumeric));
+    let typed = parts.iter().skip(2).rev().skip(1).any(|p| drawing_type(p));
+    (5..=9).contains(&parts.len()) && short && typed && parts.last().is_some_and(|p| has_digit(p))
+}
+
+/// Whether two lines of a cell are set from the same left edge, middle or right edge.
+fn aligned(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    let near = height(a) * 1.5;
+    (a[0] - b[0]).abs() <= near || (a[2] - b[2]).abs() <= near || ((a[0] + a[2]) - (b[0] + b[2])).abs() <= near * 2.0
 }
 
 /// The number that starts at `first`: its words joined, over as many lines as it takes.
 fn number_from(words: &Words, first: &Word) -> Option<Reading> {
-    if other_caption(&first.text) {
-        return None;
-    }
-    let (mut text, mut found) = joined_words(words, first)?;
+    let Line { mut text, revision: mut found, mut rect, .. } = joined_words(words, first)?;
     let mut doubt = None;
-    let mut line = first;
-    for _ in 1..MAX_LINES {
-        let open = text.ends_with(separator);
-        let next = next_line(words, line).filter(|_| found.is_none());
-        let more = next.and_then(|w| Some((w, joined_words(words, w)?)));
-        let Some((word, (more, revised))) = more.filter(|(_, (t, _))| number_like(t.trim_matches(separator)) || (open && short_parts(t))) else {
-            break;
-        };
-        // "DR-A-1001" under "1234-ABC-XX-01" ends a reference that has no type of drawing yet.
-        let ends =
-            more.split(separator).next().is_some_and(drawing_type) && text.split(separator).count() >= 3 && !text.split(separator).any(drawing_type);
-        if open || more.starts_with(separator) {
-            text.push_str(if open { more.trim_start_matches(separator) } else { &more });
-        } else if ends {
-            text = format!("{text}-{more}");
-        } else if revision(&more).is_some() {
-            found = revision(&more);
-            break;
-        } else {
-            // Another number of the same size: the rest of this one, or the next in a list.
-            doubt = Some(Doubt::Unfinished);
+    let mut below: Vec<(Line, f64)> = Vec::new();
+    while below.len() + 1 < MAX_LINES
+        && below.last().is_none_or(|(line, _)| line.revision.is_none())
+        && let Some((word, gap)) = next_line(words, below.last().map_or(&rect, |(line, _)| &line.rect))
+        && let Some(line) = joined_words(words, word)
+    {
+        below.push((line, gap));
+    }
+    let mut below = below.into_iter().peekable();
+    while found.is_none()
+        && let Some((line, gap)) = below.next()
+    {
+        let part = line.text.trim_matches(separator);
+        let open = text.ends_with(separator) || line.text.starts_with(separator);
+        let joined = |more: &str| format!("{}-{}", text.trim_end_matches(separator), more.trim_start_matches(separator));
+        if open && ((line.whole && (number_like(part) || short_parts(&line.text))) || reference(&joined(&line.text))) {
+            text =
+                if text.ends_with(separator) { format!("{text}{}", line.text.trim_start_matches(separator)) } else { format!("{text}{}", line.text) };
+            (found, rect) = (line.revision, line.rect);
+            continue;
+        }
+        if !line.whole || !aligned(&rect, &line.rect) {
             break;
         }
-        (found, line) = (revised, word);
+        // "DR-A-1001" under "1234-ABC-XX-01", with no hyphen at either end: lines that only together make a reference.
+        // One that starts with the project is a reference of its own: the next of a list.
+        let own = |t: &str| reference(t) && t.split(separator).count() >= 6;
+        if !reference(&text) && !own(part) {
+            let mut all = joined(&line.text);
+            let mut revised = line.revision.clone();
+            while !reference(&all)
+                && revised.is_none()
+                && let Some((next, _)) = below.next_if(|(next, _)| next.whole && !own(&next.text))
+            {
+                all = format!("{}-{}", all.trim_end_matches(separator), next.text.trim_start_matches(separator));
+                revised = next.revision;
+            }
+            if reference(&all) {
+                (text, found) = (all, revised);
+                break;
+            }
+        }
+        if revision(&line.text).is_some() {
+            found = revision(&line.text);
+        } else if number_like(part) && gap <= 1.0 {
+            // Another number of the same size: the rest of this one, or the next in a list.
+            doubt = Some(Doubt::Unfinished);
+        }
+        break;
     }
     if text.ends_with(separator) {
         doubt = Some(Doubt::Unfinished);
@@ -593,6 +723,7 @@ fn number_from(words: &Words, first: &Word) -> Option<Reading> {
     }
     let text = text.trim_matches(separator);
     let (number, joined) = split_revision(text);
+    let shaped = revision(number).is_some();
     let revision = joined.or(found);
     if !number_like(number) {
         return None;
@@ -601,18 +732,16 @@ fn number_from(words: &Words, first: &Word) -> Option<Reading> {
     let bare = !has_letter(number)
         && revision.as_deref().is_some_and(|r| r.starts_with(['P', 'C', 'T']) && r.len() > 1)
         && !text.to_ascii_uppercase().contains("REV");
-    let doubt = doubt.or_else(|| (bare || revision_shaped(number)).then_some(Doubt::Weak));
+    // "1234-A" is a project's number and a role as well as sheet 1234 A.
+    let role =
+        matches!(number.split(separator).collect::<Vec<_>>().as_slice(), [n, a] if n.len() >= 4 && !has_letter(n) && a.len() == 1 && has_letter(a));
+    let doubt = doubt.or_else(|| partial(number).then_some(Doubt::Unfinished)).or_else(|| (bare || role || shaped).then_some(Doubt::Weak));
     Some(Reading { number: number.to_owned(), revision, doubt })
 }
 
 /// Whether a line could be the middle of a number: `XX`, `XX-01-DR-`.
 fn short_parts(text: &str) -> bool {
     text.contains(separator) && text.split(separator).all(|p| p.chars().count() <= 6 && p.chars().all(char::is_alphanumeric))
-}
-
-/// Whether a number is written as a revision is, `P02`.
-fn revision_shaped(number: &str) -> bool {
-    revision(number).is_some()
 }
 
 /// The number the caption at `rect` is for.
@@ -687,6 +816,42 @@ fn revision_near(words: &Words, number: &[f64; 4]) -> Option<String> {
         .map(|(_, r)| r)
 }
 
+/// The drawing's title, from the "Drawing title" cell of a title block.
+pub(super) fn title(frame: &Frame) -> Option<String> {
+    let words = Words::of(frame);
+    let captions = words.0.iter().filter_map(|w| {
+        let kind = |t: &str| matches!(t, "DRAWING" | "DWG" | "DRG" | "SHEET");
+        let text = letters(&w.text);
+        let before = words.left(&w.rect).filter(|(_, gap)| *gap <= height(&w.rect) * 1.2).map(|(w, _)| (letters(&w.text), w.rect));
+        match (text.strip_suffix("TITLE")?, before) {
+            ("", None) => Some(w.rect),
+            ("", Some((kind_of, rect))) if kind(&kind_of) => Some(around(&rect, &w.rect)),
+            (kind_of, _) if kind(kind_of) => Some(w.rect),
+            _ => None,
+        }
+    });
+    captions.take(MAX_CAPTIONS).find_map(|caption| {
+        let h = height(&caption);
+        let right = words.right(&caption).filter(|(_, gap)| *gap <= h * 6.0).map(|(w, _)| w);
+        let under = |w: &&&Word| {
+            let gap = w.rect[1] - caption[3];
+            (-0.3 * h..=6.0 * h).contains(&gap) && w.rect[2] > caption[0] - h && w.rect[0] < caption[2] + h * 6.0
+        };
+        let order = |a: &&&Word, b: &&&Word| (a.rect[1] - b.rect[1]).total_cmp(&0.0).then(a.rect[0].total_cmp(&b.rect[0]));
+        let mut line = right.or_else(|| words.0.iter().filter(under).min_by(order).copied());
+        let mut said: Vec<&str> = Vec::new();
+        for _ in 0..3 {
+            let Some(first) = line else { break };
+            let run = words.run(first, height(&first.rect) * 1.2);
+            said.extend(run.iter().map(|(w, _)| w.text.as_str()));
+            let all = run.iter().fold(first.rect, |all, (w, _)| around(&all, &w.rect));
+            line = next_line(&words, &all).filter(|(_, gap)| *gap <= 1.2).map(|(w, _)| w);
+        }
+        let title = said.join(" ");
+        has_letter(&title).then_some(title)
+    })
+}
+
 fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<SheetNumber> {
     let mut claims: Vec<Claim> = Vec::new();
     for frame in frames {
@@ -716,7 +881,8 @@ fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<She
             let (in_place, distance) = place(&word.rect);
             if in_place && number_like(number) {
                 let revision = revision.or_else(|| revision_near(&words, &word.rect));
-                claims.push(Claim { number: number.to_owned(), revision, doubt: None, rect: word.rect, weight: 0, in_place, distance });
+                let doubt = partial(number).then_some(Doubt::Unfinished);
+                claims.push(Claim { number: number.to_owned(), revision, doubt, rect: word.rect, weight: 0, in_place, distance });
             }
         }
     }
@@ -733,7 +899,8 @@ fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<She
     let chosen = if agreed { Some(first) } else { claims.iter().find(|c| named.iter().any(|(n, _)| n.key() == key_of(&c.number))) }?;
     // A sheet number and a drawing number in one title block, each as large as the other: either may be the one.
     let key = key_of(&chosen.number);
-    let rival = others.into_iter().find(|(number, tall)| *tall >= tallest * 0.85 && !agree(&key_of(number), &key));
+    let rival =
+        others.into_iter().find(|(number, tall)| *tall >= tallest * 0.85 && !agree(&key_of(number), &key) && !key.starts_with(&key_of(number)));
     let doubt = chosen.doubt.clone().or_else(|| rival.map(|(number, _)| Doubt::Rival(number)));
     Some(SheetNumber { number: chosen.number.clone(), revision: chosen.revision.clone(), source: NumberSource::TitleBlock, doubt })
 }

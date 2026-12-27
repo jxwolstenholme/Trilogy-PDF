@@ -344,7 +344,7 @@ with an error, and the annotation's own views, lighting and render modes are not
 1. Call it with `preview: true`. It returns the sheets of each set with their drawing numbers, the pairs, and the files that could not be opened. Nothing is compared. A sheet's `doubt` says why its number may have been read wrongly, and a pair's `to_check` why it needs a person. `same_files` names the files that are in both sets.
 2. Correct the pairs with `pairs` (`[[old sheet, new sheet]]`), `leave_out_old` and `leave_out_new`, and call it again without `preview`. A doubtful pair is not compared until `pairs` names it, which confirms it.
 
-The result holds `warnings` about the sets and a `sheets` list, each with its `result`: changed, unchanged, added, removed, not compared or left out, and notes. Unchanged means that nothing visible differs. A sheet that is not compared needs a person to look at it. Passwords go in `old_passwords` and `new_passwords`.
+The result holds `warnings` about the sets and a `sheets` list, each with its `result`: changed, unchanged, added, removed, not compared or left out, and notes. `may_be_different` is true when a pair's numbers match but the sheets look like different drawings: check those first. `confirmed` says that a number of the pair was in doubt and that `pairs` confirmed it. Unchanged means that nothing visible differs. A sheet that is not compared needs a person to look at it. Passwords go in `old_passwords` and `new_passwords`.
 
 ## Viewer navigation history
 

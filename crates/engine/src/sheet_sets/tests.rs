@@ -5,7 +5,7 @@ use std::sync::Arc;
 use pdfcraft_testkit::Pdf;
 
 use super::run::*;
-use super::{NumberSource, Pairing};
+use super::{NumberSource, Pairing, Settled};
 use crate::{EditError, Session};
 
 const A1: (u32, u32) = (2384, 1684);
@@ -167,13 +167,13 @@ fn a_sheet_of_another_shape_is_compared_over_all_of_both() {
 }
 
 #[test]
-fn differences_only_of_rounding_are_not_called_unchanged_but_said_to_be_tiny() {
+fn a_part_of_a_sheet_that_moved_is_never_said_to_be_a_tiny_difference() {
     let moved = a_plan().content.replacen("100 300 1700", "100.03 300 1700", 1);
-    let result = verdict(&a_plan(), &Plan { content: moved, ..a_plan() });
-    assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
-    assert!(result.notes.join(" ").contains("tiny"), "{result:?}");
-    let door = verdict(&a_plan(), &plan("A-201", 503.0, "3450"));
-    assert!(!door.notes.join(" ").contains("tiny"), "{door:?}");
+    for new in [Plan { content: moved, ..a_plan() }, plan("A-201", 503.0, "3450")] {
+        let result = verdict(&a_plan(), &new);
+        assert_eq!(result.status, SheetStatus::Changed, "{result:?}");
+        assert!(!result.notes.join(" ").contains("tiny"), "{result:?}");
+    }
 }
 
 /// `plan` with a picture of 8 by 8 grey points; `broken` says it is packed in a way it isn't.
@@ -442,7 +442,7 @@ fn fine(by: f64, dimension: &str, extra: &str) -> Plan {
         );
         content += &format!("BT /F1 5.1 Tf {:.2} {:.2} Td ({}) Tj ET ", 560.0 + at / 9.0, 140.0 + at, 2000 + i * 37);
     }
-    content += &format!("BT /F1 5.1 Tf 640 300 Td ({dimension}) Tj ET {extra} Q BT /F1 7 Tf 700 60 Td (DRAWING NUMBER) Tj 0 -14 Td (A-201) Tj ET ");
+    content += &format!("BT /F1 5.1 Tf 640 300 Td ({dimension}) Tj ET {extra} BT /F1 7 Tf 700 60 Td (DRAWING NUMBER) Tj 0 -14 Td (A-201) Tj ET Q ");
     Plan { size: (842, 595), content, ..a_plan() }
 }
 
@@ -453,6 +453,18 @@ fn thin_lines_and_text_moved_by_less_than_a_pixel_are_a_change_said_to_be_tiny()
         assert_eq!(result.status, SheetStatus::Changed, "{by}: {result:?}");
         assert!(result.notes.join(" ").contains("tiny"), "{by}: {result:?}");
     }
+}
+
+const NINE: &str = "0 3.4 m 1.9 3.4 l 1.9 0 l 0 0 l 0 3.4 m 0 1.7 l 1.9 1.7 l S";
+const EIGHT: &str = "0 0 1.9 3.4 re S 0 1.7 m 1.9 1.7 l S";
+
+/// A digit of a dimension drawn as lines, 1.2 mm high, at a dimension's place.
+fn strokes(digit: &str) -> String {
+    format!("q 1 0 0 1 650 350 cm 0.18 w {digit} Q ")
+}
+
+fn hatch(step: f64, lines: u32) -> String {
+    (0..lines).map(|i| 640.0 + f64::from(i) * step).fold("0.18 w ".to_owned(), |all, x| all + &format!("{x:.2} 380 m {:.2} 415 l S ", x + 35.0))
 }
 
 #[test]
@@ -467,6 +479,13 @@ fn a_real_small_edit_is_never_said_to_be_tiny() {
         ("a digit drawn as lines", old(zero), old(&format!("{zero} 650 351.9 m 652.6 351.9 l S "))),
         ("a line drawn twice as thick", old("0.5 w 640 420 m 700 420 l S "), old("1.6 w 640 420 m 700 420 l S ")),
         ("a digit on a sheet moved a little", old(""), fine(0.05, "3458.", "")),
+        ("a digit drawn as small lines", old(&strokes(NINE)), old(&strokes(EIGHT))),
+        ("that on a sheet moved a little", old(&strokes(NINE)), fine(0.07, "3450.", &strokes(EIGHT))),
+        ("a solid line finely dashed", old("0.35 w 640 420 m 700 420 l S "), old("0.35 w [1 0.5] 0 d 640 420 m 700 420 l S [] 0 d ")),
+        ("a hatch spaced wider", old(&hatch(1.4, 40)), old(&hatch(1.6, 35))),
+        ("a line a little heavier", old("0.5 w 640 420 m 700 420 l S "), old("0.7 w 640 420 m 700 420 l S ")),
+        ("a fill a little darker", old("0.8 g 300 300 40 30 re f 0 g "), old("0.7 g 300 300 40 30 re f 0 g ")),
+        ("a line moved on its own", old("0.25 w 640 420 m 700 420 l S "), old("0.25 w 640 420.3 m 700 420.3 l S ")),
     ] {
         let result = verdict(&old, &new);
         assert_eq!(result.status, SheetStatus::Changed, "{what}: {result:?}");
@@ -594,7 +613,147 @@ fn the_summary_keeps_a_full_reference_on_one_line() {
 #[test]
 fn a_tiny_move_is_seen_as_one_where_two_tiles_of_a_large_sheet_meet() {
     // At 150 dots an inch the line fills the last column of 4096 pixels, and moves half into the next.
-    let sheet = |by: f64| a_plan().and(&format!("q 1 0 0 1 {by} 0 cm 0.48 w 1965.84 300 m 1965.84 900 l S Q "));
+    let sheet = |by: f64| Plan { content: format!("q 1 0 0 1 {by} 0 cm {} 0.48 w 1965.84 300 m 1965.84 900 l S Q ", a_plan().content), ..a_plan() };
     let result = verdict(&sheet(0.0), &sheet(0.24));
     assert!(result.status == SheetStatus::Changed && result.notes.join(" ").contains("tiny"), "{result:?}");
+}
+
+/// A plan of its own, drawn from `seed`: lines and dimensions, and a title block that says `number` and `title`.
+fn drawing(seed: u64, number: &str, title: &str, dimensions: usize) -> Plan {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut any = |most: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % most
+    };
+    let mut content = String::from("20 20 802 555 re S 0.25 w ");
+    for _ in 0..60 {
+        let (x, y) = (60 + any(460), 60 + any(440));
+        content += &format!("{x} {y} m {} {} l S ", x + any(60), y + any(60));
+    }
+    for _ in 0..dimensions {
+        let (x, y, value) = (60 + any(480), 60 + any(460), 200 + any(9000));
+        content += &format!("BT /F1 5 Tf {x} {y} Td ({value}) Tj ET ");
+    }
+    content += "BT /F1 5 Tf 640 500 Td (All dimensions to be checked on site before work starts) Tj ET ";
+    content += &format!("BT /F1 4 Tf 640 110 Td (DRAWING TITLE) Tj 0 -10 Td /F1 8 Tf ({title}) Tj ET ");
+    content += &format!("BT /F1 4 Tf 640 70 Td (DRAWING NUMBER) Tj 0 -10 Td /F1 8 Tf ({number}) Tj ET ");
+    Plan { size: (842, 595), content, ..a_plan() }
+}
+
+#[test]
+fn sheets_with_one_number_that_are_different_drawings_are_pointed_out() {
+    let plan = |seed, title| drawing(seed, "A-101", title, 40);
+    let was = plan(1, "Level 01 Plan");
+    for (what, new) in [("other lines and dimensions", plan(2, "Level 01 Plan")), ("another title", plan(1, "Level 02 Plan"))] {
+        let out = compared(vec![was.file("o.pdf")], vec![new.file("n.pdf")]);
+        assert_eq!((out.sheets.len(), out.sheets[0].status, out.sheets[0].different), (1, SheetStatus::Changed, true), "{what}: {:?}", out.sheets);
+        assert!(out.sheets[0].notes.join(" ").contains("may be different drawings"), "{what}");
+        let summary = page_words(&out.bytes, 0);
+        assert!(summary.contains("1 may be different drawings"), "{what}: {summary}");
+    }
+    // Scans, or text drawn as lines: only the lines are left to tell.
+    let bare = |seed| {
+        let mut plan = drawing(seed, "A-101", "", 0);
+        plan.content = plan.content.split("BT").next().unwrap().replace("20 20 802 555 re S", "");
+        plan
+    };
+    let far = |plan: Plan, x: i32| Plan { content: format!("0.5 0 0 0.5 {x} 10 cm {}", plan.content), ..plan };
+    let lines = compared(vec![far(bare(1), 10).file("A-101.pdf")], vec![far(bare(2), 430).file("A-101.pdf")]);
+    assert!(lines.sheets[0].different, "{:?}", lines.sheets);
+}
+
+#[test]
+fn a_revised_drawing_is_not_taken_for_another_one() {
+    let was = drawing(1, "A-101", "Level 01 Plan", 40);
+    // Half the dimensions and a third of the lines new, a longer title, all of it moved across the sheet, or scaled.
+    let half = |plan: &Plan, other: &Plan| {
+        let (a, b): (Vec<&str>, Vec<&str>) = (plan.content.split("BT").collect(), other.content.split("BT").collect());
+        let mixed = a.iter().zip(&b).enumerate().map(|(i, (a, b))| if i > 0 && i % 2 == 0 && i < 40 { *b } else { *a });
+        Plan { content: mixed.collect::<Vec<_>>().join("BT"), ..plan.clone() }
+    };
+    let moved = |plan: &Plan| Plan { content: format!("q 0.9 0 0 0.9 60 40 cm {} Q ", plan.content), ..plan.clone() };
+    for (what, new) in [
+        ("half its dimensions", half(&was, &drawing(2, "A-101", "Level 01 Plan", 40))),
+        ("a longer title", drawing(1, "A-101", "Proposed Level 01 General Arrangement Plan", 40)),
+        ("moved", moved(&was)),
+        ("much added", was.clone().and(&drawing(7, "", "", 90).content)),
+    ] {
+        let out = compared(vec![was.file("o.pdf")], vec![new.file("n.pdf")]);
+        assert!(!out.sheets[0].different, "{what}: {:?}", out.sheets);
+    }
+    let a3 = compared(vec![a_plan().file("o.pdf")], vec![placed(&a_plan(), (1192, 842), "0.5 0 0 0.5 0 0", "").file("n.pdf")]);
+    assert!(!a3.sheets[0].different);
+}
+
+#[test]
+fn what_every_sheet_of_a_set_says_does_not_make_two_drawings_alike() {
+    let notes: String = (0..50).map(|i| format!("BT /F1 4 Tf 700 {} Td (Note {} see clause {}) Tj ET ", 540 - i * 7, 100 + i, 2000 + i)).collect();
+    let set = |shift: u64| {
+        (0..6).map(|i| drawing(i + shift, &format!("A-{}", 101 + i), "Plan", 25).and(&notes).file(&format!("{i}.pdf"))).collect::<Vec<_>>()
+    };
+    let out = compared(set(1), set(50));
+    assert_eq!(out.sheets.iter().filter(|s| s.different).count(), 6, "{:?}", out.sheets);
+    let same = compared(set(1), set(1).into_iter().map(|f| SetFile { name: format!("n{}", f.name), ..f }).collect());
+    assert!(same.sheets.iter().all(|s| !s.different && s.status == SheetStatus::Unchanged));
+}
+
+#[test]
+fn a_doubt_a_person_confirmed_stays_on_record() {
+    let set = |v: &str| [("P02", "a"), ("P03", "b"), ("A-201", "c")].map(|(n, f)| plan(n, 500.0, "3450").and(v).file(&format!("{f}.pdf"))).to_vec();
+    let mut one = job(set(""), set("q Q "));
+    let at = |job: &SetsJob, name: &str| {
+        let is = |i: Option<usize>| i.is_some_and(|i| job.old.sheets[i].number.as_ref().unwrap().number == name);
+        job.pairing.rows().iter().position(|r| is(r.old)).unwrap()
+    };
+    let (p02, p03) = (at(&one, "P02"), at(&one, "P03"));
+    one.pairing.confirm(p02, true);
+    let mut all = one.clone();
+    one.pairing.confirm(p03, true);
+    all.pairing.confirm_all();
+    let of = |out: &SetsOutcome, name: &str| out.sheets.iter().find(|s| s.name == name).unwrap().clone();
+    for (job, how) in [(&one, Settled::One), (&all, Settled::Together)] {
+        let out = job.run(|_, _| true).unwrap();
+        let p03 = of(&out, "P03");
+        let said = p03.notes.join(" ");
+        assert_eq!((p03.status, p03.confirmed), (SheetStatus::Unchanged, Some(how)), "{p03:?}");
+        assert!(said.contains("may be a level") && said.contains("confirmed"), "{said}");
+        assert_eq!(said.contains("all at once"), how == Settled::Together, "{said}");
+        assert_eq!((of(&out, "P02").confirmed, of(&out, "A-201").confirmed), (Some(Settled::One), None));
+        assert!(of(&out, "A-201").notes.is_empty());
+        let summary = page_words(&out.bytes, 0);
+        assert!(summary.contains("2 numbers in doubt were confirmed by a person"), "{summary}");
+        assert_eq!(summary.contains("1 of them all at once"), how == Settled::Together, "{summary}");
+        let mut session = Session::new();
+        let id = session.open("r.pdf", None, out.bytes.clone(), None).unwrap();
+        let marks: Vec<String> = session.get(id).unwrap().info.outline.iter().map(|o| o.title.clone()).collect();
+        assert!(marks.iter().any(|m| m.starts_with("P03") && m.contains("confirmed")) && marks.contains(&"A-201".to_owned()), "{marks:?}");
+    }
+}
+
+/// A sheet with these annotations.
+fn marked(marks: &[&str]) -> Plan {
+    let refs: String = (0..marks.len()).map(|i| format!("{} 0 R ", i + 6)).collect();
+    let objects = marks.iter().map(|m| format!("<< /Type /Annot {m} >>").into_bytes()).collect();
+    Plan { page: format!("/Annots [{refs}]"), objects, ..fine(0.0, "1", "") }
+}
+
+#[test]
+fn comments_that_swap_places_are_answered_or_hold_a_list_are_compared() {
+    let note = |x: u32, text: &str| format!("/Subtype /Text /Rect [{x} 500 {} 520] /C [1 1 0] /Contents ({text})", x + 20);
+    let list = |v: &str| format!("/Subtype /Widget /FT /Ch /T (c) /V [(a) ({v})] /Rect [300 400 320 420]");
+    let state = |v: &str| format!("/Subtype /Text /Rect [300 500 320 520] /F 2 /IRT 6 0 R /StateModel (Review) /State ({v}) /Contents ()");
+    let changed = |old: &[&str], new: &[&str]| {
+        let result = verdict(&marked(old), &marked(new));
+        (result.status, result.notes.join(" "))
+    };
+    let (status, said) = changed(&[&note(300, "a"), &note(400, "b")], &[&note(300, "b"), &note(400, "a")]);
+    assert!(status == SheetStatus::Changed && said.contains("text of comments"), "{said}");
+    let (status, said) = changed(&[&list("x")], &[&list("y")]);
+    assert!(status == SheetStatus::Changed && said.contains("text of comments"), "{said}");
+    let (status, said) = changed(&[&note(300, "a"), &state("None")], &[&note(300, "a"), &state("Rejected")]);
+    assert!(status == SheetStatus::Changed && said.contains("review status"), "{said}");
+    // The same comments listed in another order say the same.
+    assert_eq!(changed(&[&note(300, "a"), &note(400, "b")], &[&note(400, "b"), &note(300, "a")]).0, SheetStatus::Unchanged);
 }
