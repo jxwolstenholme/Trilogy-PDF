@@ -6615,6 +6615,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-image-codecs",
  "craft-tiff",
+ "craft-xlsx",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",

@@ -66,6 +66,7 @@ mod sources;
 pub mod spooler;
 mod stamp_preview;
 pub mod suggest_outline;
+pub mod tables;
 #[cfg(test)]
 mod test_hooks;
 pub mod text_fonts;
@@ -225,5 +226,7 @@ mod measurement_group_tests;
 mod overlay_tests;
 #[cfg(test)]
 mod scale_shared_tests;
+#[cfg(test)]
+mod tables_tests;
 #[cfg(test)]
 mod tests;
