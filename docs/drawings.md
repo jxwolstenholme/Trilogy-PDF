@@ -53,7 +53,8 @@ The outline is only as good as the lines. Check it closely where:
 - walls are drawn as one line, or are thicker than 0.7 m;
 - a worktop, a wardrobe or another long line runs beside a wall, close enough to look like its other face;
 - a bay or a wide opening has no wall ends facing each other;
-- the wall has several layers: the outline stops at the innermost line.
+- the wall has several layers: the outline stops at the innermost line;
+- layers of the drawing are hidden: their lines are followed all the same.
 
 ### Take columns and cores out of an area
 
