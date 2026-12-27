@@ -69,6 +69,8 @@ The result is a new PDF. Lines on both drawings turn dark; what stays in the old
 
 To compare the words in two documents instead, use **Compare files › Select files to compare**.
 
+To take a schedule off a drawing into Excel, see [Tables to Excel](tables.md).
+
 ## From the command line
 
 `pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

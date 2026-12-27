@@ -17,6 +17,8 @@ Files stay on your computer: there is no account and no telemetry.
 
 **How to use the drawing tools: [docs/drawings.md](docs/drawings.md).**
 
+**How to save tables in a PDF as an Excel file: [docs/tables.md](docs/tables.md).**
+
 ## Install
 
 Get the installer from the [Releases page](https://github.com/jxwolstenholme/Trilogy-PDF/releases), or from the newest *Trilogy PDF* run on the [Actions page](https://github.com/jxwolstenholme/Trilogy-PDF/actions/workflows/trilogy-pdf.yml) (you must be signed in to GitHub).
