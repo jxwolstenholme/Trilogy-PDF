@@ -85,6 +85,11 @@ pub struct Word {
 pub struct Frame {
     pub words: Vec<Word>,
     pub size: (f64, f64),
+    /// Straight lines across and down the sheet, [x0, y0, x1, y1] as the words' boxes: the lines around a title block's
+    /// boxes. Empty when they weren't looked at.
+    pub rules: Vec<[f64; 4]>,
+    /// How many quarter turns clockwise its words read on the sheet as it lies.
+    pub quarter: usize,
 }
 
 /// What there is to read a sheet's number from.
@@ -109,6 +114,12 @@ const MAX_NUMBER: usize = 60;
 /// The longest label, bookmark or file name looked at.
 const MAX_NAME: usize = 400;
 
+/// Whether the lines around the title block's boxes could say more than its words do: a caption says that there is a
+/// number, and none stands plainly under it or beside it.
+pub(super) fn wants_rules(clues: &Clues) -> bool {
+    in_title_block(clues.frames, &[]).1
+}
+
 /// The drawing number `clues` give: the title block's, else the page label's, the bookmark's or the file name's.
 pub fn read_number(clues: &Clues) -> Option<SheetNumber> {
     let named = [
@@ -125,7 +136,7 @@ pub fn read_number(clues: &Clues) -> Option<SheetNumber> {
         Some((SheetNumber { number, revision, source, doubt }, plain))
     })
     .collect::<Vec<_>>();
-    let Some(mut read) = in_title_block(clues.frames, &named) else { return named.into_iter().next().map(|(n, _)| n) };
+    let Some(mut read) = in_title_block(clues.frames, &named).0 else { return named.into_iter().next().map(|(n, _)| n) };
     // Another place that plainly names the sheet has to agree: `scan_p005` and `2205 Tender` don't name one. It may give
     // the revision too: `A-101-B`.
     let revision = read.revision.as_deref().map(key_of).unwrap_or_default();
@@ -546,6 +557,8 @@ struct Claim {
     weight: u8,
     /// Whether it is where title blocks are: along the right or the bottom edge.
     in_place: bool,
+    /// It isn't under or beside its caption, and no line around them says that they are in one box.
+    apart: bool,
     /// How far from the sheet's bottom right corner, as a share of its size.
     distance: f64,
 }
@@ -557,8 +570,15 @@ struct Reading {
     doubt: Option<Doubt>,
 }
 
-/// A word without the punctuation around it, its hyphens kept.
+/// A word without the punctuation around it, its hyphens kept. `(PL)100` is `PL-100`.
 fn clean(text: &str) -> String {
+    if let Some((kind, count)) = text.strip_prefix('(').and_then(|t| t.split_once(')'))
+        && (1..=4).contains(&kind.chars().count())
+        && kind.chars().all(char::is_alphabetic)
+        && count.starts_with(|c: char| c.is_ascii_digit() || separator(c))
+    {
+        return format!("{kind}-{}", clean(count).trim_start_matches(separator));
+    }
     text.trim_matches(|c: char| !matches!(c, '-' | '_') && !c.is_alphanumeric()).to_owned()
 }
 
@@ -575,7 +595,19 @@ struct Line {
 fn joined_words(words: &Words, first: &Word) -> Option<Line> {
     let mut line = Line { text: clean(&first.text), revision: None, rect: first.rect, whole: true };
     let run = words.run(first, height(&first.rect) * 1.2);
-    for (word, _) in run.iter().skip(1) {
+    let mut skip = 1;
+    // "2205 PL 100": a project, a type of drawing and a count.
+    if let [_, (kind, _), (count, _), ..] = run.as_slice() {
+        let (kind, counted) = (clean(&kind.text), clean(&count.text));
+        let digits = |s: &str, least: usize| s.len() >= least && s.bytes().all(|b| b.is_ascii_digit());
+        let typed = (1..=3).contains(&kind.len()) && kind.bytes().all(|b| b.is_ascii_uppercase());
+        if digits(&line.text, 3) && typed && !["OF", "NO", "REV"].contains(&kind.as_str()) && digits(&counted, 2) {
+            line.text = format!("{}-{kind}-{counted}", line.text);
+            line.rect = around(&line.rect, &count.rect);
+            skip = 3;
+        }
+    }
+    for (word, _) in run.iter().skip(skip) {
         let next = clean(&word.text);
         if next.is_empty() && !word.text.contains('/') {
             break;
@@ -655,6 +687,8 @@ fn aligned(a: &[f64; 4], b: &[f64; 4]) -> bool {
 /// The number that starts at `first`: its words joined, over as many lines as it takes.
 fn number_from(words: &Words, first: &Word) -> Option<Reading> {
     let Line { mut text, revision: mut found, mut rect, .. } = joined_words(words, first)?;
+    // The next box's revision may be as close to the first line as the last one's own: the number goes on all the same.
+    let beside_it = if partial(&text) || text.ends_with(separator) { found.take() } else { None };
     let mut doubt = None;
     let mut below: Vec<(Line, f64)> = Vec::new();
     while below.len() + 1 < MAX_LINES
@@ -724,7 +758,7 @@ fn number_from(words: &Words, first: &Word) -> Option<Reading> {
     let text = text.trim_matches(separator);
     let (number, joined) = split_revision(text);
     let shaped = revision(number).is_some();
-    let revision = joined.or(found);
+    let revision = joined.or(found).or(beside_it);
     if !number_like(number) {
         return None;
     }
@@ -744,37 +778,146 @@ fn short_parts(text: &str) -> bool {
     text.contains(separator) && text.split(separator).all(|p| p.chars().count() <= 6 && p.chars().all(char::is_alphanumeric))
 }
 
-/// The number the caption at `rect` is for.
-fn value_of(words: &Words, rect: &[f64; 4]) -> Option<(Reading, [f64; 4])> {
+/// The number the caption at `rect` is for, where it is, and whether it is apart from the caption with nothing to say
+/// that they belong together.
+fn value_of(words: &Words, rules: &[[f64; 4]], rect: &[f64; 4]) -> Option<(Reading, [f64; 4], bool)> {
     let h = height(rect);
     let right = words.right(rect).filter(|(w, gap)| *gap <= h * 12.0 && letters(&w.text) != "OF");
     let right =
         right.filter(|(w, _)| has_digit(&w.text) || letters(&w.text).len() <= 3).and_then(|(w, gap)| number_from(words, w).map(|n| (gap, n, w.rect)));
-    let mut under: Vec<(&Word, f64)> = words
-        .0
-        .iter()
-        .filter(|w| {
-            w.rect[1] >= rect[3] - h * 0.3 && w.rect[1] - rect[3] <= h * 8.0 && w.rect[2] > rect[0] - h * 2.0 && w.rect[0] < rect[2] + h * 8.0
-        })
-        .map(|w| (*w, w.rect[1] - rect[3]))
-        .collect();
-    under.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.rect[0].total_cmp(&b.0.rect[0])));
-    let under = under.first().and_then(|(nearest, gap)| {
+    // Where the next box's caption starts, on the same line: what is under or after it is that one's.
+    let next = words.0.iter().filter(|w| beside(rect, &w.rect) && w.rect[0] > rect[2] + h * 1.2).map(|w| w.rect[0]).min_by(f64::total_cmp);
+    let own = |w: &Word| next.is_none_or(|x| w.rect[0] < x - h * 0.5);
+    let below = |w: &Word| w.rect[1] - rect[3];
+    let first_of = |under: &dyn Fn(&Word) -> bool| {
+        let nearest = words.0.iter().filter(|w| under(w)).min_by(|a, b| below(a).total_cmp(&below(b)))?;
         // The line's first word that belongs to this cell.
-        let first = under.iter().map(|(w, _)| *w).filter(|w| beside(&w.rect, &nearest.rect)).min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]))?;
-        // Another caption between the two, or in front of the value, has the better claim to it.
-        let above = words.above(&first.rect).is_none_or(|w| w.rect[1] < rect[3] && w.rect[3] > rect[1]);
-        let named = words.left(&first.rect).is_some_and(|(w, gap)| gap < height(&first.rect) * 3.0 && w.text.ends_with(':'));
-        if !above || named {
+        words.0.iter().filter(|w| under(w) && beside(&w.rect, &nearest.rect)).min_by(|a, b| a.rect[0].total_cmp(&b.rect[0])).copied()
+    };
+    let bounds = box_around(rules, rect);
+    let inside = |b: &[f64; 4], w: &Word| {
+        let (x, y) = ((w.rect[0] + w.rect[2]) / 2.0, (w.rect[1] + w.rect[3]) / 2.0);
+        x > b[0] && x < b[2] && y > b[1] && y < b[3]
+    };
+    let in_box = bounds.and_then(|b| first_of(&|w| below(w) >= -h * 0.3 && inside(&b, w) && own(w)));
+    let under = in_box
+        .or_else(|| {
+            // How far a box may reach when no lines show it.
+            let reach = if bounds.is_some() { 8.0 } else { 40.0 };
+            let over = |w: &Word| bounds.is_none_or(|b| (b[0]..=b[2]).contains(&((w.rect[0] + w.rect[2]) / 2.0)));
+            first_of(&|w| {
+                over(w) && (-h * 0.3..=h * 8.0).contains(&below(w)) && w.rect[2] > rect[0] - h * 2.0 && w.rect[0] < rect[2] + h * reach && own(w)
+            })
+        })
+        .and_then(|first| {
+            // Another caption between the two, or in front of the value, has the better claim to it.
+            let above = words.above(&first.rect).filter(|w| !(w.rect[1] < rect[3] && w.rect[3] > rect[1]));
+            let higher = above.is_some_and(|w| w.rect[3] <= rect[1] + h * 0.3);
+            if above.is_some() && !higher || words.left(&first.rect).is_some_and(|(w, gap)| gap < height(&first.rect) * 3.0 && w.text.ends_with(':'))
+            {
+                return None;
+            }
+            let apart = in_box.is_none() && (higher || first.rect[0] >= rect[2] + h * 8.0);
+            // Its own box is there and holds nothing, or it is smaller than what names it.
+            if apart && (bounds.is_some() || height(&first.rect) < h || above.is_some_and(|w| other_caption(&w.text))) {
+                return None;
+            }
+            let mut read = number_from(words, first)?;
+            if apart && !has_letter(&read.number) && !read.number.contains(separator) {
+                read.doubt = read.doubt.or(Some(Doubt::Weak));
+            }
+            Some((below(first), read, first.rect, apart))
+        });
+    match (right, under) {
+        (Some((gap, ..)), Some((under, read, at, apart))) if gap > under.max(h) => Some((read, at, apart)),
+        (Some((_, read, at)), _) => Some((read, at, false)),
+        (None, under) => under.map(|(_, read, at, apart)| (read, at, apart)),
+    }
+}
+
+/// The part of a full reference that a caption names, by its place in it: project, originator, zone, level, type, role
+/// and number.
+fn part_of(caption: &str) -> Option<usize> {
+    const PARTS: [&[&str]; 7] = [
+        &["PROJECT", "PROJ"],
+        &["ORIG", "COMPANY"],
+        &["ZONE", "VOL", "FUNCTION", "SYSTEM"],
+        &["LEVEL", "LOCATION", "LVL", "SPATIAL"],
+        &["TYPE", "FORM"],
+        &["ROLE", "DISC"],
+        &["NUMBER", "NO", "NUM", "NR", "SEQ"],
+    ];
+    let text = letters(caption);
+    PARTS.iter().position(|names| names.iter().any(|name| text.starts_with(name)))
+}
+
+/// The references set in a row of boxes, each part under or over a caption of its own.
+fn in_parts(words: &Words) -> impl Iterator<Item = (String, [f64; 4])> {
+    let starts = words.0.iter().filter(|w| part_of(&w.text) == Some(1)).take(MAX_CAPTIONS);
+    starts.filter_map(|start| {
+        let h = height(&start.rect);
+        let mut line: Vec<&Word> = words.0.iter().filter(|w| beside(&start.rect, &w.rect)).copied().collect();
+        line.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        let at = line.iter().position(|w| w.rect == start.rect)?;
+        let from = line.get(..at)?.iter().rposition(|w| part_of(&w.text) == Some(0))?;
+        // The captions with their places, and where the last one's box ends at the latest.
+        let mut captions: Vec<(usize, [f64; 4])> = Vec::new();
+        let mut end = f64::INFINITY;
+        for word in line.iter().skip(from) {
+            let last = captions.last().map(|(part, _)| *part);
+            match part_of(&word.text) {
+                Some(6) if last.is_none_or(|l| l < 4) => {}
+                Some(part) if last.is_none_or(|l| part > l) => captions.push((part, word.rect)),
+                None if last == Some(6) => {
+                    end = word.rect[0];
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (first, last) = (captions.first()?.1, captions.last().filter(|(part, _)| *part == 6)?.1);
+        if captions.len() < 6 {
             return None;
         }
-        number_from(words, first).map(|n| (*gap, n, first.rect))
-    });
-    let nearest = match (right, under) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0.max(h) { a } else { b }),
-        (a, b) => a.or(b),
-    };
-    nearest.map(|(_, reading, rect)| (reading, rect))
+        let widest = captions.windows(2).filter_map(|w| Some(w.last()?.1[0] - w.first()?.1[0])).fold(0.0, f64::max);
+        let end = end.min(last[0] + widest);
+        let middle = |w: &Word| (w.rect[0] + w.rect[2]) / 2.0;
+        let cells = |under: bool| {
+            let away = |w: &Word| if under { w.rect[1] - first[3] } else { first[1] - w.rect[3] };
+            let near =
+                |w: &&&Word| (-0.3 * h..=6.0 * h).contains(&away(w)) && middle(w) > first[0] - h && middle(w) < end && !beside(&first, &w.rect);
+            let nearest = words.0.iter().filter(near).min_by(|a, b| away(a).total_cmp(&away(b)))?;
+            let mut parts: Vec<String> = vec![String::new(); captions.len()];
+            let mut rect = nearest.rect;
+            for word in words.0.iter().filter(near).filter(|w| beside(&nearest.rect, &w.rect)) {
+                let text = word.text.trim_matches(|c: char| !c.is_alphanumeric());
+                let cell = captions.iter().rposition(|(_, r)| r[0] - h <= middle(word))?;
+                let part = parts.get_mut(cell).filter(|_| !text.is_empty());
+                let Some(part) = part else { continue };
+                if !part.is_empty() {
+                    return None;
+                }
+                part.push_str(text);
+                rect = around(&rect, &word.rect);
+            }
+            let number = parts.join("-");
+            (parts.iter().all(|p| !p.is_empty()) && reference(&number) && number_like(&number)).then_some((number, rect))
+        };
+        cells(true).or_else(|| cells(false))
+    })
+}
+
+/// The box that the lines `rules` draw around the caption at `rect`.
+fn box_around(rules: &[[f64; 4]], rect: &[f64; 4]) -> Option<[f64; 4]> {
+    let h = height(rect);
+    let (x, y) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+    let down = || rules.iter().filter(|r| r[2] - r[0] < 1.0 && r[1] <= y && r[3] >= y).map(|r| r[0]);
+    let across = || rules.iter().filter(|r| r[3] - r[1] < 1.0 && r[0] <= x && r[2] >= x).map(|r| r[1]);
+    let before = |all: &mut dyn Iterator<Item = f64>, edge: f64| all.filter(|v| *v <= edge + h * 0.3).max_by(f64::total_cmp);
+    let after = |all: &mut dyn Iterator<Item = f64>, edge: f64| all.filter(|v| *v >= edge - h * 0.3).min_by(f64::total_cmp);
+    let found = [before(&mut down(), rect[0])?, before(&mut across(), rect[1])?, after(&mut down(), rect[2])?, after(&mut across(), rect[3])?];
+    // The sheet's border or the plan's walls are no box of a title block.
+    (found[2] - found[0] <= h * 100.0 && height(&found) <= h * 30.0).then_some(found)
 }
 
 /// The revision nearest to a number, from a "Rev" caption close by.
@@ -852,8 +995,11 @@ pub(super) fn title(frame: &Frame) -> Option<String> {
     })
 }
 
-fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<SheetNumber> {
+/// The number in the title block, and whether the lines around its boxes could say more than was read.
+fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> (Option<SheetNumber>, bool) {
     let mut claims: Vec<Claim> = Vec::new();
+    // What the best caption without a number says.
+    let mut unread = 0;
     for frame in frames {
         let words = Words::of(frame);
         let (w, h) = (frame.size.0.max(1.0), frame.size.1.max(1.0));
@@ -869,11 +1015,24 @@ fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<She
         starts.sort_by(|a, b| place(&a.rect).1.total_cmp(&place(&b.rect).1));
         for start in starts.into_iter().take(MAX_CAPTIONS) {
             let Some((rect, weight)) = caption(&words, start) else { continue };
-            let Some((Reading { number, revision, doubt }, at)) = value_of(&words, &rect) else { continue };
+            let Some((Reading { number, revision, doubt }, at, apart)) = value_of(&words, &frame.rules, &rect) else {
+                if place(&rect).0 {
+                    unread = unread.max(weight);
+                }
+                continue;
+            };
             let (in_place, distance) = place(&at);
-            let revision = revision.or_else(|| revision_near(&words, &at));
-            claims.push(Claim { number, revision, doubt, rect: at, weight, in_place, distance });
+            // "2205-100" and "P02" side by side are two boxes when a caption says that the second is the revision.
+            let near = revision_near(&words, &at);
+            let settled = doubt == Some(Doubt::Weak) && near.is_some() && near == revision && number.contains(separator) && !has_letter(&number);
+            let doubt = doubt.filter(|_| !settled);
+            let revision = revision.or(near);
+            claims.push(Claim { number, revision, doubt, rect: at, weight, in_place, apart, distance });
         }
+        claims.extend(in_parts(&words).map(|(number, rect)| {
+            let (in_place, distance) = place(&rect);
+            Claim { number, revision: revision_near(&words, &rect), doubt: None, rect, weight: 2, in_place, apart: false, distance }
+        }));
         // A whole ISO 19650 reference says what it is without a caption.
         let whole = |text: &str| text.split(['-', '_']).count() >= 6 && text.split(['-', '_']).any(|p| p.eq_ignore_ascii_case("DR"));
         for word in words.0.iter().filter(|w| whole(&w.text)).take(MAX_CAPTIONS) {
@@ -882,10 +1041,18 @@ fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<She
             if in_place && number_like(number) {
                 let revision = revision.or_else(|| revision_near(&words, &word.rect));
                 let doubt = partial(number).then_some(Doubt::Unfinished);
-                claims.push(Claim { number: number.to_owned(), revision, doubt, rect: word.rect, weight: 0, in_place, distance });
+                claims.push(Claim { number: number.to_owned(), revision, doubt, rect: word.rect, weight: 0, in_place, apart: false, distance });
             }
         }
     }
+    let chosen = chosen(claims, named);
+    let wanted = chosen.as_ref().map_or(unread > 0, |(claim, _)| claim.apart || unread > claim.weight);
+    let number = chosen.map(|(claim, doubt)| SheetNumber { number: claim.number, revision: claim.revision, source: NumberSource::TitleBlock, doubt });
+    (number, wanted)
+}
+
+/// The claim that stands out, and the doubt there is about it.
+fn chosen(mut claims: Vec<Claim>, named: &[(SheetNumber, bool)]) -> Option<(Claim, Option<Doubt>)> {
     let best = claims.iter().map(|c| (c.in_place, c.weight)).max()?;
     let others: Vec<(String, f64)> =
         claims.iter().filter(|c| c.in_place && (c.in_place, c.weight) != best).map(|c| (c.number.clone(), height(&c.rect))).collect();
@@ -894,15 +1061,15 @@ fn in_title_block(frames: &[Frame], named: &[(SheetNumber, bool)]) -> Option<She
     let tallest = claims.iter().map(|c| height(&c.rect)).fold(0.0, f64::max);
     claims.retain(|c| height(&c.rect) >= tallest * 0.85);
     claims.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    let first = claims.first()?;
-    let agreed = claims.iter().all(|c| key_of(&c.number) == key_of(&first.number));
-    let chosen = if agreed { Some(first) } else { claims.iter().find(|c| named.iter().any(|(n, _)| n.key() == key_of(&c.number))) }?;
+    let first = key_of(&claims.first()?.number);
+    let agreed = claims.iter().all(|c| key_of(&c.number) == first);
+    let chosen = claims.into_iter().find(|c| agreed || named.iter().any(|(n, _)| n.key() == key_of(&c.number)))?;
     // A sheet number and a drawing number in one title block, each as large as the other: either may be the one.
     let key = key_of(&chosen.number);
     let rival =
         others.into_iter().find(|(number, tall)| *tall >= tallest * 0.85 && !agree(&key_of(number), &key) && !key.starts_with(&key_of(number)));
     let doubt = chosen.doubt.clone().or_else(|| rival.map(|(number, _)| Doubt::Rival(number)));
-    Some(SheetNumber { number: chosen.number.clone(), revision: chosen.revision.clone(), source: NumberSource::TitleBlock, doubt })
+    Some((chosen, doubt))
 }
 
 #[cfg(test)]

@@ -121,7 +121,9 @@ fn other_title(a: &str, b: &str, wording: bool) -> bool {
     let (x, y) = (long(&a), long(&b));
     // "Elevation" and "Elevations" are one word.
     let alike = |p: &String, q: &String| p.chars().take(4).eq(q.chars().take(4));
-    wording && x.len() >= 2 && y.len() >= 2 && !x.iter().any(|p| y.iter().any(|q| alike(p, q)))
+    // One floor in other words: "Ground Floor Plan" and "Level 00 General Arrangement".
+    let floor = !storeys(&a).is_disjoint(&storeys(&b));
+    wording && !floor && x.len() >= 2 && y.len() >= 2 && !x.iter().any(|p| y.iter().any(|q| alike(p, q)))
 }
 
 fn storeys(words: &[String]) -> HashSet<String> {

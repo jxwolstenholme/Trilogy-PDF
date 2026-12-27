@@ -87,13 +87,18 @@ What the summary says:
   - *Only colours differ*: the lines and words are the same.
   - *The text of comments or form fields has changed*: this is noted even when the comment is a sticky note that looks the same, or when two comments changed places.
   - *The review status of a comment has changed*: for example, it was accepted or rejected.
-  - *These may be different drawings*: the numbers match, but the titles are those of different drawings, or hardly any of the text or lines is the same. The number may have been read wrongly. Look at these first: the summary says how many there are.
+  - *These may be different drawings*: the numbers match, but the titles are those of different drawings, or hardly any of the text or lines is the same. The number may have been read wrongly. Look at these first: the summary says how many there are. A drawing whose title was completely reworded, or that was almost entirely redrawn, can get this note too.
 - **Unchanged**: nothing visible differs, and the comments and stamps look and say the same.
 - **Added** or **Removed**: the drawing number is only in the new or the old set. A letter joined to the number may be part of it, so `1234-A-101-C` and `1234-A-101-D` appear as one removed and one added sheet. A note points from one to the other: match them if the letter is the revision.
 - **Not compared**: the reason is in the notes, for example a doubtful number that nobody confirmed, a file that couldn't be opened, or a picture on the sheet that couldn't be read. Look at these sheets yourself.
 - **Left out**: you left it out.
 
 Sheets of different sizes are lined up by their edges, unless you choose the size drawn, and the summary says so. The overlays don't show comments and stamps. A file that needs a password is listed as one that couldn't be opened: remove the password first, or use the command line, which takes one.
+
+Check the matches yourself when numbers have changed:
+
+- **Sheets renumbered within a set**: each number is matched with the same number in the other set, although it is now another drawing. The note *These may be different drawings* points out most of these. It can miss floors with the same text on them, when the title block has no **Title** caption to tell them apart.
+- **A new numbering style**: when `A-101` has become `1234-ABC-ZZ-01-DR-A-1001`, every sheet appears as one removed and one added. Match them by hand.
 
 A set can have at most 3,000 sheets. Large sets take time, because every sheet is drawn and checked closely.
 

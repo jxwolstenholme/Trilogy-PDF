@@ -15,7 +15,7 @@ fn line(x: f64, y: f64, h: f64, text: &str) -> Vec<Word> {
 
 /// An A1 sheet with `lines` as (x, y, height, text).
 fn sheet(lines: &[(f64, f64, f64, &str)]) -> [Frame; 1] {
-    [Frame { words: lines.iter().flat_map(|(x, y, h, t)| line(*x, *y, *h, t)).collect(), size: (2384.0, 1684.0) }]
+    [Frame { words: lines.iter().flat_map(|(x, y, h, t)| line(*x, *y, *h, t)).collect(), size: (2384.0, 1684.0), rules: Vec::new(), quarter: 0 }]
 }
 
 fn title_block(lines: &[(f64, f64, f64, &str)]) -> Option<(String, Option<String>)> {
@@ -157,10 +157,16 @@ fn revisions_and_punctuation_do_not_stop_a_match_and_different_sheets_do_not_mat
 #[test]
 fn hostile_text_is_read_without_a_crash_or_a_long_wait() {
     let odd = [Word { text: "Drawing".into(), rect: [f64::NAN, 0.0, f64::INFINITY, -1.0] }, Word { text: "No".into(), rect: [0.0; 4] }];
-    assert_eq!(read_number(&Clues { frames: &[Frame { words: odd.to_vec(), size: (0.0, f64::NAN) }], ..Clues::default() }), None);
+    assert_eq!(
+        read_number(&Clues { frames: &[Frame { words: odd.to_vec(), size: (0.0, f64::NAN), rules: Vec::new(), quarter: 0 }], ..Clues::default() }),
+        None
+    );
     let words: Vec<Word> = (0..30_000).flat_map(|i| line(f64::from(i % 200) * 11.0, f64::from(i / 200) * 11.0, 10.0, "Drawing No")).collect();
     let start = std::time::Instant::now();
-    let _ = read_number(&Clues { frames: &[Frame { words, size: (2384.0, 1684.0) }], ..Clues::default() });
+    let _ = read_number(&Clues {
+        frames: &[Frame { words, size: (2384.0, 1684.0), rules: vec![[f64::NAN, 0.0, f64::INFINITY, 0.0], [0.0; 4]], quarter: 0 }],
+        ..Clues::default()
+    });
     assert!(start.elapsed().as_secs() < 20);
     for name in ["", ".pdf", "-----.pdf", "[[[.pdf", "é-201\u{202e}.pdf", &"A1-".repeat(20_000)] {
         let _ = named(name);
@@ -435,4 +441,115 @@ fn a_short_style_is_trusted_when_the_set_counts_in_it() {
     assert_eq!(read(&["P01", "P02", "P03", "P04", "P02"], block), 5);
     assert_eq!(read(&["A-101", "C01", "C02"], block), 2);
     assert_eq!(read(&["L01", "L02", "L03", "L04"], NumberSource::Bookmark), 4);
+}
+
+/// A title block as many are: a row of small cells, and under it the drawing number's box, `width` wide, with a small
+/// caption at its top left. `number` is set in the box, `next` is the caption and the value in the box to its right.
+fn boxes(width: f64, number: &[&str], align: f64, next: [(f64, f64, f64, &str); 2], ruled: bool) -> [Frame; 1] {
+    let mut all = vec![
+        (2053.0, 1504.0, 5.0, "Scale"),
+        (2163.0, 1504.0, 5.0, "Drawn"),
+        (2253.0, 1504.0, 5.0, "Date"),
+        (2053.0, 1515.0, 9.0, "1:100"),
+        (2163.0, 1515.0, 9.0, "JB"),
+        (2253.0, 1515.0, 9.0, "Mar 24"),
+        (2053.0, 1544.0, 5.0, "Drawing No."),
+    ];
+    let at = |text: &str| 2053.0 + (width - 6.0 - wide(12.0, text)) * align;
+    all.extend(number.iter().enumerate().map(|(i, text)| (at(text), 1555.0 + 14.0 * i as f64, 12.0, *text)));
+    all.extend(next.map(|(x, y, h, text)| (2053.0 + width + x, y, h, text)));
+    let [mut frame] = sheet(&all);
+    if ruled {
+        let across = [1494.0, 1534.0, 1600.0].map(|y| [2050.0, y, 2344.0, y]);
+        let down = [2050.0, 2050.0 + width, 2344.0].map(|x| [x, 1300.0, x, 1644.0]);
+        frame.rules = across.into_iter().chain(down).collect();
+    }
+    [frame]
+}
+
+const REV: [(f64, f64, f64, &str); 2] = [(0.0, 1544.0, 5.0, "Rev"), (0.0, 1555.0, 12.0, "P02")];
+
+#[test]
+fn a_number_in_the_middle_or_at_the_right_of_its_box_is_read() {
+    for ruled in [false, true] {
+        for width in [100.0, 130.0, 170.0, 200.0, 230.0] {
+            for align in [0.0, 0.5, 1.0] {
+                for number in ["A-100", "2205-100", "2205/100", "A101"] {
+                    let read = full(Clues { frames: &boxes(width, &[number], align, REV, ruled), ..Clues::default() });
+                    let said = (read.number.as_str(), read.revision.as_deref(), read.doubt);
+                    assert_eq!(said, (number, Some("P02"), None), "{ruled} {width} {align}");
+                }
+            }
+        }
+        for lines in [&["1234-ABC-ZZ-01", "DR-A-1001"][..], &["1234-ABC-ZZ-01-DR-A", "1001"], &["1234-ABC", "ZZ-01", "DR-A-1001"]] {
+            for align in [0.5, 1.0] {
+                let read = full(Clues { frames: &boxes(230.0, lines, align, REV, ruled), ..Clues::default() });
+                assert_eq!((read.number.as_str(), read.doubt), ("1234-ABC-ZZ-01-DR-A-1001", None), "{ruled} {lines:?} {align}");
+            }
+        }
+    }
+    // Figures alone could be anything when no lines show whose they are.
+    let figures = |ruled| full(Clues { frames: &boxes(200.0, &["100"], 0.5, REV, ruled), ..Clues::default() });
+    assert_eq!(figures(true).doubt, None);
+    assert_eq!(figures(false).doubt, Some(Doubt::Weak));
+}
+
+#[test]
+fn what_the_box_beside_it_holds_is_not_the_drawing_number() {
+    let next = [("Job No.", "1234-10"), ("Project Number", "2205-10"), ("Rev", "C01"), ("Date", "14.03.24"), ("Sheet", "3 of 20"), ("File", "A-900")];
+    for (caption, value) in next {
+        for (indent, width) in [(0.0, 60.0), (20.0, 60.0), (45.0, 90.0), (45.0, 170.0)] {
+            let right = |down: f64| [(0.0, 1544.0 + down, 5.0, caption), (indent, 1555.0, 12.0, value)];
+            for ruled in [false, true] {
+                let empty = boxes(width, &[], 0.0, right(0.0), ruled);
+                assert_eq!(read_number(&Clues { frames: &empty, label: "1", ..Clues::default() }), None, "{caption} {indent} {width} {ruled}");
+                let read = full(Clues { frames: &boxes(width, &["A-100"], 0.5, right(0.0), ruled), ..Clues::default() });
+                assert_eq!((read.number.as_str(), read.doubt), ("A-100", None), "{caption} {indent} {width} {ruled}");
+            }
+            // Captions that don't line up, or none: the lines around the boxes tell.
+            for down in [-6.0, 3.0, 400.0] {
+                let empty = boxes(width, &[], 0.0, right(down), true);
+                assert_eq!(read_number(&Clues { frames: &empty, label: "1", ..Clues::default() }), None, "{caption} {indent} {width} {down}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reference_with_a_captioned_box_for_each_part_is_read_whole() {
+    let read = |captions: &[&str], values: &[&str], more: &[(f64, f64, f64, &str)]| {
+        let mut all = vec![(2053.0, 1500.0, 5.0, "Drawing Number")];
+        all.extend(captions.iter().enumerate().map(|(i, c)| (2053.0 + 40.0 * i as f64, 1512.0, 4.0, *c)));
+        all.extend(values.iter().enumerate().map(|(i, v)| (2057.0 + 40.0 * i as f64, 1520.0, 8.0, *v)));
+        all.extend_from_slice(more);
+        read_number(&Clues { frames: &sheet(&all), label: "1", ..Clues::default() }).map(|n| (n.number, n.doubt))
+    };
+    let parts = ["1234", "ABC", "ZZ", "01", "DR", "A", "1001"];
+    let whole = Some(("1234-ABC-ZZ-01-DR-A-1001".to_owned(), None));
+    for captions in [
+        ["Project", "Originator", "Zone", "Level", "Type", "Role", "Number"],
+        ["PROJECT", "ORIGINATOR", "VOLUME", "LEVEL", "TYPE", "ROLE", "NUMBER"],
+        ["Project", "Orig.", "Zone/Volume", "Level", "Type", "Role", "No."],
+    ] {
+        assert_eq!(read(&captions, &parts, &[]), whole, "{captions:?}");
+        let more = [(2333.0, 1512.0, 4.0, "Rev"), (2337.0, 1520.0, 8.0, "P02")];
+        assert_eq!(read(&captions, &parts, &more), whole, "{captions:?}");
+        // One box empty, or a row that is something else.
+        assert_eq!(read(&captions, &["1234", "ABC", "ZZ", "01", "DR", "A"], &[]), None);
+        assert_eq!(read(&captions, &["1234", "ABC", "ZZ", "01", "JB", "A", "1001"], &[]), None);
+    }
+}
+
+#[test]
+fn a_type_in_brackets_or_between_spaces_belongs_to_the_number() {
+    let read = |text: &str| title_block(&[(2050.0, 1580.0, 6.0, "Drawing No"), (2050.0, 1592.0, 12.0, text)]);
+    assert_eq!(read("(PL)100"), some("PL-100", None));
+    assert_eq!(read("(PL) 100"), some("PL-100", None));
+    assert_eq!(read("(PL)100 Rev B"), some("PL-100", Some("B")));
+    assert_eq!(read("2205 PL 100"), some("2205-PL-100", None));
+    assert_eq!(read("2205 PL 100 P02"), some("2205-PL-100", Some("P02")));
+    assert_eq!(read("2205 (PL) 100"), some("2205-PL-100", None));
+    assert_eq!(read("3 of 20"), None);
+    assert_ne!(read("101 of 200"), some("101-OF-200", None));
+    assert_eq!(read("2205 P02"), some("2205", Some("P02")));
 }

@@ -678,6 +678,7 @@ fn a_revised_drawing_is_not_taken_for_another_one() {
         ("half its dimensions", half(&was, &drawing(2, "A-101", "Level 01 Plan", 40))),
         ("a longer title", drawing(1, "A-101", "Proposed Level 01 General Arrangement Plan", 40)),
         ("moved", moved(&was)),
+        ("the same floor in other words", drawing(1, "A-101", "First Storey General Arrangement", 40)),
         ("much added", was.clone().and(&drawing(7, "", "", 90).content)),
     ] {
         let out = compared(vec![was.file("o.pdf")], vec![new.file("n.pdf")]);
@@ -756,4 +757,32 @@ fn comments_that_swap_places_are_answered_or_hold_a_list_are_compared() {
     assert!(status == SheetStatus::Changed && said.contains("review status"), "{said}");
     // The same comments listed in another order say the same.
     assert_eq!(changed(&[&note(300, "a"), &note(400, "b")], &[&note(400, "b"), &note(300, "a")]).0, SheetStatus::Unchanged);
+}
+
+/// A title block with a centred number in a box of lines, and in the box to its right a value without a caption.
+fn boxed(number: &str, beside: &str) -> Plan {
+    let mut content = String::from("0 G 0.5 w ");
+    for y in [40, 150, 190] {
+        content += &format!("2050 {y} m 2344 {y} l S ");
+    }
+    for x in [2050, 2150, 2344] {
+        content += &format!("{x} 40 m {x} 400 l S ");
+    }
+    content += &format!(
+        "0 g BT /F1 5 Tf 2053 180 Td (Scale) Tj 0 -14 Td /F1 9 Tf (1 / 100) Tj ET BT /F1 5 Tf 2053 140 Td (Drawing No.) Tj ET \
+         BT /F1 12 Tf 2095 120 Td ({number}) Tj ET BT /F1 12 Tf 2170 120 Td ({beside}) Tj ET "
+    );
+    Plan { content, ..a_plan() }
+}
+
+#[test]
+fn the_lines_around_a_title_blocks_boxes_say_whose_a_value_is() {
+    let upright = |p: Plan| p;
+    let sideways = |p: Plan| placed(&p, (1684, 2384), "0 1 -1 0 1684 0", "");
+    let turned = |p: Plan| placed(&p, (1684, 2384), "0 1 -1 0 1684 0", "/Rotate 90");
+    for (way, lay) in [("upright", &upright as &dyn Fn(Plan) -> Plan), ("sideways", &sideways), ("turned", &turned)] {
+        let set = read(vec![lay(boxed("A-101", "7788-20")).file("one.pdf"), lay(boxed("", "7788-20")).file("two.pdf")]);
+        let numbers: Vec<_> = set.sheets.iter().map(|s| s.number.as_ref().map(|n| (n.number.as_str(), n.source, n.doubt.clone()))).collect();
+        assert_eq!(numbers, [Some(("A-101", NumberSource::TitleBlock, None)), None], "{way}");
+    }
 }

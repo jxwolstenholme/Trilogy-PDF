@@ -7,8 +7,9 @@ use pdfcraft_render::{OutlineItem, PageRenderer, PageText, RenderRequest, Reques
 
 use super::check::{self, Side, Verdict};
 use super::likeness::{self, Signature};
-use super::number::{rejoin, trust_style};
+use super::number::{rejoin, trust_style, wants_rules};
 use super::{Clues, Doubt, Frame, NumberSource, Pairing, PairingRow, RowFlag, Settled, SheetNumber, Word, read_number};
+use crate::measure::snap::Limits;
 use crate::overlay::{OverlayOptions, Placement, Revisions, Sheet as Drawn};
 use crate::{DocId, Document, EditError, Rgb, Session, guard};
 
@@ -136,7 +137,13 @@ pub fn read_set(files: Vec<SetFile>, mut going: impl FnMut(usize, usize) -> bool
             let size = (f64::from(info.width), f64::from(info.height));
             let text = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text;
             let words = text.as_ref().map(|t| crate::js::words_with(t, |x, y| [x, y])).unwrap_or_default();
-            let frames = text.map(|t| frames(&t, size)).unwrap_or_default();
+            let mut frames = text.map(|t| frames(&t, size)).unwrap_or_default();
+            let wanted = guard(|| wants_rules(&Clues { frames: &frames, ..Clues::default() })).unwrap_or_default();
+            if wanted && let Ok(rules) = guard(|| rules(doc, page)) {
+                for frame in &mut frames {
+                    frame.rules = rules.iter().map(|r| upright(*r, frame.quarter, size)).collect();
+                }
+            }
             let clues = Clues {
                 frames: &frames,
                 label: &info.label,
@@ -171,6 +178,36 @@ fn first_bookmarks<'a>(items: &'a [OutlineItem], out: &mut [Option<&'a str>], de
     }
 }
 
+/// A box on a sheet as it is once the sheet is turned so that what reads `quarter` turns clockwise is upright.
+fn upright([x0, y0, x1, y1]: [f64; 4], quarter: usize, (w, h): (f64, f64)) -> [f64; 4] {
+    match quarter {
+        1 => [y0, w - x1, y1, w - x0],
+        2 => [w - x1, h - y1, w - x0, h - y0],
+        3 => [h - y1, x0, h - y0, x1],
+        _ => [x0, y0, x1, y1],
+    }
+}
+
+/// The straight lines across and down a page as it is displayed, y down: those long enough to be a side of a title block's
+/// box. None when the page has too many lines to read them all, as the title block's may be the last.
+fn rules(doc: &Document, page: usize) -> Vec<[f64; 4]> {
+    let limits = Limits { segments: 1_000_000, targets: 3_000_000, bytes: 64 << 20 };
+    let place = |x: f64, y: f64| doc.measurement_to_view(page, [x, y]);
+    let (Ok(o), Ok(x), Ok(y)) = (place(0.0, 0.0), place(1000.0, 0.0), place(0.0, 1000.0)) else { return Vec::new() };
+    let Some(drawn) = doc.measurement_paths_within(page, limits).ok().filter(|g| !g.truncated) else { return Vec::new() };
+    let view = |[a, b]: [f64; 2]| {
+        [0, 1].map(|i: usize| {
+            let of = |p: &[f64; 2]| p.get(i).copied().unwrap_or_default();
+            of(&o) + (a * (of(&x) - of(&o)) + b * (of(&y) - of(&o))) / 1000.0
+        })
+    };
+    let lines = drawn.segments().map(|[a, b]| {
+        let ([ax, ay], [bx, by]) = (view(a), view(b));
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    });
+    lines.filter(|[x0, y0, x1, y1]| (x1 - x0 < 0.5) != (y1 - y0 < 0.5) && (x1 - x0).max(y1 - y0) >= 6.0).collect()
+}
+
 /// A page's words by the way they read, each turned upright.
 fn frames(text: &PageText, (w, h): (f64, f64)) -> Vec<Frame> {
     // Quarter turns clockwise of the writing direction, y down.
@@ -183,14 +220,7 @@ fn frames(text: &PageText, (w, h): (f64, f64)) -> Vec<Frame> {
     let mut kept: [PageText; 4] = Default::default();
     for (i, glyph) in text.glyphs.iter().enumerate() {
         let quarter = turn(glyph.direction);
-        let [x0, y0, x1, y1] = glyph.rect;
-        let (w, h) = (w as f32, h as f32);
-        let rect = match quarter {
-            1 => [y0, w - x1, y1, w - x0],
-            2 => [w - x1, h - y1, w - x0, h - y0],
-            3 => [h - y1, x0, h - y0, x1],
-            _ => glyph.rect,
-        };
+        let rect = upright(glyph.rect.map(f64::from), quarter, (w, h)).map(|v| v as f32);
         if let Some(part) = kept.get_mut(quarter) {
             part.glyphs.push(pdfcraft_render::TextGlyph { rect, ..glyph.clone() });
             part.line_of.push(text.line_of.get(i).copied().unwrap_or(0));
@@ -205,6 +235,8 @@ fn frames(text: &PageText, (w, h): (f64, f64)) -> Vec<Frame> {
                 crate::js::words_with(part, |x, y| [x, y]).into_iter().map(|(text, rect)| Word { text, rect: rect.map(f64::from) }).collect(),
             ),
             size: if quarter % 2 == 1 { (h, w) } else { (w, h) },
+            rules: Vec::new(),
+            quarter,
         })
         .collect()
 }
