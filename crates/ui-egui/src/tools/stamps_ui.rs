@@ -340,6 +340,11 @@ impl PdfCraftApp {
             self.notify_fmt("{file} is too large for a stamp (at most {n} MB)", &[("file", &file), ("n", &(MAX_STAMP_BYTES >> 20).to_string())]);
             return;
         }
+        if let Some((w, h)) = pdfcraft_engine::company_stamps::too_many_pixels(&bytes) {
+            let reason = crate::stamp_sets_ui::too_many_pixels(w, h);
+            self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
+            return;
+        }
         let bytes = Arc::new(bytes);
         if let Err(reason) = pdfcraft_engine::mark_source_check(&bytes) {
             let reason = source_problem_notice(&reason);

@@ -15,7 +15,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use craft::ui::sections::Section;
 use craft::ui::text::TextField;
 use pdfcraft_engine::StampKind;
-use pdfcraft_engine::company_stamps::{self as stamps, CustomStamp, StampError, StampProblem, StampWords};
+use pdfcraft_engine::company_stamps::{self as stamps, CustomStamp, SavedSet, StampError, StampProblem, StampWords};
 
 use super::stamps_ui::{CATEGORY, categories, category_param, last_category};
 use crate::{PdfCraftApp, QuickTool};
@@ -50,13 +50,15 @@ pub(crate) enum SetJob {
 
 /// What became of one.
 pub(crate) enum SetDone {
-    Saved(Result<usize, String>),
+    /// The set as it was written, its file's bytes already dropped.
+    Saved(Result<SavedSet, String>),
     Loaded(Result<Vec<CustomStamp>, String>),
 }
 
 /// Who the stamps are signed by, or that no name is set, with the way to where it is.
 pub(crate) fn author_line(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let author = app.comment_prefs.author.trim().to_owned();
+    let author = app.comment_prefs.signer().to_owned();
+    let unprintable = stamps::unprintable(&author);
     let button = if author.is_empty() {
         Notice::new(Tone::Warn, tl!("No name is set, so stamps show only the date and time.")).show(ui);
         tl!("Set your name…")
@@ -66,8 +68,12 @@ pub(crate) fn author_line(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Text::new(crate::i18n::fmt(tl!("Stamps are signed as {name}."), &[("name", &shown)])).show(ui);
         tl!("Change name…")
     };
+    if !unprintable.is_empty() {
+        let warning = crate::i18n::fmt(tl!("Stamps can't print {letters} from your name. Each shows as ?."), &[("letters", &unprintable)]);
+        Notice::new(Tone::Warn, warning).show(ui);
+    }
     if Button::new(button).tooltip(tl!("Opens Preferences")).show(ui).clicked() {
-        app.open_preferences_at("comment");
+        app.open_preferences_at_name();
     }
 }
 
@@ -106,6 +112,7 @@ fn why(e: &StampError) -> String {
                 StampProblem::Colour => tl!("its colour isn't one").to_owned(),
                 StampProblem::Line => tl!("its line is too long").to_owned(),
                 StampProblem::Large => crate::i18n::fmt(tl!("its picture is larger than {n} MB"), &[("n", &mb(stamps::MAX_PICTURE_BYTES))]),
+                StampProblem::Pixels(w, h) => too_many_pixels(*w, *h),
                 StampProblem::Picture(e) => crate::i18n::fmt(tl!("its picture can't be read: {e}"), &[("e", e)]),
             };
             crate::i18n::fmt(tl!("The stamp \"{name}\" can't be used: {reason}."), &[("name", name), ("reason", &reason)])
@@ -113,13 +120,54 @@ fn why(e: &StampError) -> String {
     }
 }
 
+/// Why a picture of `w` by `h` pixels is too large, to follow a colon.
+pub(crate) fn too_many_pixels(w: u32, h: u32) -> String {
+    let most = (stamps::MAX_PICTURE_PIXELS / 1_000_000).to_string();
+    crate::i18n::fmt(
+        tl!("its picture is {w} × {h} pixels, and a stamp takes at most {n} million"),
+        &[("w", &w.to_string()), ("h", &h.to_string()), ("n", &most)],
+    )
+}
+
+/// Write what of `set` can be shared with `write`.
+fn write_to(set: &[CustomStamp], write: impl FnOnce(&[u8]) -> Result<(), String>) -> Result<SavedSet, String> {
+    let mut saved = stamps::write_what_fits(set).map_err(|e| why(&e))?;
+    write(&std::mem::take(&mut saved.file))?;
+    Ok(saved)
+}
+
+/// What was saved, and by name what wasn't.
+fn saved(set: &SavedSet) -> String {
+    /// How many are named; the rest are counted.
+    const NAMED: usize = 5;
+    let lang = crate::i18n::current();
+    let mut said = crate::i18n::trn(lang, set.saved as u64, "Saved {n} stamp", "Saved {n} stamps");
+    if set.left_out.is_empty() {
+        return said;
+    }
+    said.push_str(". ");
+    said.push_str(tl!("Not in the file:"));
+    for (i, (name, reason)) in set.left_out.iter().take(NAMED).enumerate() {
+        let short: String = name.chars().take(40).collect();
+        said.push_str(if i == 0 { " " } else { "; " });
+        said.push_str(&match reason {
+            StampError::TooMany | StampError::TooHeavy => crate::i18n::fmt(tl!("\"{name}\" (the set is full)"), &[("name", &short)]),
+            _ => crate::i18n::fmt(tl!("\"{name}\" (it can't be used)"), &[("name", &short)]),
+        });
+    }
+    let more = set.left_out.len().saturating_sub(NAMED);
+    if more > 0 {
+        said.push_str("; ");
+        said.push_str(&crate::i18n::trn(lang, more as u64, "and {n} more", "and {n} more"));
+    }
+    said.push('.');
+    said
+}
+
 impl PdfCraftApp {
-    /// Keep `stamp` with the person's own and choose it, or say why it can't be kept.
+    /// Keep `stamp` with the person's own and choose it.
     pub(crate) fn keep_stamp(&mut self, stamp: CustomStamp) {
-        match stamps::keep_stamp(&mut self.custom_stamps, stamp) {
-            Ok(i) => self.quick_tool = QuickTool::CustomStamp(i),
-            Err(e) => self.notify(why(&e)),
-        }
+        self.quick_tool = QuickTool::CustomStamp(stamps::keep_stamp(&mut self.custom_stamps, stamp));
     }
 
     /// Open the Create Stamp from Words dialog.
@@ -171,7 +219,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// Save stamp set…: every stamp of the person's own, to a file they choose.
+    /// Save stamp set…: the person's own stamps, to a file they choose. One that a set can't take is left out and
+    /// named, and stays with the person.
     pub(crate) fn save_stamp_set(&mut self) {
         if self.custom_stamps.is_empty() {
             self.notify_tr("You have no stamps of your own to save yet");
@@ -185,10 +234,9 @@ impl PdfCraftApp {
                 app.write_stamp_set(path, set);
             } else {
                 // The web, which has no files of its own to write from a job.
-                let written = stamps::write_set(&set)
-                    .map_err(|e| why(&e))
-                    .and_then(|bytes| app.host.files().write(&path, &bytes, WriteIntent::SaveAs).map_err(|e| e.to_string()));
-                app.stamp_set_done(SetDone::Saved(written.map(|_| set.len())));
+                let written =
+                    write_to(&set, |bytes| app.host.files().write(&path, bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string()));
+                app.stamp_set_done(SetDone::Saved(written));
             }
         });
     }
@@ -196,9 +244,7 @@ impl PdfCraftApp {
     /// Write `set` to `path` in the background.
     pub fn write_stamp_set(&mut self, path: PathBuf, set: Vec<CustomStamp>) {
         self.stamp_set_jobs.submit(SetJob::Save(path.clone()), Priority::VISIBLE, move |_| {
-            let written =
-                stamps::write_set(&set).map_err(|e| why(&e)).and_then(|bytes| craft::atomic::atomic_write(&path, &bytes).map_err(|e| e.to_string()));
-            SetDone::Saved(written.map(|()| set.len()))
+            SetDone::Saved(write_to(&set, |bytes| craft::atomic::atomic_write(&path, bytes).map_err(|e| e.to_string())))
         });
     }
 
@@ -235,7 +281,7 @@ impl PdfCraftApp {
 
     fn stamp_set_done(&mut self, done: SetDone) {
         match done {
-            SetDone::Saved(Ok(n)) => self.notify(crate::i18n::trn(crate::i18n::current(), n as u64, "Saved {n} stamp", "Saved {n} stamps")),
+            SetDone::Saved(Ok(set)) => self.notify(saved(&set)),
             SetDone::Saved(Err(e)) => self.notify_fmt("The stamp set wasn't saved. {e}", &[("e", &e)]),
             SetDone::Loaded(Err(e)) => self.notify_fmt("No stamps were loaded. {e}", &[("e", &e)]),
             SetDone::Loaded(Ok(set)) => match stamps::add_stamps(&mut self.custom_stamps, set) {

@@ -18,7 +18,18 @@ pub(super) fn login_name() -> String {
             return v;
         }
     }
-    "Guest".into()
+    NO_NAME.into()
+}
+
+/// The author when the system gives no login name. It names nobody, so stamps don't sign with it.
+const NO_NAME: &str = "Guest";
+
+impl CommentPrefs {
+    /// Who stamps are signed by: the author, or nothing when no one gave a name.
+    pub fn signer(&self) -> &str {
+        let author = self.author.trim();
+        if author == NO_NAME { "" } else { author }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

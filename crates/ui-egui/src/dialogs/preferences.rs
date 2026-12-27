@@ -8,14 +8,17 @@ use craft::theme::selection::MotionChoice;
 use craft::theme::variant::Tone;
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
-use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::DialogHost;
+use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
     RowKind, RowSpec,
 };
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::{self, FocusRequest};
 use craft::ui::text::TextField;
 use craft::window::policy::TitleBarPref;
 use egui::Ui;
@@ -29,6 +32,18 @@ use crate::state::Mode;
 use crate::ui_scale;
 use crate::units::Unit;
 
+/// More passes than the window takes to settle, so one too small for the name field doesn't keep the focus.
+const TO_NAME_PASSES: u8 = 30;
+
+/// The name field on its way into view: scrolled to first, then focused where it is.
+#[derive(Clone, Copy, Default)]
+struct ToName {
+    /// The passes left; none once the field is there.
+    passes: u8,
+    /// The field was in view in the last pass.
+    in_view: bool,
+}
+
 /// What the open Preferences window keeps between passes; `PdfCraftApp::preferences` holds it while
 /// the window is open.
 pub struct PreferencesSession {
@@ -37,6 +52,7 @@ pub struct PreferencesSession {
     selection: SelectionChange,
     /// The dialogs opened from inside the window (the colour picker), run in its own viewport.
     host: DialogHost,
+    to_name: ToName,
     /// The colours the picker answered, waiting for `Prefs::nested` to write them into the draft.
     answers: Answers,
     /// The AI Integrations page, where the window lets agents in.
@@ -216,6 +232,7 @@ impl PreferencesSession {
             draft: PrefsDraft::from_app(app),
             selection: SelectionChange::default(),
             host: DialogHost::new(),
+            to_name: ToName::default(),
             answers: Answers::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: app.agents_page_state().map(AgentsPart::new),
@@ -374,6 +391,16 @@ impl PdfCraftApp {
         }
     }
 
+    /// Opens Preferences with the name on new comments in view and ready to type in.
+    pub(crate) fn open_preferences_at_name(&mut self) {
+        self.open_preferences();
+        if let Some(session) = self.preferences.as_mut() {
+            // A search could be hiding it.
+            session.state.search.clear();
+            session.to_name = ToName { passes: TO_NAME_PASSES, in_view: false };
+        }
+    }
+
     /// Reflect an external format update without replacing the draft's language.
     pub(crate) fn sync_open_date_format(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
@@ -413,13 +440,13 @@ impl PdfCraftApp {
             agents.refresh(self);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let PreferencesSession { state, draft, selection, host, answers, agents } = &mut session;
+        let PreferencesSession { state, draft, selection, host, to_name, answers, agents } = &mut session;
         #[cfg(target_arch = "wasm32")]
-        let PreferencesSession { state, draft, selection, host, answers } = &mut session;
+        let PreferencesSession { state, draft, selection, host, to_name, answers } = &mut session;
         let ctx = ui.ctx().clone();
         let output = {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-            let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
+            let mut prefs = Prefs::new(self, draft, selection, (host, to_name), answers, &ctx);
             #[cfg(not(target_arch = "wasm32"))]
             {
                 prefs.agents = agents.as_mut();
@@ -507,6 +534,7 @@ struct Prefs<'a> {
     draft: &'a mut PrefsDraft,
     selection: &'a mut SelectionChange,
     host: &'a mut DialogHost,
+    to_name: &'a mut ToName,
     answers: &'a Answers,
     ctx: &'a egui::Context,
     texts: Texts,
@@ -515,12 +543,40 @@ struct Prefs<'a> {
     agents: Option<&'a mut AgentsPart>,
 }
 
+impl Prefs<'_> {
+    /// The name on new comments: a text row that can be brought into view with the focus.
+    fn name_row(&mut self, ui: &mut Ui) -> bool {
+        let before = self.draft.author.clone();
+        let mut text = before.clone();
+        Row::new().show(ui, |ui, _| {
+            Text::new(tl!("Name on new comments")).show(ui);
+            let mut field = TextField::new(tl!("Name on new comments"), Bind::bound(&mut text));
+            if self.to_name.passes > 0 && self.to_name.in_view {
+                field = field.request_focus(FocusRequest::Take);
+            }
+            let shown = field.show(ui).response;
+            if self.to_name.passes > 0 {
+                // The window takes a few passes to settle, so this goes on until the field is in view with the focus.
+                let in_view = ui.clip_rect().contains_rect(shown.rect);
+                if !in_view {
+                    ui.scroll_to_rect_animation(shown.rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                }
+                let there = in_view && focus::is_focused(ui.ctx(), shown.id);
+                *self.to_name = ToName { passes: if there { 0 } else { self.to_name.passes - 1 }, in_view };
+                ui.ctx().request_repaint();
+            }
+        });
+        self.draft.author = text.chars().take(crate::MAX_AUTHOR_CHARS).collect();
+        self.draft.author != before
+    }
+}
+
 impl<'a> Prefs<'a> {
     fn new(
         app: &'a mut PdfCraftApp,
         draft: &'a mut PrefsDraft,
         selection: &'a mut SelectionChange,
-        host: &'a mut DialogHost,
+        (host, to_name): (&'a mut DialogHost, &'a mut ToName),
         answers: &'a Answers,
         ctx: &'a egui::Context,
     ) -> Self {
@@ -530,6 +586,7 @@ impl<'a> Prefs<'a> {
             draft,
             selection,
             host,
+            to_name,
             answers,
             ctx,
             texts,
@@ -733,7 +790,6 @@ impl PreferencesModel for Prefs<'_> {
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
-            ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
             ("comment.hide_hover", PrefValue::Bool(v)) => d.hide_empty_highlight_hover = v,
             ("fill.flatten", PrefValue::Bool(v)) => d.flatten_fill_sign_on_save = v,
             ("fill.ask_lock", PrefValue::Bool(v)) => d.ask_to_lock_signatures = v,
@@ -749,6 +805,9 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        if key == "comment.author" {
+            return self.name_row(ui);
+        }
         if key != "fill.date_pattern" {
             return false;
         }
@@ -1116,7 +1175,7 @@ impl Prefs<'_> {
     fn comment_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
         let rows = vec![
-            RowSpec::new("comment.author", tl!("Name on new comments"), RowKind::Text(d.author.as_str())),
+            RowSpec::new("comment.author", tl!("Name on new comments"), RowKind::CustomRows),
             RowSpec::new(
                 "comment.hide_hover",
                 tl!("Hide hover previews for highlights without comment text"),

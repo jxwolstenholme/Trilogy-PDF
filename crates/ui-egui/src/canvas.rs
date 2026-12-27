@@ -1914,9 +1914,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let mut body_out = BodyOut::default();
     let date_text = crate::date_text_for_pdf(&app.session);
     // The stamps' lines, filled in for now: the built-in ones say who and when, a custom stamp its own.
-    let by_line = app.session.stamp_signature(&app.comment_prefs.author, true, true, true);
+    let by_line = app.session.stamp_signature(app.comment_prefs.signer(), true, true, true);
     let custom_line = match tool {
-        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).and_then(|stamp| stamp.filled_line(&app.session, &app.comment_prefs.author)),
+        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).and_then(|stamp| stamp.filled_line(&app.session, app.comment_prefs.signer())),
         _ => None,
     };
     let custom_stamp = match tool {

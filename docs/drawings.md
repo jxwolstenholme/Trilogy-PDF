@@ -60,7 +60,7 @@ Change the colour, thickness or fill of the tool in hand and use **Add to my too
 
 ## Company stamps
 
-**Add a stamp** starts with the **Trilogy** stamps. Choose one, then click on the page. Each adds your name, the date and the time under its words.
+**Add a stamp** starts with the **Trilogy** stamps. Choose one, then click on the page. Each adds your name, the time and the date under its words, such as "By Ada at 2:14 pm, 2 Oct 2026".
 
 | Stamp | Colour | Means |
 | --- | --- | --- |
@@ -74,11 +74,11 @@ Change the colour, thickness or fill of the tool in hand and use **Add to my too
 
 The words always say what the colour does, so a black and white print loses nothing.
 
-The name is the one in **Preferences › Comment › Name on new comments**. The stamp list shows it, and tells you if none is set. A very long name is shortened on the stamp so the date and time still fit. Stamps can draw Western European letters; letters from other alphabets, and some Central European ones, show as "?", and the app tells you when that happens.
+The name is the one in **Preferences › Comment › Name on new comments**. The stamp list shows it, and tells you if none is set. A very long name is shortened on the stamp so the date and time still fit. Stamps print Western, Central and Eastern European letters, Greek and Cyrillic. Letters they can't print, such as Chinese or Arabic ones, show as "?"; the stamp list names any in your name before you place a stamp.
 
 To make your own, choose **Create stamp from words…**: type the words, pick a colour, and tick whether it adds your name, the date and the time. **Create custom stamp…** makes one from a picture or a PDF page instead. Right-click a stamp of your own to delete it.
 
-To share them, choose **Save stamp set…** and send the file to your team. They choose **Load stamp set…**, which adds your stamps to theirs. Loading the same file again adds nothing twice. A file that is damaged, too large or not a stamp set is refused with the reason, and the stamps already there stay as they were. A person can keep up to 200 stamps of their own, with up to 22 MB of pictures.
+To share them, choose **Save stamp set…** and send the file to your team. They choose **Load stamp set…**, which adds your stamps to theirs. If one of your stamps can't go in the file, the rest are saved, the app names the one left out, and you keep it. Loading the same file again adds nothing twice. A file that is damaged, too large or not a stamp set is refused with the reason, and the stamps already there stay as they were. A set holds up to 200 stamps with 22 MB of pictures; loading one never takes you past that. A picture can have up to 80 million pixels, more than an A3 sheet scanned at 600 dpi.
 
 Placed stamps are ordinary PDF stamps, so they show and print in other PDF programs.
 
