@@ -32,6 +32,7 @@ mod render_warnings;
 mod separation_info;
 mod sign_certify_first;
 mod suggest_outline;
+mod tables;
 mod text_copy;
 mod text_rise;
 mod timesheet_compat;

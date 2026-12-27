@@ -228,6 +228,15 @@ painted in a fallback colour". A page without warnings returns
 the PNG alone.
 
 
+## Tables to Excel
+
+`doc_tables {doc, pages?, boxes?, join?}` lists the tables found on pages, with their cells as
+written on the page. `doc_export_tables {doc, path, pages?, boxes?, join?, tables?}` writes them
+to an `.xlsx` file, a worksheet each; `tables` picks some by the numbers `doc_tables` gave.
+`boxes` (`[{page, rect: [left, top, right, bottom]}]`) takes exactly what is in each box instead
+of looking for tables. `join` (default true) puts a table that carries on over pages together.
+`warnings` and `pages` name the pages with no text, with no table, or not read in full.
+
 ## Existing text and document fonts
 
 `text_font_files` discovers eligible installed files on request (or specified confined folders),
