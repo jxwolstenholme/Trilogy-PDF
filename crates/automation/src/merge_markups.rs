@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::paths::read_input;
 use crate::{Args, Automation, Result, ToolError, failed};
 
-pub(crate) const DESCRIPTION: &str = "Bring the comments, measurements, replies and statuses of marked-up copies of doc into doc, as one undo step. The copies are files (paths) or open documents (others, with their unsaved changes); each page goes to the page with the same number. What doc has already is not added twice, so merging a copy again adds nothing; a comment edited in a copy is added beside the one in doc. Layers and measurement groups with the same name become one. A copy with another number of pages or another page size is held back and reported, not merged, unless include_different is true: use preview first to see each copy's people, counts and differences without changing anything. Returns what was added, was there already (duplicates), was edited in a copy, and could not be brought in (refused, with why) for each copy and person; breaks_signature is true when doc is signed and gets a layer it did not have, which makes its signature invalid. Links, form fields and signatures are not touched.";
+pub(crate) const DESCRIPTION: &str = "Bring the comments, measurements, replies and statuses of marked-up copies of doc into doc, as one undo step. The copies are files (paths) or open documents (others, with their unsaved changes); each page goes to the page with the same number. What doc has already is not added twice, so merging a copy again adds nothing; a comment edited in a copy is added beside the one in doc. Layers and measurement groups with the same name become one. A copy with another number of pages or another page size is held back and reported, not merged, unless include_different is true: use preview first to see each copy's people, counts and differences without changing anything. Returns what was added, was there already (duplicates), was edited in a copy, and could not be brought in (refused, with why) for each copy and person; a group counts as one comment. A copy with damaged true was repaired to be read and may have lost comments: tell the person. looks_reordered and other_text list pages of a copy that show another page of doc, or text that is not doc's: its comments are merged by page number all the same, so check that it is a copy of this drawing. breaks_signature is true when a signature of doc that holds now becomes invalid: a new layer or measurement group does that, and so do comments on a drawing certified for no changes or form filling only. It is a warning; the merge is made all the same, so ask first (preview). Links, form fields and signatures are not touched.";
 
 pub(crate) fn properties(doc: Value) -> Value {
     json!({
@@ -39,10 +39,19 @@ fn copy(c: &CopyReport) -> Value {
         out["error"] = json!(why);
         return out;
     }
+    let pages = |list: &[usize]| list.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>();
+    if c.survey.damaged {
+        out["damaged"] = json!(true);
+    }
+    if !c.doubts.moved.is_empty() {
+        out["looks_reordered"] = json!(pages(&c.doubts.moved));
+    }
+    if !c.doubts.other.is_empty() {
+        out["other_text"] = json!(pages(&c.doubts.other));
+    }
     out["status"] = json!(if c.outcome == CopyOutcome::HeldBack { "held_back" } else { "merged" });
     if c.survey.differs() {
-        let pages: Vec<usize> = c.survey.sizes_differ.iter().map(|p| p.saturating_add(1)).collect();
-        out["differs"] = json!({ "pages": c.survey.pages, "doc_pages": c.survey.own_pages, "pages_of_another_size": pages });
+        out["differs"] = json!({ "pages": c.survey.pages, "doc_pages": c.survey.own_pages, "pages_of_another_size": pages(&c.survey.sizes_differ) });
     }
     out
 }

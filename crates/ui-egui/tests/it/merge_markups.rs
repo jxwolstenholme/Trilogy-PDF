@@ -31,7 +31,11 @@ fn copy(pages: usize, people: &[&str]) -> Vec<u8> {
 /// The window open over a one-page drawing, with `files` added to it.
 fn window(files: &[(&str, Vec<u8>)]) -> Rig {
     let scripted = files.iter().fold(ScriptedFiles::held(), |s, (name, bytes)| s.with_file(*name, bytes.clone()));
-    let mut h = rig(&[1], scripted);
+    add_to(rig(&[1], scripted), files)
+}
+
+/// The window open over the drawing `h` shows, with `files` added to it.
+fn add_to(mut h: Rig, files: &[(&str, Vec<u8>)]) -> Rig {
     assert!(h.execute("comment.merge"));
     h.steps(3);
     h.get_by_role_and_label(Role::Dialog, "Merge Marked-up Copies");
@@ -92,12 +96,55 @@ fn copies_are_counted_then_merged_in_one_undo_step() {
 fn a_copy_with_other_pages_waits_for_the_persons_word() {
     let mut h = window(&[("/copies/long.pdf", copy(2, &["Ana"]))]);
     assert!(says(&h, "Number of pages") && !can_merge(&h), "flagged, and held back");
+    assert!(says(&h, "It will be left out unless you tick this"));
+    shot(&mut h, "merge-held.png");
     h.get_by_role_and_label(Role::CheckBox, "Merge long.pdf all the same").click();
     h.steps(4);
-    assert!(can_merge(&h));
+    assert!(can_merge(&h) && !says(&h, "It will be left out"));
     press(&mut h, "Merge");
     h.steps(2);
     assert_eq!(authors(h.state()), ["Ana"]);
+}
+
+#[test]
+fn a_damaged_copy_says_that_comments_may_be_missing() {
+    let whole = copy(1, &["Ana", "Ben"]);
+    // Cut after Ana's note: Ben's is still in the page's list.
+    let cut = whole.windows(3).enumerate().filter(|(_, w)| w == b"obj").map(|(i, _)| i).nth(7).unwrap() + 3;
+    let mut h = window(&[("/copies/cut.pdf", whole[..cut].to_vec()), ("/copies/whole.pdf", copy(1, &["Cat"]))]);
+    assert_eq!(h.query_all_by_label_contains("This copy is damaged").count(), 1, "of the damaged one alone");
+    assert!(says(&h, "1 can't be brought in"));
+    shot(&mut h, "merge-damaged.png");
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert_eq!(authors(h.state()), ["Ana", "Cat"]);
+    assert!(says(&h, "cut.pdf: This copy is damaged"));
+}
+
+#[test]
+fn a_signature_that_a_merge_breaks_is_told_beside_the_button_and_only_then() {
+    let copies = [("/copies/ana.pdf", copy(1, &["Ana"]))];
+    let scripted = || copies.iter().fold(ScriptedFiles::held(), |s, (name, bytes)| s.with_file(*name, bytes.clone()));
+    for (certify, breaks) in [(None, false), (Some(1), true)] {
+        let mut h = rig(&[1], scripted());
+        let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+        let id = pdfcraft_engine::sign::pkcs12::open(&p12, "test").unwrap();
+        let options = pdfcraft_engine::SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), certify, ..Default::default() };
+        let app = h.h.state_mut();
+        let signed = app.session.sign(app.views[0].id, &id, options).unwrap();
+        app.open_bytes(&egui::Context::default(), "signed.pdf", None, signed.to_vec()).unwrap();
+        app.active = Some(app.views.len() - 1);
+        h.steps(2);
+        let h = &mut add_to(h, &copies);
+        assert!(can_merge(h), "it warns and doesn't stop anybody");
+        let warned = h.query_all_by_label_contains("Merging makes the signature invalid").next().map(|n| n.rect());
+        assert_eq!(warned.is_some(), breaks, "certified {certify:?}");
+        if let Some(at) = warned {
+            let button = h.get_all_by_role_and_label(Role::Button, "Merge").last().unwrap().rect();
+            assert!((at.center().y - button.center().y).abs() < 60.0, "{at:?} and {button:?}");
+            shot(h, "merge-signed.png");
+        }
+    }
 }
 
 #[test]

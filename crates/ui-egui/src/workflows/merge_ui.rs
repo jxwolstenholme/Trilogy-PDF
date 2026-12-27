@@ -147,8 +147,8 @@ impl MergeDialog {
             let mut size = 0usize;
             let mut copies = Vec::with_capacity(wanted.len());
             for (at, name, source, even_if_different) in wanted {
-                let source = match source {
-                    Source::Ready(source) => source,
+                let (source, fresh) = match source {
+                    Source::Ready(source) => (source, false),
                     #[cfg(not(target_arch = "wasm32"))]
                     Source::Path(path) => {
                         if cancel.is_cancelled() || size > MAX_BYTES {
@@ -158,10 +158,12 @@ impl MergeDialog {
                             Ok(bytes) => CopySource::File { bytes: Arc::new(bytes), password: None },
                             Err(e) => CopySource::Unread(e.to_string()),
                         };
-                        read.push((at, source.clone()));
-                        source
+                        (source, true)
                     }
                 };
+                if fresh {
+                    read.push((at, source.clone()));
+                }
                 if let CopySource::File { bytes, .. } = &source {
                     size = size.saturating_add(bytes.len());
                 }
@@ -206,13 +208,41 @@ fn differences(c: &CopyReport) -> String {
         ));
     }
     if !c.survey.sizes_differ.is_empty() {
-        let mut pages: Vec<String> = c.survey.sizes_differ.iter().take(10).map(|p| p.saturating_add(1).to_string()).collect();
-        if c.survey.sizes_differ.len() > pages.len() {
-            pages.push("…".into());
-        }
-        out.push(fmt(tl!("Pages of another size: {pages}."), &[("pages", &pages.join(", "))]));
+        out.push(fmt(tl!("Pages of another size: {pages}."), &[("pages", &numbers(&c.survey.sizes_differ))]));
     }
     out.join(" ")
+}
+
+/// "1, 4, 7", the first ten.
+fn numbers(pages: &[usize]) -> String {
+    let mut out: Vec<String> = pages.iter().take(10).map(|p| p.saturating_add(1).to_string()).collect();
+    if pages.len() > out.len() {
+        out.push("…".into());
+    }
+    out.join(", ")
+}
+
+/// What may be wrong with a copy that is merged all the same.
+fn doubts(c: &CopyReport) -> Vec<String> {
+    let mut out = Vec::new();
+    if c.survey.damaged {
+        out.push(tl!("This copy is damaged. Comments may be missing from it.").to_string());
+    }
+    if !c.doubts.moved.is_empty() {
+        let pages = numbers(&c.doubts.moved);
+        out.push(fmt(
+            tl!("The pages of this copy look reordered. Its comments may land on the wrong page. Pages that show another page of the drawing: {pages}."),
+            &[("pages", &pages)],
+        ));
+    }
+    if !c.doubts.other.is_empty() {
+        let pages = numbers(&c.doubts.other);
+        out.push(fmt(
+            tl!("This may be a copy of another drawing, or of another version. Pages whose text is not the drawing's: {pages}."),
+            &[("pages", &pages)],
+        ));
+    }
+    out
 }
 
 /// The totals, one line each; only those there is something to say about.
@@ -304,8 +334,15 @@ fn copy(ui: &mut Ui, name: &str, tick: &mut Tick, report: Option<&CopyReport>) {
         }
         let people = people(&report.people);
         caption(ui, if people.is_empty() { tl!("No comments").to_string() } else { people.join("; ") });
+        for line in doubts(report) {
+            notice(ui, Tone::Warn, line);
+        }
         if report.survey.differs() {
-            notice(ui, Tone::Warn, differences(report));
+            let mut line = differences(report);
+            if !tick.even_if_different {
+                line = format!("{line} {}", tl!("It will be left out unless you tick this:"));
+            }
+            notice(ui, Tone::Warn, line);
             let label = fmt(tl!("Merge {name} all the same"), &[("name", name)]);
             Checkbox::new(Bind::bound(&mut tick.even_if_different)).label(label).show(ui);
         }
@@ -361,8 +398,14 @@ fn said(ui: &mut Ui, report: &MergeReport, done: bool) {
         notice(ui, Tone::Warn, line);
     }
     if report.breaks_signature {
-        let line = tl!("This drawing is signed. The copies bring layers it doesn't have, and adding a layer makes the signature invalid.");
-        notice(ui, Tone::Warn, line.to_string());
+        let line = if done {
+            tl!("The merge made the drawing's signature invalid. Undo brings it back.")
+        } else {
+            tl!(
+                "This drawing is signed or certified, and what the copies bring is more than its signature allows. To keep the signature, choose Cancel."
+            )
+        };
+        notice(ui, Tone::Bad, line.to_string());
     }
 }
 
@@ -387,6 +430,9 @@ fn merged(ui: &mut Ui, report: &MergeReport) {
             FieldGroup::new(tl!("Colours")).show(ui, |ui, _| colours(ui, &report.colours));
         }
         for c in &report.copies {
+            for line in doubts(c) {
+                notice(ui, Tone::Warn, format!("{}: {line}", c.name));
+            }
             let why = match &c.outcome {
                 CopyOutcome::Merged => continue,
                 CopyOutcome::HeldBack => differences(c),
@@ -419,11 +465,18 @@ impl StackDialog for MergeDialog {
         let ready = asked.as_ref() == Some(&*choices);
         let preview = shown.as_ref().filter(|_| ready);
         let can = preview.is_some_and(|p| p.as_ref().is_ok_and(|r| r.report.added > 0));
+        let breaks = preview.is_some_and(|p| p.as_ref().is_ok_and(|r| r.report.breaks_signature));
         let out = FormDialog::new(title, Bind::bound(choices))
             .ok_label(tl!("Merge").to_string())
             .ok_enabled(can)
             .ok_reason(tl!("Choose a copy with comments this drawing doesn't have").to_string())
             .accept_stays_open(true)
+            // Beside the button, where it is seen however long the list above is.
+            .footer_extra(move |ui| {
+                if breaks {
+                    notice(ui, Tone::Bad, tl!("Merging makes the signature invalid.").to_string());
+                }
+            })
             .shaped(|d| d.roomy(true))
             .show(ui, |ui, _, choices| choosing(ui, offered, choices, add_files, preview));
         if out.picked == Some(0) && can {

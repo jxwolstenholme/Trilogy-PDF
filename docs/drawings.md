@@ -74,20 +74,24 @@ To compare the words in two documents instead, use **Compare files › Select fi
 When several people have each marked up their own copy of a drawing, you can bring all of it into one.
 
 1. Open the drawing that should receive the markups, then choose **Add comments › Merge marked-up copies**. It is also in the Comments panel's **More options** menu.
-2. Tick the copies that are open, or choose **Add files…**. Under each copy you see how many comments each person made. A reply or a status counts as a comment.
+2. Tick the copies that are open, or choose **Add files…**. Under each copy you see how many comments each person made. A reply or a status counts as a comment; a group counts as one, as it does in the Comments panel.
 3. Turn on **A colour for each person** if you want to tell people apart. The list shows who has which colour. It changes only what is being merged; highlights stay light enough to read through.
 4. Choose **Merge**. One **Undo** takes all of it out again.
 
 Everyone's name, dates, text, layers and measurements come along, and layers with the same name become one. A comment the drawing already has is skipped, so you can merge a copy again when someone has added to it. If someone changed a comment the drawing already has, both versions are kept and the window says so.
 
 - A copy with another number of pages, or pages of another size, gets a warning and is left out until you tick **Merge … all the same**. Each comment goes to the page with the same number and to the same place on it, so check those pages afterwards.
+- A copy with the same number and size of pages can still be the wrong one. If its pages look reordered, or their text is not the drawing's, the window says so and lists the pages. It checks the first 100 pages that have comments, and it can't tell for scans and pages with almost no text. The copy is merged unless you untick it.
+- A damaged copy is repaired as far as it can be, and the window says that comments may be missing. Those the file still lists but no longer holds are counted as not brought in. Ask for the copy again if you can.
 - Anything that can't be brought in is counted and listed with the reason.
 - Form fields, links and signatures in the copies are ignored.
 - Deleting a comment in a copy does not delete it from your drawing.
 - A copy that needs a password has to be open first; then tick it in the list.
 - You can merge up to 50 copies at a time, 1 GB together.
 
-The same rules apply as when you add a comment yourself: a drawing whose security settings don't allow comments can't be merged into, and a signed one keeps its signature. The exception is a copy that brings a layer the signed drawing doesn't have. Adding a layer makes the signature invalid, and the window warns you before you merge.
+The same rules apply as when you add a comment yourself: a drawing whose security settings don't allow comments can't be merged into, and a drawing with an ordinary signature keeps it valid when you add comments. Some merges do make a signature invalid: a copy that brings a layer or a measurement group the drawing doesn't have, and any comment at all when the drawing is certified to allow no changes, or form filling only. The window then warns you beside the **Merge** button before you merge. It doesn't stop you, and **Undo** brings the signature back.
+
+A copy whose security settings forbid copying text or pages can still be merged, as with **Import comments**.
 
 ## From the command line
 

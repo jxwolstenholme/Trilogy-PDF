@@ -107,6 +107,37 @@ fn an_open_copy_with_other_pages_waits_for_a_decision() {
 }
 
 #[test]
+fn a_damaged_or_wrong_copy_and_a_broken_signature_are_told() {
+    let dir = folder("doubts");
+    let text = |words: &str| {
+        let content = format!("BT /F1 12 Tf 20 100 Td ({words}) Tj ET");
+        Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R] >>")
+            .obj(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()))
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Annot /Subtype /Text /T (Ana) /Contents (first) /Rect [20 20 40 40] >>")
+            .obj("<< /Type /Annot /Subtype /Text /T (Ben) /Contents (last) /Rect [60 20 80 40] >>")
+            .build()
+    };
+    let plan = text("A-101 ground floor plan");
+    std::fs::write(dir.join("a101.pdf"), &plan).unwrap();
+    std::fs::write(dir.join("other.pdf"), text("E-201 lighting layout level two").as_slice()).unwrap();
+    let last = plan.windows(7).position(|w| w == b"7 0 obj").unwrap();
+    std::fs::write(dir.join("cut.pdf"), &plan[..last]).unwrap();
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "a101.pdf");
+    let seen = ok(&mut a, "comments_merge", json!({ "doc": doc, "paths": ["a101.pdf", "other.pdf", "cut.pdf"], "preview": true }));
+    let copies = &seen["copies"];
+    assert!(copies[0].get("damaged").is_none() && copies[0].get("other_text").is_none(), "{seen}");
+    assert_eq!(copies[1]["other_text"], json!([1]));
+    assert_eq!((copies[2]["damaged"].as_bool(), seen["refused"].as_u64()), (Some(true), Some(1)), "{seen}");
+    assert_eq!(seen["breaks_signature"], json!(false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn what_cannot_be_merged_is_said() {
     let dir = folder("refuses");
     std::fs::write(dir.join("junk.pdf"), b"no pdf").unwrap();
