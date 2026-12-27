@@ -381,8 +381,11 @@ impl Same<'_> {
     }
 }
 
+/// An operator of a content stream with its operands.
+type Operation = (Vec<u8>, Vec<Object>);
+
 /// The operators of a content stream but those that choose a colour, or its bytes when they can't all be read.
-fn uncoloured(stream: &pdfcraft_cos::Stream) -> Result<Vec<(Vec<u8>, Vec<Object>)>, Vec<u8>> {
+fn uncoloured(stream: &pdfcraft_cos::Stream) -> Result<Vec<Operation>, Vec<u8>> {
     let Ok(data) = stream.decoded() else { return Err(stream.raw.to_vec()) };
     let parsed = pdfcraft_content::parse(&data);
     if parsed.skipped > 0 || parsed.ops.iter().any(|op| op.inline.is_some()) {
