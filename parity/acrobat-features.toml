@@ -4592,6 +4592,18 @@ evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_u
 notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. The real distance can be typed as a drawing writes it (measure_scale distance as text: 55 5/8\", 4'-7 1/2\", 12', 1200mm), its unit becoming the scale's; feet and inches calibrate a decimal-feet scale. The panel's real-distance field still takes a number. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported as a compound scale, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
 
 [[feature]]
+id = "comment.measure-scale-suggest"
+title = "Suggest page scales from the title block"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["measure.suggest_scales"]
+tools = ["measure_scale_suggest", "measure_scale_apply"]
+evidence = ["crates/engine/src/scale_suggest/tests.rs::a_stated_scale_is_read_however_it_is_written", "crates/engine/src/scale_suggest/tests.rs::sheets_with_no_one_scale_get_no_suggestion_and_the_reason", "crates/automation/tests/it/scale_suggest.rs::chosen_scales_are_set_in_one_step_and_last", "crates/ui-egui/tests/it/scale_suggest.rs::ticked_scales_are_set_as_one_step_after_confirming"]
+notes = "Reads metric ratios beside the word Scale, with a paper size, or alone in the title block, and corrects them for a page of another A size. Not to scale, varying, competing and uncertain scales give a reason instead. Imperial scales, scale bars and non-A paper sizes are not read, and pages without text need text recognition first."
+
+[[feature]]
 id = "comment.measure-groups"
 title = "Measurement groups"
 area = "E"
