@@ -1,0 +1,428 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
+
+use super::*;
+
+/// A document of `pages` pages, 300 by 400, whose first page has the annotations `annots`. They are
+/// objects 10, 11, ...; `more` are the objects after them, and `catalog` goes into the catalog.
+fn sheet_of(pages: usize, annots: &[&str], more: &[&str], catalog: &str) -> Document {
+    let list = |from: usize, n: usize| (from..from + n).map(|i| format!("{i} 0 R")).collect::<Vec<_>>().join(" ");
+    let mut bodies = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        format!("<< /Type /Pages /Kids [{}] /Count {pages} /MediaBox [0 0 300 400] >>", list(3, pages)),
+    ];
+    for page in 0..pages {
+        let own = if page == 0 { list(10, annots.len()) } else { String::new() };
+        bodies.push(format!("<< /Type /Page /Parent 2 0 R /Annots [{own}] >>"));
+    }
+    assert!(bodies.len() <= 9);
+    bodies.resize(9, "null".to_owned());
+    bodies.extend(annots.iter().chain(more).map(|b| (*b).to_owned()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, b) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{b}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).expect("opens")
+}
+
+fn sheet(annots: &[&str]) -> Document {
+    sheet_of(1, annots, &[], "")
+}
+
+fn saved(doc: &Document) -> Document {
+    Document::open(Arc::new(write_full(doc, &SaveOptions::default()).expect("saves"))).expect("opens again")
+}
+
+fn on_page(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
+    let (p, _) = walk(doc).expect("pages")[page].clone();
+    entries(doc, p).iter().map(|a| (a.as_ref().expect("an object"), doc.dict(a).expect("a dictionary"))).collect()
+}
+
+fn said(doc: &Document) -> Vec<String> {
+    on_page(doc, 0).iter().filter_map(|(_, d)| super::text(doc, d, b"Contents")).collect()
+}
+
+fn find(doc: &Document, contents: &str) -> (ObjRef, Dict) {
+    on_page(doc, 0)
+        .into_iter()
+        .find(|(_, d)| super::text(doc, d, b"Contents").as_deref() == Some(contents))
+        .unwrap_or_else(|| panic!("no comment {contents:?}"))
+}
+
+/// Added, duplicates, edited and refused of a whole merge, after checking that each person's add up
+/// and that `copy`'s comments are all in them.
+fn counts(merged: &Merged, copy: &Document) -> (usize, usize, usize, usize) {
+    let all = read_all(copy, &walk(copy).expect("pages")).items.len();
+    let sum = |f: fn(&Person) -> usize| merged.people.iter().map(f).sum::<usize>();
+    for p in &merged.people {
+        assert_eq!(p.markups, p.added + p.duplicates + p.refused, "{p:?}");
+    }
+    assert_eq!(sum(|p| p.markups), all);
+    assert_eq!(sum(|p| p.added), merged.added.len());
+    assert_eq!(sum(|p| p.edited), merged.edited.len());
+    assert_eq!(sum(|p| p.refused), merged.refused.len());
+    (sum(|p| p.added), sum(|p| p.duplicates), sum(|p| p.edited), sum(|p| p.refused))
+}
+
+fn merge(dst: &mut Document, copy: &Document) -> (usize, usize, usize, usize) {
+    let merged = merge_comments(dst, copy).expect("merges");
+    counts(&merged, copy)
+}
+
+const CLOUD: &str = "<< /Type /Annot /Subtype /Polygon /NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa) /T (Ana) /Contents (move this wall) /M (D:20260301100000Z) /CreationDate (D:20260301090000Z) /Rect [10 10 90 90] /Vertices [20 20 80 20 80 80 20 80] /C [1 0 0] /BE << /S /C /I 1 >> >>";
+const NOTE: &str = "<< /Type /Annot /Subtype /Text /NM (6f0c5a6e-0002-4b6e-9a51-aaaaaaaaaaaa) /T (Ben) /Contents (check level) /M (D:20260302100000Z) /Rect [100 100 120 120] /C [1 1 0] >>";
+const REPLY: &str = "<< /Type /Annot /Subtype /Text /NM (6f0c5a6e-0003-4b6e-9a51-aaaaaaaaaaaa) /T (Ana) /Contents (agreed) /M (D:20260303100000Z) /Rect [10 10 90 90] /IRT 10 0 R >>";
+const STATUS: &str = "<< /Type /Annot /Subtype /Text /NM (6f0c5a6e-0004-4b6e-9a51-aaaaaaaaaaaa) /T (Ben) /State (Accepted) /StateModel (Review) /Contents (Accepted set by Ben) /Rect [10 10 90 90] /IRT 10 0 R >>";
+
+#[test]
+fn a_copy_gives_what_is_new_with_its_author_date_colour_replies_and_statuses() {
+    let mut dst = sheet(&[]);
+    let copy = sheet(&[CLOUD, NOTE, REPLY, STATUS]);
+    assert_eq!(merge(&mut dst, &copy), (4, 0, 0, 0));
+    let dst = saved(&dst);
+    let (cloud, d) = find(&dst, "move this wall");
+    for key in [b"T".as_slice(), b"M", b"CreationDate", b"NM", b"C", b"Vertices", b"BE", b"Rect"] {
+        assert_eq!(d.get(key), find(&copy, "move this wall").1.get(key), "{}", String::from_utf8_lossy(key));
+    }
+    for answer in ["agreed", "Accepted set by Ben"] {
+        assert_eq!(find(&dst, answer).1.reference(b"IRT"), Some(cloud));
+    }
+}
+
+#[test]
+fn merging_the_same_copy_again_adds_nothing() {
+    let copy = sheet(&[CLOUD, NOTE, REPLY, STATUS]);
+    let mut dst = sheet(&[CLOUD]);
+    assert_eq!(merge(&mut dst, &copy), (3, 1, 0, 0));
+    let mut dst = saved(&dst);
+    assert_eq!(merge(&mut dst, &copy), (0, 4, 0, 0));
+    assert_eq!(on_page(&dst, 0).len(), 4);
+}
+
+#[test]
+fn a_comment_edited_in_the_copy_is_added_beside_the_one_here_and_only_once() {
+    let mut dst = sheet(&[CLOUD]);
+    let copy = sheet(&[&CLOUD.replace("move this wall", "move this wall 300 mm"), REPLY]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (2, 0, 1, 0));
+    assert_eq!(merged.edited[0].text, "move this wall 300 mm");
+    assert_eq!(merged.edited[0].author, "Ana");
+    let mut dst = saved(&dst);
+    let (old, new) = (find(&dst, "move this wall"), find(&dst, "move this wall 300 mm"));
+    assert_ne!(old.1.get(b"NM"), new.1.get(b"NM"), "two comments of one name can't be told apart");
+    assert_eq!(find(&dst, "agreed").1.reference(b"IRT"), Some(new.0), "the reply was to the edited one");
+    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
+}
+
+#[test]
+fn any_change_a_person_can_see_is_an_edit() {
+    let changes = [
+        ("/C [1 0 0]", "/C [0 0 1]"),
+        ("[20 20 80 20 80 80 20 80]", "[20 20 80 20 80 85 20 80]"),
+        ("/BE << /S /C /I 1 >>", "/CA 0.5"),
+        ("/T (Ana)", "/T (Ana) /BS << /W 4 >>"),
+        ("/T (Ana)", "/T (Ana) /IC [0 1 0]"),
+        ("/T (Ana)", "/T (Ana) /Subj (Scope)"),
+        ("/T (Ana)", "/T (Ana) /PCMeasureDepth 3"),
+    ];
+    for (from, to) in changes {
+        let copy = sheet(&[&CLOUD.replace(from, to)]);
+        assert_eq!(merge(&mut sheet(&[CLOUD]), &copy), (1, 0, 1, 0), "{from} to {to}");
+    }
+}
+
+#[test]
+fn what_another_program_rewrites_without_changing_the_comment_is_no_edit() {
+    let rewritten = [
+        CLOUD.replace("/Rect [10 10 90 90]", "/Rect [8 8 92.5 92]"),
+        CLOUD.replace("[20 20 80 20 80 80 20 80]", "[20.001 20 80 20.0 80 79.999 20 80]"),
+        CLOUD.replace("/C [1 0 0]", "/C [0.998 0 0] /CA 1 /F 4 /Border [0 0 1]"),
+        CLOUD.replace("/M (D:20260301100000Z)", "/M (D:20260401100000Z)"),
+        CLOUD.replace("(move this wall)", "<FEFF006D006F007600650020007400680069007300200077 0061006C006C>"),
+        CLOUD.replace("/T (Ana)", "/T (Ana) /RC (<body>move this wall</body>)"),
+        // Its name dropped, or given anew.
+        CLOUD.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", ""),
+        CLOUD.replace("6f0c5a6e-0001", "11111111-9999"),
+    ];
+    for copy in rewritten {
+        assert_eq!(merge(&mut sheet(&[CLOUD]), &sheet(&[&copy])), (0, 1, 0, 0), "{copy}");
+    }
+}
+
+#[test]
+fn without_names_the_content_and_the_time_it_was_made_tell() {
+    let nameless = |s: &str| s.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "");
+    let edited = nameless(CLOUD).replace("this wall", "this door");
+    let copy = sheet(&[&edited]);
+    let mut dst = sheet(&[&nameless(CLOUD)]);
+    assert_eq!(merge(&mut dst, &copy), (1, 0, 1, 0));
+    assert_eq!(merge(&mut saved(&dst), &copy), (0, 1, 0, 0));
+}
+
+#[test]
+fn as_many_equal_comments_as_the_copy_has_are_there_afterwards() {
+    // Two ticks at one place, with no name: neither is lost, and none is added twice.
+    let tick = "<< /Type /Annot /Subtype /Text /T (Ben) /Contents (ok) /Rect [50 50 70 70] >>";
+    let copy = sheet(&[tick, tick, tick]);
+    let mut dst = sheet(&[tick]);
+    assert_eq!(merge(&mut dst, &copy), (2, 1, 0, 0));
+    assert_eq!(merge(&mut saved(&dst), &copy), (0, 3, 0, 0));
+}
+
+#[test]
+fn comments_that_share_one_name_are_all_kept() {
+    let repeated: Vec<String> = (0..4)
+        .map(|i| format!("<< /Type /Annot /Subtype /Square /NM (1) /T (Ana) /Contents (box {i}) /Rect [{0} 10 {1} 30] >>", i * 40, i * 40 + 20))
+        .collect();
+    let copy = sheet(&repeated.iter().map(String::as_str).collect::<Vec<_>>());
+    // Here `1` names something else altogether.
+    let other = "<< /Type /Annot /Subtype /Text /NM (1) /T (Cat) /Contents (mine) /Rect [200 200 220 220] >>";
+    let mut dst = sheet(&[other]);
+    assert_eq!(merge(&mut dst, &copy), (4, 0, 0, 0));
+    let mut dst = saved(&dst);
+    assert_eq!(said(&dst), ["mine", "box 0", "box 1", "box 2", "box 3"]);
+    let names: HashSet<String> = on_page(&dst, 0).iter().filter_map(|(_, d)| super::text(&dst, d, b"NM")).collect();
+    assert_eq!(names.len(), 5, "each has a name of its own: {names:?}");
+    assert_eq!(merge(&mut dst, &copy), (0, 4, 0, 0));
+}
+
+#[test]
+fn a_short_name_used_for_two_different_comments_is_no_edit() {
+    let here = "<< /Type /Annot /Subtype /Square /NM (7) /T (Ana) /Contents (a) /Rect [0 0 10 10] >>";
+    let there = "<< /Type /Annot /Subtype /Circle /NM (7) /T (Ben) /Contents (b) /Rect [50 50 90 90] >>";
+    let mut dst = sheet(&[here]);
+    assert_eq!(merge(&mut dst, &sheet(&[there])), (1, 0, 0, 0));
+}
+
+#[test]
+fn a_reply_reaches_the_comment_that_was_here_already() {
+    let mut dst = sheet(&[NOTE, CLOUD]);
+    assert_eq!(merge(&mut dst, &sheet(&[CLOUD, REPLY, STATUS])), (2, 1, 0, 0));
+    let cloud = find(&dst, "move this wall").0;
+    assert_eq!(find(&dst, "agreed").1.reference(b"IRT"), Some(cloud));
+    assert_eq!(find(&dst, "Accepted set by Ben").1.reference(b"IRT"), Some(cloud));
+}
+
+#[test]
+fn the_same_words_in_reply_to_another_comment_are_another_reply() {
+    let nameless = |parent: usize| format!("<< /Type /Annot /Subtype /Text /T (Ana) /Contents (agreed) /Rect [10 10 30 30] /IRT {parent} 0 R >>");
+    let mut dst = sheet(&[CLOUD, NOTE, &nameless(10)]);
+    let copy = sheet(&[CLOUD, NOTE, &nameless(11)]);
+    assert_eq!(merge(&mut dst, &copy), (1, 2, 0, 0));
+}
+
+#[test]
+fn a_reply_to_something_that_is_not_there_becomes_a_comment_and_a_status_is_refused() {
+    let copy = sheet_of(1, &["null", REPLY, STATUS], &[], "");
+    let mut dst = sheet(&[]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 1));
+    assert_eq!(merged.refused[0].1, Refusal::AnswersNothing);
+    assert!(!find(&dst, "agreed").1.contains(b"IRT"));
+    assert_eq!(merge(&mut saved(&dst), &copy), (0, 1, 0, 1));
+}
+
+#[test]
+fn comments_past_the_last_page_and_of_kinds_that_do_not_travel_are_refused_by_name() {
+    let redact = "<< /Type /Annot /Subtype /Redact /T (Ana) /Contents (hide) /Rect [0 0 10 10] >>";
+    let broken = "<< /Type /Annot /T (Ben) /Contents (what am I) /Rect [0 0 10 10] >>";
+    let mut copy = sheet_of(2, &[NOTE, redact, broken], &[], "");
+    // The cloud is on the copy's second page.
+    let cloud = copy.add(find(&sheet(&[CLOUD]), "move this wall").1);
+    let second = walk(&copy).expect("pages")[1].0;
+    copy.update_dict(second, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(cloud)]))).expect("sets");
+    let merged = merge_comments(&mut sheet(&[]), &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 3));
+    let why = |text: &str| merged.refused.iter().find(|(l, _)| l.text == text).map(|(l, r)| (l.page, r.clone())).expect("listed");
+    assert_eq!(why("move this wall"), (1, Refusal::NoSuchPage));
+    assert_eq!(why("hide"), (0, Refusal::Kind));
+    assert!(matches!(why("what am I"), (0, Refusal::Unreadable(_))));
+}
+
+#[test]
+fn a_comment_that_cannot_be_copied_is_refused_and_the_others_come() {
+    // Nested past what a copy follows.
+    let mut copy = sheet(&["<< /Type /Annot /Subtype /Square /T (Ana) /Contents (deep) /Rect [0 0 9 9] >>", NOTE]);
+    let deep = (0..300).fold(Object::Null, |inner, _| Object::Array(vec![inner]));
+    copy.update_dict(on_page(&copy, 0)[0].0, |d| d.set(b"Extra".to_vec(), deep)).expect("sets");
+    let mut dst = sheet(&[]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 1));
+    assert!(matches!(merged.refused[0].1, Refusal::Unreadable(_)));
+    assert_eq!(said(&saved(&dst)), ["check level"]);
+}
+
+#[test]
+fn a_comment_too_damaged_to_read_is_counted_as_refused() {
+    let copy = sheet(&["<< /Type /Annot /Subtype /Square /Contents (cut", NOTE]);
+    let merged = merge_comments(&mut sheet(&[]), &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 1));
+    assert!(matches!(merged.refused[0].1, Refusal::Unreadable(_)));
+}
+
+const LAYERED: &str = "<< /Type /Annot /Subtype /Square /NM (layered-1111-2222) /T (Ana) /Contents (on a layer) /Rect [0 0 50 50] /OC 11 0 R >>";
+const LAYERS: &str = "/OCProperties << /OCGs [11 0 R] /D << /Order [11 0 R] >> >>";
+
+#[test]
+fn layers_of_one_name_become_one_and_others_come_along() {
+    let layered = |name: &str| sheet_of(1, &[LAYERED], &[&format!("<< /Type /OCG /Name ({name}) >>")], LAYERS);
+    let own = "<< /Type /Annot /Subtype /Circle /NM (mine-1111-2222) /T (Ben) /Contents (mine) /Rect [0 0 50 50] /OC 11 0 R >>";
+    let mut dst = sheet_of(1, &[own], &["<< /Type /OCG /Name (Structure) >>"], LAYERS);
+    assert_eq!(merge(&mut dst, &layered("Structure")), (1, 0, 0, 0));
+    assert_eq!(find(&dst, "on a layer").1.get(b"OC"), find(&dst, "mine").1.get(b"OC"));
+    assert_eq!(layers(&saved(&dst)).len(), 1);
+
+    let mut dst = sheet_of(1, &[own], &["<< /Type /OCG /Name (Structure) >>"], LAYERS);
+    let merged = merge_comments(&mut dst, &layered("Services")).expect("merges");
+    assert_eq!(merged.hidden, 0);
+    let dst = saved(&dst);
+    let both = layers(&dst);
+    assert_eq!(both.len(), 2);
+    assert_eq!(find(&dst, "on a layer").1.reference(b"OC"), both.get("Services").copied());
+}
+
+#[test]
+fn what_lands_out_of_sight_is_counted() {
+    let hidden = LAYERS.replace("/D <<", "/D << /OFF [11 0 R]");
+    let own = LAYERED.replace("(on a layer)", "(mine)").replace("layered-1111", "mine-1111");
+    let mut dst = sheet_of(1, &[&own], &["<< /Type /OCG /Name (Structure) >>"], &hidden);
+    let copy = sheet_of(1, &[LAYERED], &["<< /Type /OCG /Name (Structure) >>"], LAYERS);
+    assert_eq!(merge_comments(&mut dst, &copy).expect("merges").hidden, 1);
+    let away = sheet(&[&NOTE.replace("[100 100 120 120]", "[900 900 920 920]")]);
+    assert_eq!(merge_comments(&mut dst, &away).expect("merges").off_page, 1);
+}
+
+#[test]
+fn a_group_goes_as_one_and_belongs_to_whoever_its_first_is_by() {
+    let part = "<< /Type /Annot /Subtype /Square /NM (part-1111-2222-3333) /Contents (part) /Rect [20 20 40 40] /IRT 10 0 R /RT /Group >>";
+    let copy = sheet(&[CLOUD, part]);
+    let mut dst = sheet(&[]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (2, 0, 0, 0));
+    assert_eq!(merged.people.len(), 1);
+    assert_eq!(merged.people[0].replies, 0);
+    assert_eq!(find(&dst, "part").1.name(b"RT"), Some(b"Group".as_slice()));
+    let mut dst = saved(&dst);
+    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
+    // One part moved: the group is another version, and comes whole.
+    let moved = sheet(&[CLOUD, &part.replace("[20 20 40 40]", "[25 20 45 40]")]);
+    assert_eq!(merge(&mut dst, &moved), (2, 0, 2, 0));
+    assert_eq!(merge(&mut saved(&dst), &moved), (0, 2, 0, 0));
+}
+
+#[test]
+fn links_form_fields_and_actions_are_left_alone() {
+    let link = "<< /Type /Annot /Subtype /Link /Contents (link) /Rect [0 0 10 10] >>";
+    let field = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature) /Rect [0 0 10 10] >>";
+    let acting = NOTE.replace("/T (Ben)", "/T (Ben) /A << /S /JavaScript /JS (app.alert\\(1\\)) >>");
+    let copy = sheet(&[link, field, &acting]);
+    let mut dst = sheet(&[link, field]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 0));
+    assert_eq!(merged.actions_dropped, 1);
+    assert_eq!(on_page(&dst, 0).len(), 3);
+    assert!(!find(&dst, "check level").1.contains(b"A"));
+}
+
+#[test]
+fn recoloured_here_a_comment_is_still_the_same() {
+    let copy = sheet(&[CLOUD, NOTE]);
+    let mut dst = sheet(&[]);
+    let merged = merge_comments(&mut dst, &copy).expect("merges");
+    for (added, colour) in merged.added.iter().zip([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]) {
+        note_colour(&mut dst, added.object, colour).expect("notes");
+        dst.update_dict(added.object, |d| d.set(b"C".to_vec(), Object::Array(colour.map(Object::Real).to_vec()))).expect("sets");
+    }
+    let mut dst = saved(&dst);
+    assert_eq!(given_colours(&dst), [("Ana".to_owned(), [0.0, 0.0, 1.0]), ("Ben".to_owned(), [0.0, 1.0, 0.0])]);
+    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
+    // A third person's copy of the merged and recoloured drawing.
+    let mut first = sheet(&[CLOUD]);
+    assert_eq!(merge(&mut first, &copy), (1, 1, 0, 0));
+}
+
+#[test]
+fn a_pop_up_comes_with_its_comment_but_not_a_second_one() {
+    let note = NOTE.replace("/T (Ben)", "/T (Ben) /Popup 11 0 R");
+    let popup = "<< /Type /Annot /Subtype /Popup /Parent 10 0 R /Rect [130 100 230 160] >>";
+    let copy = sheet(&[&note, popup]);
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &copy), (1, 0, 0, 0));
+    let (at, d) = find(&dst, "check level");
+    let window = d.reference(b"Popup").expect("a pop-up");
+    assert_eq!(dst.get(window).as_dict().and_then(|p| p.reference(b"Parent")), Some(at));
+    assert_eq!(merge(&mut dst, &copy), (0, 1, 0, 0));
+    assert_eq!(on_page(&dst, 0).len(), 2);
+}
+
+#[test]
+fn stamps_differ_by_their_picture() {
+    let stamp = "<< /Type /Annot /Subtype /Stamp /NM (stamp-1111-2222-3333) /T (Ana) /Rect [0 0 50 50] /AP << /N 11 0 R >> >>";
+    let art = |c: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{c}\nendstream", c.len());
+    let a = sheet_of(1, &[stamp], &[&art("0 0 5 5 re f")], "");
+    let b = sheet_of(1, &[stamp], &[&art("0 0 9 9 re f")], "");
+    assert_eq!(merge(&mut a.clone(), &a), (0, 1, 0, 0));
+    assert_eq!(merge(&mut a.clone(), &b), (1, 0, 1, 0));
+}
+
+#[test]
+fn a_survey_tells_who_said_how_much_and_which_pages_differ() {
+    let copy = sheet(&[CLOUD, NOTE, REPLY, STATUS]);
+    let look = survey(&sheet(&[]), &copy).expect("surveys");
+    assert!(!look.differs());
+    let who: Vec<_> = look.people.iter().map(|p| (p.name.as_str(), p.markups, p.replies)).collect();
+    assert_eq!(who, [("Ana", 2, 1), ("Ben", 2, 1)]);
+
+    assert!(survey(&sheet_of(2, &[], &[], ""), &copy).expect("surveys").differs());
+    let mut wide = copy.clone();
+    let page = walk(&wide).expect("pages")[0].0;
+    wide.update_dict(page, |p| p.set(b"MediaBox".to_vec(), Object::Array([0, 0, 900, 400].map(Object::Int).to_vec()))).expect("sets");
+    assert_eq!(survey(&copy, &wide).expect("surveys").sizes_differ, [0]);
+}
+
+#[test]
+fn answers_in_a_circle_are_brought_in_once() {
+    let a = "<< /Type /Annot /Subtype /Text /T (Ana) /Contents (a) /Rect [0 0 9 9] /IRT 11 0 R >>";
+    let b = "<< /Type /Annot /Subtype /Text /T (Ana) /Contents (b) /Rect [0 0 9 9] /IRT 10 0 R >>";
+    let alone = "<< /Type /Annot /Subtype /Text /T (Ana) /Contents (c) /Rect [0 0 9 9] /IRT 12 0 R >>";
+    let copy = sheet(&[a, b, alone]);
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &copy), (3, 0, 0, 0));
+    assert_eq!(on_page(&dst, 0).len(), 3);
+}
+
+#[test]
+fn thousands_of_equal_comments_merge_in_a_moment() {
+    let dot = "<< /Type /Annot /Subtype /Text /NM (1) /T (Ben) /Contents (x) /Rect [50 50 70 70] >>";
+    let copy = sheet(&vec![dot; 6000]);
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &copy).0, 6000);
+    let (added, there, _, refused) = merge(&mut dst, &copy);
+    assert_eq!((added + there, refused), (6000, 0));
+}
+
+#[test]
+fn an_older_status_in_a_copy_does_not_undo_a_newer_one_here() {
+    let status = |name: &str, state: &str, date: &str| {
+        STATUS.replace("6f0c5a6e-0004", name).replace("Accepted", state).replace("/T (Ben)", &format!("/T (Ben) /M (D:{date})"))
+    };
+    let older = status("old-status", "Rejected", "20260301090000Z");
+    let newer = status("new-status", "Completed", "20260310090000Z");
+    let states = |doc: &Document| -> Vec<String> { on_page(doc, 0).iter().filter_map(|(_, d)| super::text(doc, d, b"State")).collect() };
+    let mut dst = sheet(&[CLOUD, &newer]);
+    assert_eq!(merge(&mut dst, &sheet(&[CLOUD, &older])), (1, 1, 0, 0));
+    assert_eq!(states(&dst), ["Rejected", "Completed"], "the last listed is the one that holds");
+    let mut dst = sheet(&[CLOUD, &older]);
+    assert_eq!(merge(&mut dst, &sheet(&[CLOUD, &newer])), (1, 1, 0, 0));
+    assert_eq!(states(&dst), ["Rejected", "Completed"]);
+}
