@@ -17,6 +17,7 @@ use pdfcraft_engine::{
 mod carried;
 mod panel;
 mod schedule;
+mod whole_text;
 pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel};
 pub(crate) use schedule::pass as schedule_pass;

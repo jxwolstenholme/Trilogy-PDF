@@ -408,3 +408,64 @@ fn ctrl_a_picks_every_area() {
     h.run_steps(4);
     assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0), (0, 1), (0, 2)]);
 }
+
+/// The texts painted, each with the place it takes.
+fn painted(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, egui::Rect)> {
+    fn of(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| of(s, clip, out)),
+            egui::Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => out.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| of(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+#[test]
+fn resting_on_a_text_that_fits_shows_nothing_over_the_table() {
+    let (mut h, id) = sized(egui::vec2(1440.0, 900.0), Arc::new(ScriptedFiles::new()), &[100.0, 80.0]);
+    describe(&mut h, id, 0, Change { name: Some("Suite A".into()), floor: Some("Ground".into()), ..Change::default() });
+    assert!(h.execute("measure.schedule"));
+    h.run_steps(6);
+    for text in ["1,076.39", "100.00", "Suite A", "Ground"] {
+        let times = |h: &Harness<'static, PdfCraftApp>| painted(h).iter().filter(|(t, _)| t == text).count();
+        let before = times(&h);
+        let row = painted(&h).into_iter().filter(|(t, _)| t == "Suite A").map(|(_, r)| r.center().y).fold(f32::INFINITY, f32::min);
+        let at = painted(&h).into_iter().find(|(t, r)| t == text && (r.center().y - row).abs() < 6.0).unwrap().1.center();
+        h.hover_at(at);
+        h.run_steps(60);
+        assert_eq!(times(&h), before, "{text}");
+    }
+}
+
+#[test]
+fn the_whole_of_a_cut_text_shows_beside_the_figures_not_over_them() {
+    let long = "Second floor east wing open plan office with breakout space, meeting rooms and a tea point beside the northern escape stair";
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(700.0, 800.0)] {
+        let (mut h, id) = sized(size, Arc::new(ScriptedFiles::new()), &[100.0, 80.0, 60.0, 40.0, 20.0]);
+        let named = Change { name: Some(long.into()), floor: Some(long.into()), usage: Some(long.into()), ..Change::default() };
+        describe(&mut h, id, 0, named);
+        // A scale set since gives every area a note.
+        let edit =
+            Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 1000.0, 1000.0], name: "Plan".into(), scale: Scale::new(0.2, "m", 2).unwrap() };
+        h.state_mut().session.apply(id, edit).unwrap();
+        assert!(h.execute("measure.schedule"));
+        h.run_steps(6);
+        let first = painted(&h).into_iter().find(|(t, _)| t == "4,305.56").expect("the first area's figure").1;
+        let cut: Vec<_> = painted(&h).into_iter().filter(|(t, r)| t.ends_with('…') && (r.center().y - first.center().y).abs() < 6.0).collect();
+        assert!(cut.iter().filter(|(t, _)| t.starts_with("Se")).count() == 3, "its name, floor and use are cut at {size:?}: {cut:?}");
+        for (text, at) in cut {
+            h.hover_at(egui::pos2(at.right() - 4.0, at.center().y));
+            h.run_steps(60);
+            let now = painted(&h);
+            let stem = text.trim_end_matches('…').trim_end();
+            let full = now.iter().find(|(t, _)| t.starts_with(stem) && !t.ends_with('…')).unwrap_or_else(|| panic!("{text} at {size:?}"));
+            assert!(whole(&h, &full.0), "all of it is in view at {size:?}: {full:?}");
+            let figure = |t: &str| t.contains('.') && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ','));
+            let covered: Vec<_> = now.iter().filter(|(t, r)| figure(t) && r.intersects(full.1.expand(4.0))).collect();
+            assert!(covered.is_empty(), "{covered:?} under {full:?} at {size:?}");
+        }
+    }
+}

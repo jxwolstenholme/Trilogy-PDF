@@ -3,6 +3,12 @@ use super::{
     apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
 };
 
+/// The short name of `month`, from 1; one out of range reads as the nearest.
+fn month_name(month: u32) -> &'static str {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    MONTHS.get(month.clamp(1, 12) as usize - 1).copied().unwrap_or("Jan")
+}
+
 impl Session {
     pub fn new() -> Self {
         Self::default()
@@ -102,10 +108,15 @@ impl Session {
         let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
         let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
         let (y, mo, day, hh, mm) = (num(2, 6), num(6, 8), num(8, 10), num(10, 12), num(12, 14));
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
-        let month = MONTHS.get(mo.clamp(1, 12) as usize - 1).copied().unwrap_or("Jan");
+        let month = month_name(mo);
         (format!("{month} {day:02}, {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
+    }
+
+    /// Today's date as a report gives it, day first: "2 Oct 2026" (local time).
+    pub fn report_date(&self) -> String {
+        let (y, month, day) = self.today();
+        format!("{day} {} {y}", month_name(month))
     }
 
     /// Today's date in local time: (year, month, day). With an injected clock (tests) the clock

@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use super::{MeasureView, panel::PanelRows};
+use super::{MeasureView, panel::PanelRows, whole_text::WholeText};
 use crate::{PdfCraftApp, i18n};
 use craft::behavior::{ColumnKey, ColumnWidth, Selection};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
+use craft::ui::contract::tooltip::DELAY;
 use craft::ui::contract::{
-    Bind, ColumnSpec, EditResponse, Entry, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, ColumnSpec, EditResponse, Entry, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, Sizing,
 };
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
@@ -378,7 +379,7 @@ impl StackDialog for ScheduleDialog {
 
 /// The areas, then the totals, as the exports have them.
 fn table(ui: &mut egui::Ui, lines: &[schedule::Line], selection: &mut Selection<usize>) {
-    Table::<usize>::new(tl!("Area schedule"), columns()).selection(Bind::bound(selection)).striped(true).show_items(
+    let out = Table::<usize>::new(tl!("Area schedule"), columns()).selection(Bind::bound(selection)).striped(true).show_items(
         ui,
         &PanelRows(lines.len()),
         &mut |at, icx| {
@@ -386,12 +387,37 @@ fn table(ui: &mut egui::Ui, lines: &[schedule::Line], selection: &mut Selection<
             let mut cells = line.cells.iter().map(shown);
             let row = ListRow::new(cells.next().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
             let row = if line.heading { row.section_heading() } else { row };
-            KEYS.into_iter().skip(1).zip(cells).fold(row, |row, (key, text)| {
-                let row = if text.is_empty() { row } else { row.cell_tip(key.clone(), text.clone()) };
-                row.cell(key, text)
-            })
+            KEYS.into_iter().skip(1).zip(cells).fold(row, |row, (key, text)| row.cell(key, text))
         },
     );
+    whole_text(ui, lines, &out.shown);
+}
+
+/// All of the text the pointer rests on when its column cuts it, over the columns of texts: the figures stay in view.
+fn whole_text(ui: &mut egui::Ui, lines: &[schedule::Line], rows: &[ShownRow<usize>]) {
+    let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(row) = rows.iter().find(|r| r.hovered) else { return };
+    let Some(line) = lines.get(row.key) else { return };
+    let cell = |key: &ColumnKey| row.cells.iter().find(|(k, _)| k == key).map(|(_, rect)| *rect);
+    let keys = KEYS;
+    let [_, name, floor, usage, basis, m2, _, _, notes] = &keys;
+    let Some((column, room)) = keys.iter().enumerate().find_map(|(i, key)| cell(key).filter(|r| r.contains(at)).map(|r| (i, r))) else { return };
+    // Which columns it can cover: the texts before the figures, or the notes after them.
+    let key = keys.get(column);
+    let across = match key {
+        Some(key) if [name, floor, usage, basis].contains(&key) => cell(name).zip(cell(m2)).map(|(from, to)| (from.left(), to.left())),
+        Some(key) if key == notes => Some((room.left(), room.right())),
+        _ => None,
+    };
+    let (Some((left, right)), Some(text)) = (across, line.cells.get(column).map(shown)) else { return };
+    let left_to_rest = DELAY - f64::from(ui.input(|i| i.pointer.time_since_last_movement()));
+    if left_to_rest > 0.0 {
+        ui.ctx().request_repaint_after_secs(left_to_rest as f32);
+        return;
+    }
+    let clip = ui.clip_rect();
+    let over = egui::Rect::from_x_y_ranges(left..=right, clip.y_range());
+    WholeText::new(&text).cell(room).over(over).at(at).strong(line.heading).show_at(ui, over);
 }
 
 /// Open the schedule of the file in front.
@@ -436,7 +462,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         return;
     }
     let file = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.name.clone()).unwrap_or_default();
-    let date = app.session.stamp_line("{date}", "");
+    let date = app.session.report_date();
     let Some(dialog) = app.dialogs.get_mut::<ScheduleDialog>() else { return };
     let (schedule, picked) = (dialog.schedule.clone(), dialog.picked());
     match dialog.wanted.take() {

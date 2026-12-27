@@ -187,4 +187,11 @@ mod tests {
         session.undo(id).unwrap();
         assert!(of(&session).rows.iter().all(|r| r.floor.is_empty() && r.basis.is_none()));
     }
+
+    #[test]
+    fn the_date_of_a_workbook_has_its_day_first() {
+        assert_eq!(Session::new().with_clock(|| 1_700_000_000).report_date(), "14 Nov 2023");
+        // 2 Oct 2026: no nought before the day.
+        assert_eq!(Session::new().with_clock(|| 1_790_942_400).report_date(), "2 Oct 2026");
+    }
 }
