@@ -1,0 +1,134 @@
+//! Merge marked-up copies: the window over the open drawing, with copies from files and from other tabs.
+
+use craft::host::{Picked, ScriptedFiles};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use pdfcraft_testkit::Pdf;
+use pdfcraft_ui_egui::PdfCraftApp;
+
+use crate::pickers::{Rig, press, rig};
+use crate::support::AppHarness as _;
+
+/// A copy of `pages` pages (of the size [`rig`]'s drawings have) with a note on the first by each of `people`.
+fn copy(pages: usize, people: &[&str]) -> Vec<u8> {
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", 3 + i)).collect();
+    let notes: String = (0..people.len()).map(|i| format!("{} 0 R ", 3 + pages + i)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{kids}] /Count {pages} /MediaBox [0 0 200 300] >>"))
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Annots [{notes}] >>"))
+        .objs(vec!["<< /Type /Page /Parent 2 0 R >>"; pages - 1]);
+    for (i, who) in people.iter().enumerate() {
+        let x = 10 + 40 * i;
+        pdf = pdf.obj(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [{x} 10 {} 30] /T ({who}) /NM ({who}-{i}) /Contents (by {who}) /C [1 1 0] /P 3 0 R >>",
+            x + 20
+        ));
+    }
+    pdf.build()
+}
+
+/// The window open over a one-page drawing, with `files` added to it.
+fn window(files: &[(&str, Vec<u8>)]) -> Rig {
+    let scripted = files.iter().fold(ScriptedFiles::held(), |s, (name, bytes)| s.with_file(*name, bytes.clone()));
+    let mut h = rig(&[1], scripted);
+    assert!(h.execute("comment.merge"));
+    h.steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Merge Marked-up Copies");
+    press(&mut h, "Add files…");
+    h.answer(Picked::Paths(files.iter().map(|(name, _)| (*name).into()).collect()));
+    h.steps(4);
+    h
+}
+
+fn authors(app: &PdfCraftApp) -> Vec<String> {
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let mut names: Vec<String> = doc.info.annotations.iter().filter_map(|a| a.author.clone()).collect();
+    names.sort();
+    names
+}
+
+fn says(h: &Rig, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+fn can_merge(h: &Rig) -> bool {
+    !h.get_all_by_role_and_label(Role::Button, "Merge").last().unwrap().accesskit_node().is_disabled()
+}
+
+#[test]
+fn copies_are_counted_then_merged_in_one_undo_step() {
+    let mut h = window(&[("/copies/ana.pdf", copy(1, &["Ana", "Ana"])), ("/copies/ben.pdf", copy(1, &["Ben"]))]);
+    assert!(says(&h, "Ana: 2 comments") && says(&h, "Ben: 1 comment"), "whose comments each copy has");
+    assert!(says(&h, "3 comments will be added"));
+    assert!(authors(h.state()).is_empty(), "nothing is added before Merge");
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert_eq!(authors(h.state()), ["Ana", "Ana", "Ben"]);
+    assert!(says(&h, "3 comments were added"));
+    press(&mut h, "Close");
+    assert!(h.execute("edit.undo"));
+    h.steps(2);
+    assert!(authors(h.state()).is_empty(), "one undo takes all of it out");
+    assert!(h.execute("edit.redo"));
+    h.steps(2);
+    // The same copy again has nothing to add.
+    assert!(h.execute("comment.merge"));
+    h.steps(2);
+    press(&mut h, "Add files…");
+    h.answer(Picked::Paths(vec!["/copies/ana.pdf".into()]));
+    h.steps(4);
+    assert!(says(&h, "2 are already there") && !can_merge(&h));
+}
+
+#[test]
+fn a_copy_with_other_pages_waits_for_the_persons_word() {
+    let mut h = window(&[("/copies/long.pdf", copy(2, &["Ana"]))]);
+    assert!(says(&h, "Number of pages") && !can_merge(&h), "flagged, and held back");
+    h.get_by_role_and_label(Role::CheckBox, "Merge long.pdf all the same").click();
+    h.steps(4);
+    assert!(can_merge(&h));
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert_eq!(authors(h.state()), ["Ana"]);
+}
+
+#[test]
+fn a_colour_for_each_person_is_off_at_first_and_lists_who_has_which() {
+    let mut h = window(&[("/copies/both.pdf", copy(1, &["Ana", "Ben"]))]);
+    assert!(!says(&h, "Colour of Ana"), "off at first");
+    h.get_by_role_and_label(Role::CheckBox, "A colour for each person").click();
+    h.steps(4);
+    assert!(says(&h, "Colour of Ana") && says(&h, "Colour of Ben"));
+    press(&mut h, "Merge");
+    h.steps(2);
+    let app = h.state();
+    let colours: Vec<_> = app.session.get(app.views[0].id).unwrap().info.annotations.iter().map(|a| a.color).collect();
+    assert!(colours.len() == 2 && colours[0] != colours[1], "{colours:?}");
+}
+
+#[test]
+fn an_unreadable_copy_says_why_and_the_rest_still_merge() {
+    let mut h = window(&[("/copies/broken.pdf", b"not a PDF".to_vec()), ("/copies/ana.pdf", copy(1, &["Ana"]))]);
+    assert!(says(&h, "This copy can't be merged"));
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert_eq!(authors(h.state()), ["Ana"]);
+    assert!(says(&h, "broken.pdf was not merged"));
+}
+
+#[test]
+fn copies_open_in_other_tabs_are_offered_unticked() {
+    let mut h = rig(&[1], ScriptedFiles::held());
+    h.h.state_mut().open_bytes(&egui::Context::default(), "ana.pdf", None, copy(1, &["Ana"])).unwrap();
+    h.h.state_mut().active = Some(0);
+    h.steps(2);
+    assert!(h.execute("comment.merge"));
+    h.steps(3);
+    assert!(!can_merge(&h), "nothing is chosen yet");
+    h.get_by_role_and_label(Role::CheckBox, "ana.pdf").click();
+    h.steps(4);
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert_eq!(authors(h.state()), ["Ana"]);
+}

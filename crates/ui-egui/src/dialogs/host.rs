@@ -115,6 +115,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::export_ui::pass(ctx, app);
     crate::compare_ui::pass(app, ctx);
     crate::overlay_ui::pass(app, ctx);
+    crate::merge_ui::pass(app, ctx);
     // Shell.
     app.recovery_pass(ctx);
     app.close_guard_pass(ctx);

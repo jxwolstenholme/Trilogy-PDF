@@ -932,6 +932,7 @@ impl PdfCraftApp {
             "edit.links_from_urls" => self.links_from_urls(ctx),
             "edit.remove_links" => self.remove_all_links(ctx),
             "comment.import" => self.import_comments_dialog(),
+            "comment.merge" => crate::merge_ui::open_dialog(self, ctx),
             "form.import_data" => self.import_data_dialog(),
             "comment.stamp" => {
                 self.left = crate::LeftPanel::Tool("stamp");

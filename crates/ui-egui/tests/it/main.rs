@@ -62,6 +62,7 @@ mod legacy_settings;
 mod links;
 mod macos_localizations;
 mod marks;
+mod merge_markups;
 mod min_window;
 mod object_properties;
 mod object_selection;
