@@ -39,7 +39,7 @@ fn same_row(a: &[String], b: &[String]) -> bool {
 }
 
 /// Whether each column of `b` lies under the same one of `a`.
-fn same_places(a: &Table, b: &Table) -> bool {
+pub(super) fn same_places(a: &Table, b: &Table) -> bool {
     const NEAR: f64 = 3.0;
     a.columns.iter().zip(&b.columns).all(|(p, q)| p[0] - NEAR <= q[1] && q[0] - NEAR <= p[1])
 }
@@ -80,6 +80,16 @@ fn other_title(first: &Table, next: &Table) -> bool {
     let titles = |t: &Table| t.above.iter().map(|l| title(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>();
     let known = titles(first);
     !known.is_empty() && titles(next).first().is_some_and(|t| !known.contains(t))
+}
+
+/// Whether `text` can't end where it does, or `next` can't begin a text.
+fn breaks_off(text: &str, next: &str) -> bool {
+    const OPEN: [&str; 15] = ["of", "for", "the", "and", "&", "to", "in", "at", "with", "by", "on", "from", "or", "a", "t/a"];
+    let end = text.split_whitespace().next_back().unwrap_or_default();
+    let open = text.matches('(').count() > text.matches(')').count();
+    open || end.ends_with([',', '-', '/'])
+        || OPEN.contains(&end.to_lowercase().as_str())
+        || next.starts_with(|c: char| c.is_lowercase() || matches!(c, '&' | '('))
 }
 
 /// Whether `row`, the first of a page, is the rest of `above`, the last of the page before: it
@@ -143,6 +153,16 @@ fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<Rest> {
     let known = |r: &Vec<String>| first.rows.iter().skip(first.headings).any(|f| same_row(f, r));
     let own_heading = next.rows.iter().take(next.headings.max(1)).any(|r| !has_figure(r) && several(r) && !known(r) && !goes_on(end, r));
     (!own_heading && same_places(last, next)).then_some(Rest { repeated: 0, row: None })
+}
+
+/// Whether [`joined`] puts the first row of `next` in the last of `last`, the table before it,
+/// with nothing in the words to show that they are one: `Vacant` under a tenant can be a row.
+pub fn joins_unsurely(last: &Table, next: &Table) -> bool {
+    let end = last.rows.last().map_or(&[][..], Vec::as_slice);
+    carries_on(last, last, next)
+        .filter(|r| r.row.is_none())
+        .and_then(|r| next.rows.get(r.repeated))
+        .is_some_and(|row| goes_on(end, row) && !row.iter().zip(end).any(|(t, over)| !t.is_empty() && breaks_off(over, t)))
 }
 
 /// `tables`, in page order, with the last table of a page joined to the first of the next page

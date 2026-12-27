@@ -189,6 +189,10 @@ fn warnings(found: &Found) -> Vec<String> {
             Note::ColumnAlone,
             "has one column of figures and no table. It may be a column of the table on the page before that had no room there, so that table may have a column missing.",
         ),
+        (
+            Note::InPieces,
+            "has a table that may be the rest of the one before it, or a first row that may not be part of the row it was joined to: check before adding up one sheet. Give a box round all of it to take it as one table.",
+        ),
     ]
     .into_iter()
     .filter_map(|(note, text)| {

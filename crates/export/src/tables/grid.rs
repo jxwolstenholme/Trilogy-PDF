@@ -342,6 +342,8 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
     let plain = |l: &TextLine| l.pieces_in_order().all(|c| !is_figure(&c.text) || is_year(&c.text));
     let counts: Vec<(usize, bool)> = lines.iter().map(|l| (l.pieces_in_order().count(), plain(l))).collect();
     let first_figures = counts.iter().position(|c| !c.1).unwrap_or(0);
+    // The regions with cells side by side that no line parts, as the rows under ruled headings.
+    let open: BTreeSet<usize> = lines.iter().chain(&tall).flat_map(|l| &l.parts).filter(|p| p.chunks.len() > 1).map(|p| p.region).collect();
     for (n, l) in lines.iter_mut().chain(&mut tall).enumerate() {
         let headings = counts.get(n).is_some_and(|c| c.1);
         // Whether the line under it has more pieces and no figures either.
@@ -360,7 +362,7 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             });
             part.columns = match heads {
                 Some(at) => at.into_iter().map(|i| i + first).collect(),
-                None => place(&part.chunks, &columns, first..end, part.slabs[0] != part.slabs[1]),
+                None => place(&part.chunks, &columns, first..end, part.slabs[0] != part.slabs[1] && !open.contains(&part.region)),
             };
         }
     }

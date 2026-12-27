@@ -787,3 +787,211 @@ fn a_column_alone_on_a_page_is_told_from_text() {
     assert!(!page(&["Contents", "The site", "Planning", "12"], 'l').lone_column);
     assert!(!page(&["4"], 'c').lone_column, "a page number");
 }
+
+/// A rent roll with a line under each row and no others, whose names take one to four lines, on
+/// pages of `most` rows, each with the headings. `how` is where the figures are beside a name:
+/// at the `t`op, `m`iddle or `b`ottom. Its rows as they should read come with it.
+fn ruled_rows(n: usize, most: usize, how: char) -> (Vec<Draw>, Vec<Vec<String>>) {
+    const NAMES: [&[&str]; 6] = [
+        &["Costa Limited"],
+        &["The Secretary of State", "for Work and", "Pensions"],
+        &["Hartwell Dental", "Partnership LLP"],
+        &["Orion Legal LLP"],
+        &["Bright Horizons Family", "Solutions Limited", "trading as Little", "Acorns Nursery"],
+        &["Greggs plc"],
+    ];
+    const LEADING: f64 = 11.5;
+    let heading = ["Tenant", "Rent pa", "Area sq ft", "Next review"];
+    let mut whole = vec![heading.map(String::from).to_vec()];
+    let mut pages = Vec::new();
+    for page in (0..n).collect::<Vec<_>>().chunks(most) {
+        let mut d = Draw::default();
+        let mut y = 50.0;
+        let mut put = |y: f64, lines: &[&str], rest: [&str; 3]| {
+            let deep = LEADING * lines.len() as f64;
+            let off = match how {
+                't' => 0.0,
+                'm' => (deep - LEADING) / 2.0,
+                _ => deep - LEADING,
+            };
+            for (i, l) in lines.iter().enumerate() {
+                d.text(50.0, y + LEADING * i as f64, 10.0, l);
+            }
+            d.right(260.0, y + off, 10.0, rest[0]).right(340.0, y + off, 10.0, rest[1]).text(370.0, y + off, 10.0, rest[2]);
+            d.page.lines.push([48.0, y + deep + 4.0, 450.0, y + deep + 4.0]);
+            y + deep + 9.0
+        };
+        y = put(y, &[heading[0]], [heading[1], heading[2], heading[3]]);
+        for &i in page {
+            let name = NAMES.get(i % NAMES.len()).copied().unwrap_or_default();
+            let (rent, area) = (format!("{},{:03}", 20 + i, 7 * i % 1000), format!("1,{:03}", 13 * i % 1000));
+            let review = if i % 5 == 4 { "TBC" } else { "24/06/2029" };
+            y = put(y, name, [&rent, &area, review]);
+            whole.push(vec![name.join(" "), rent, area, review.into()]);
+        }
+        pages.push(d);
+    }
+    (pages, whole)
+}
+
+#[test]
+fn a_row_between_two_lines_is_one_however_many_lines_its_name_takes() {
+    for how in ['t', 'm', 'b'] {
+        for (n, most) in [(12, 12), (60, 60), (60, 17), (13, 12)] {
+            let (pages, whole) = ruled_rows(n, most, how);
+            let tables: Vec<Table> = pages.iter().enumerate().flat_map(|(i, d)| find(i, &d.page).tables).collect();
+            assert_eq!(tables.len(), pages.len(), "{how} {n} by {most}");
+            let j = joined(&tables, true);
+            assert_eq!(j.len(), 1, "{how} {n} by {most}");
+            assert_eq!(j[0].rows, whole, "{how} {n} by {most}");
+            assert!(tables.iter().all(|t| !t.in_pieces && t.left_out == 0 && t.marked() + t.crowded() == 0), "{how} {n} by {most}");
+        }
+    }
+}
+
+/// Two tables ruled to one width with `between` from the last line of one to the first of the
+/// other.
+fn two_ruled(between: &[&str], second: &[&[&str]]) -> Vec<Table> {
+    let columns = [(50.0, 'l'), (260.0, 'r'), (340.0, 'r')];
+    let mut d = Draw::default();
+    let mut y = 50.0;
+    let put = |d: &mut Draw, y: &mut f64, rows: &[&[&str]]| {
+        for r in rows {
+            set(d, *y, 14.0, &columns, &[*r]);
+            d.page.lines.push([48.0, *y + 15.0, 345.0, *y + 15.0]);
+            *y += 19.0;
+        }
+    };
+    put(
+        &mut d,
+        &mut y,
+        &[&["Building A", "Rent", "Area"], &["Shop 1", "12,000", "900"], &["Shop 2", "14,500", "1,100"], &["Total", "26,500", "2,000"]],
+    );
+    for l in between {
+        d.text(50.0, y, 10.0, l);
+        y += 12.5;
+    }
+    put(&mut d, &mut y, second);
+    find(0, &d.page).tables
+}
+
+const SECOND: &[&[&str]] =
+    &[&["Building B", "Rent", "Area"], &["Shop 3", "8,000", "700"], &["Shop 4", "9,250", "810"], &["Total", "17,250", "1,510"]];
+
+#[test]
+fn a_paragraph_between_two_tables_of_one_width_parts_them() {
+    let note = [
+        "The rents above are net of VAT and of any service charge.",
+        "Shop 2 is let to its present tenant until June 2031 at",
+        "the rent shown, reviewed every five years.",
+    ];
+    let titles = ["Rents are net of VAT.", "Second building", "Let to June 2031"];
+    for between in [&note, &titles] {
+        let t = two_ruled(between, SECOND);
+        assert_eq!(t.len(), 2, "{:?}", t.iter().map(|t| &t.rows).collect::<Vec<_>>());
+        assert_eq!(t[1].rows, rows(SECOND));
+        assert!(t.iter().all(|t| !t.in_pieces), "each has its headings");
+    }
+}
+
+#[test]
+fn a_table_that_may_be_in_pieces_says_so() {
+    let columns = [(50.0, 'l'), (250.0, 'r')];
+    let note = [
+        "The units below are let on the terms of the whole,",
+        "and are held over from year to year until all of the",
+        "works to the roof and the yard are done and paid for.",
+    ];
+    // Below the note the same columns go on, with headings of their own or with none.
+    let pieces = |rest: &[&[&str]]| {
+        let mut d = Draw::default();
+        set(&mut d, 50.0, 16.0, &columns, &[&["Unit", "Rent"], &["Shop", "5,000"], &["Store", "2,000"], &["Yard", "1,000"]]);
+        for (i, l) in note.iter().enumerate() {
+            d.text(50.0, 170.0 + 12.0 * i as f64, 10.0, l);
+        }
+        set(&mut d, 266.0, 16.0, &columns, rest);
+        find(0, &d.page).tables.iter().map(|t| t.in_pieces).collect::<Vec<_>>()
+    };
+    let more: &[&[&str]] = &[&["Kiosk", "900"], &["Flat", "8,500"], &["Depot", "7,250"]];
+    assert_eq!(pieces(more), [false, true]);
+    assert_eq!(pieces(&[&[&["Unit", "Rent"][..]], more].concat()), [false, false]);
+}
+
+#[test]
+fn a_figure_with_no_name_at_the_top_of_a_page_never_joins_the_row_before() {
+    let columns = [(50.0, 'l'), (130.0, 'l'), (400.0, 'r')];
+    let pages = |end: &[&str], start: &[&str]| {
+        let mut a = Draw::default();
+        set(&mut a, 700.0, 20.0, &columns, &[&["Unit", "Tenant", "Rent"], &["Unit 1", "Costa", "9,000"], end]);
+        let mut b = Draw::default();
+        set(&mut b, 50.0, 20.0, &columns, &[start, &["Unit 3", "Greggs", "72,767"], &["Unit 4", "Boots", "18,273"]]);
+        let t: Vec<Table> = [&a, &b].iter().enumerate().flat_map(|(i, d)| find(i, &d.page).tables).collect();
+        assert_eq!(t.len(), 2);
+        (joins_unsurely(&t[0], &t[1]), joined(&t, true).into_iter().flat_map(|j| j.rows).collect::<Vec<_>>())
+    };
+    let (_, r) = pages(&["Unit 2", "Orion", "TBC"], &["", "", "1,250"]);
+    assert_eq!(r[2], ["Unit 2", "Orion", "TBC"], "{r:?}");
+    assert_eq!(r[3][2], "1,250", "{r:?}");
+    // Words alone join it, and are said to where nothing shows that they go on.
+    let (unsure, r) = pages(&["Unit 2", "Orion", "8,000"], &["", "Vacant", ""]);
+    assert!(unsure || r[2][1] == "Orion", "{r:?}");
+    for (end, rest) in [("The Trustees of", "Orion"), ("Orion Legal", "and Partners"), ("Orion (formerly", "Hallam)")] {
+        let (unsure, r) = pages(&["Unit 2", end, "8,000"], &["", rest, ""]);
+        assert_eq!(r[2], ["Unit 2", &format!("{end} {rest}"), "8,000"]);
+        assert!(!unsure, "{end} {rest}");
+    }
+}
+
+#[test]
+fn headings_of_three_lines_over_the_first_line_are_whole() {
+    // A name's heading of one line is beside the middle of the others, as browsers set it.
+    for (pitch, three) in [(13.5, true), (12.0, false)] {
+        let mut d = Draw::default();
+        let y = 50.0;
+        let middle = if three { y + 13.5 } else { y + 6.75 };
+        d.text(50.0, middle, 11.0, "Tenant").right(400.0, middle, 11.0, "Total £");
+        for (i, (rent, charge)) in [("Rent", "Service"), ("pa", "charge"), ("£", "£")].iter().take(if three { 3 } else { 2 }).enumerate() {
+            d.right(230.0, y + 13.5 * i as f64, 11.0, rent).right(310.0, y + 13.5 * i as f64, 11.0, charge);
+        }
+        let mut y = y + 13.5 * if three { 3.0 } else { 2.0 };
+        let rents: &[&[&str]] = &[
+            &["Costa Limited", "66,112", "8,969", "75,081"],
+            &["Orion Legal LLP", "101,190", "5,378", "106,568"],
+            &["Greggs plc", "40,496", "1,038", "41,534"],
+        ];
+        for r in rents {
+            d.page.lines.push([48.0, y, 402.0, y]);
+            set(&mut d, y + 1.5, pitch, &[(50.0, 'l'), (230.0, 'r'), (310.0, 'r'), (400.0, 'r')], &[r]);
+            y += 16.0;
+        }
+        d.page.lines.push([48.0, y, 402.0, y]);
+        let got = d.only();
+        let heading: &[&str] =
+            if three { &["Tenant", "Rent pa £", "Service charge £", "Total £"] } else { &["Tenant", "Rent pa", "Service charge", "Total £"] };
+        assert_eq!(got, rows(&[&[heading][..], rents].concat()));
+    }
+}
+
+#[test]
+fn the_rest_of_a_text_under_ruled_headings_stays_in_its_column() {
+    // The headings are boxed, and all the rows under them together.
+    let mut d = Draw::default();
+    let columns = [(50.0, 'l'), (110.0, 'l'), (400.0, 'r')];
+    d.grid(&[45.0, 105.0, 320.0, 405.0], &[46.0, 64.0]);
+    set(&mut d, 50.0, 14.0, &columns, &[&["Item", "Element", "Total"]]);
+    let body: &[&[&str]] = &[
+        &["1.8", "Internal walls", "5,239,198"],
+        &["1.9", "External walls, brick outer leaf", "560,747"],
+        &["", "102.5mm thick", ""],
+        &["1.10", "Wall finishes", "2,229,962"],
+        &["1.11", "Floor finishes", "3,856,669"],
+    ];
+    set(&mut d, 68.0, 12.0, &columns, body);
+    d.line(45.0, 64.0, 45.0, 130.0).line(405.0, 64.0, 405.0, 130.0);
+    d.line(45.0, 130.0, 405.0, 130.0);
+    let t = find(0, &d.page).tables;
+    let got = &t[0].rows;
+    assert!(got.iter().any(|r| r[0] == "1.9" && r[1].ends_with("102.5mm thick")), "{got:?}");
+    let ten = got.iter().position(|r| r[0] == "1.10").unwrap();
+    assert!(matches!(sheets(&joined(&t, true))[0].rows[ten].cells[0], Cell::Text(_)), "1.10 is not 1.1");
+}

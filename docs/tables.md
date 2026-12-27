@@ -19,9 +19,10 @@ In the preview, numbers are set to the right. The window warns you, with the pag
 - **lines with figures close to a table were left out**. One may be a total;
 - **a figure has a footnote mark, a word or a name in its cell**, such as 125¹, £50 pa, or a rent that could not be told from the tenant's name beside it. It stays as text, so Excel doesn't add it up;
 - **a page has one column of figures alone**. It may be a column of the table on the page before that had no room there, so that table may have a column missing;
+- **a table may be the rest of the one before it**, because it has the same width or columns and no headings of its own. One sheet may then not hold every row. The same warning is given when a row of words alone at the top of a page was joined to the last row of the page before;
 - a page is a scan, is damaged, or has too much on it to read in full.
 
-No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, and a line of small capitals close under a row can be read as part of it.
+No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, two short headings close together, such as Variance £ and Variance %, can be put in one cell, and a line of small capitals close under a row can be read as part of it.
 
 ## When a table isn't found, or isn't right
 
@@ -43,7 +44,8 @@ A table that carries on over the next page with the same columns becomes one wor
 ## What becomes a number
 
 - Amounts, percentages and negatives become numbers and keep their look: £1,250,000, 12.5%, (3,400), -20.
-- Codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down, and so does a column of item numbers such as 1.1, 1.2 to 1.10, or any under a heading such as Item, Ref or No. that go up. Rents and rates that go up, such as 1.05, 1.10, are numbers.
+- Codes stay as they are written, and so do leading zeros: 007, 020 7946 0000. A column with codes like 007 in it stays text all the way down, and so does a column of item numbers such as 1.1, 1.2 to 1.10, or any under a heading such as Item, Ref or No. that go up. Rents and rates that go up, such as 1.05, 1.10, are numbers, except that a column going up by 0.01 at a time from 1.01 to 1.10, as an index may, is taken for item numbers.
+- Nothing in brackets, such as (0.0%) or (0), stays text, as Excel has no minus nought. It does not change a total.
 - Dates stay as they are written, unless you tick **UK dates (day/month/year)**. They then become Excel dates, with 3/4/2026 read as 3 April. Dates that can't be read for sure, such as one with a two-figure year, stay as text, and the window says how many.
 - Anything unclear stays text, such as 1.250,00 or 12/3.
 - Text that looks like a formula stays text.

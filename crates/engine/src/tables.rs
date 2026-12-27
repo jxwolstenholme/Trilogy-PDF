@@ -43,6 +43,8 @@ pub enum Note {
     /// The page has one column of figures and no table: it can be a column of the table on the
     /// page before, which had no room there.
     ColumnAlone,
+    /// A table may be part of the one before it, or its first row of the row before.
+    InPieces,
 }
 
 impl Note {
@@ -57,6 +59,7 @@ impl Note {
             Note::LeftOut => "figures_left_out",
             Note::Marked => "figures_kept_as_text",
             Note::ColumnAlone => "column_alone",
+            Note::InPieces => "may_be_one_table",
         }
     }
 }
@@ -165,7 +168,11 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
                 Some(rest) => on_page.tables.insert(0, rest),
                 // The first page of figures after a table is not of it, and is in no other.
                 None if nothing => last.left_out += on_page.top.len(),
-                None => {}
+                None => {
+                    if let Some(first) = on_page.tables.first_mut() {
+                        first.in_pieces |= tables::joins_unsurely(last, first);
+                    }
+                }
             }
         }
         on_page.tables.retain(|t| !overlaps(&t.rect));
@@ -211,6 +218,7 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
     for (note, count) in [(Note::Crowded, Table::crowded as fn(&Table) -> usize), (Note::LeftOut, |t| t.left_out), (Note::Marked, Table::marked)] {
         found.notes.extend(found.tables.iter().filter(|t| count(t) > 0).map(|t| (t.page, note)));
     }
+    found.notes.extend(found.tables.iter().filter(|t| t.in_pieces).map(|t| (t.page, Note::InPieces)));
     found.notes.dedup();
     progress(wanted.len());
     Ok(found)

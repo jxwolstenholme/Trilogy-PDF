@@ -449,6 +449,13 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
                 "These pages have one column of figures and no table: {pages}. It may be a column of the table on the page before, so that table may have a column missing."
             ),
         ),
+        (
+            Tone::Warn,
+            on(Note::InPieces, false),
+            tl!(
+                "On these pages a table may be the rest of the one before it, or its first row may not belong to the row it was joined to: {pages}. Check them before you add up one sheet. To take a table as one, draw a box round all of it."
+            ),
+        ),
     ];
     said.into_iter()
         .filter(|(_, pages, _)| !pages.is_empty())

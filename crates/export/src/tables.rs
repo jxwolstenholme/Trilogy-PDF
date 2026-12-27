@@ -7,6 +7,7 @@
 //! worksheets.
 
 mod aligned;
+mod bands;
 mod columns;
 mod grid;
 mod sheets;
@@ -18,7 +19,7 @@ mod layout_tests;
 #[cfg(test)]
 mod tests;
 
-pub use sheets::{Dates, Joined, joined, sheets, sheets_with};
+pub use sheets::{Dates, Joined, joined, joins_unsurely, sheets, sheets_with};
 
 use grid::{Frame, Grid, build};
 use words::{Line, RULE_TOL, Rect, Rule, Turn, Word, centre, chunks, holds, join, rules, text_lines, typical_height, words};
@@ -69,6 +70,10 @@ pub struct Table {
     /// The cells, by row and column, where a figure stands apart from a text beside it: it may
     /// be another column's.
     pub apart: Vec<[usize; 2]>,
+    /// The table over it on the page has the same width or columns and this one no headings of
+    /// its own, so the two may be one table; or its first row may not be the rest of the last
+    /// one on the page before, which it joins: see [`joins_unsurely`].
+    pub in_pieces: bool,
 }
 
 impl Table {
@@ -192,6 +197,7 @@ pub fn find(page: usize, input: &PageInput) -> PageTables {
     let mut tables: Vec<Table> = grids.into_iter().map(|g| table(page, turn, g)).collect();
     let lone_column = tables.is_empty() && is_lone_column(&words, &rest);
     let top = beside_tables(&words, &rest, turn, &mut tables);
+    tell_pieces(turn, &mut tables);
     PageTables { page, tables, partly_read, top, lone_column }
 }
 
@@ -223,6 +229,37 @@ fn claim(used: &mut [bool], at: &[usize]) {
         if let Some(u) = used.get_mut(*i) {
             *u = true;
         }
+    }
+}
+
+/// Tells each table that can be the rest of the one over it that it can.
+fn tell_pieces(turn: Turn, tables: &mut [Table]) {
+    const SAME_END: f64 = 5.0;
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME_END;
+    let boxes: Vec<Rect> = tables.iter().map(|t| turn.into_frame(&t.rect)).collect();
+    // The cells of its headings; none when its first row can as well be one of figures, with
+    // nothing yet in their place.
+    let headings = |t: &Table| -> Vec<String> {
+        let rows = t.rows.get(..t.headings).unwrap_or_default();
+        let several = rows.iter().any(|r| r.iter().filter(|t| !t.is_empty()).nth(1).is_some());
+        let figures = rows.iter().any(|r| r.iter().skip(1).any(|t| bands::is_no_figure(t)));
+        if several && !figures { rows.concat().into_iter().filter(|t| !t.is_empty()).collect() } else { Vec::new() }
+    };
+    let pieces: Vec<bool> = tables
+        .iter()
+        .zip(&boxes)
+        .map(|(t, b)| {
+            let over = tables.iter().zip(&boxes).filter(|(_, a)| a[3] <= b[1] + RULE_TOL && a[0] < b[2] && b[0] < a[2]);
+            let Some((o, a)) = over.max_by(|(_, a), (_, b)| a[3].total_cmp(&b[3])) else { return false };
+            let (own, known) = (headings(t), headings(o));
+            let columns = o.columns.len() == t.columns.len() && sheets::same_places(o, t);
+            let width = near(a[0], b[0]) && near(a[2], b[2]);
+            // Headings unlike those over the same columns can be a row of words.
+            (own.is_empty() && (width || columns)) || (columns && !known.is_empty() && !own.iter().any(|h| known.contains(h)))
+        })
+        .collect();
+    for (t, piece) in tables.iter_mut().zip(pieces) {
+        t.in_pieces = piece;
     }
 }
 
@@ -546,6 +583,18 @@ fn level_groups(lines: &[Rule], words: &[Word], index: &Index) -> Vec<Lines> {
             out.push(Lines { horizontal: lines, vertical: Vec::new(), rect });
         }
     };
+    // The text over the first line, or under it when there is none.
+    let heading = |group: &[Rule]| -> String {
+        let Some(first) = group.first() else { return String::new() };
+        let h = 14.0;
+        let over = index.within(words, &[first.from, first.at - h, first.to, first.at]);
+        let under = group.get(1).map(|n| index.within(words, &[first.from, first.at, first.to, n.at]));
+        let at = if over.is_empty() { under.unwrap_or_default() } else { over };
+        text_lines(words, &at)
+            .last()
+            .map(|l| l.words.iter().filter_map(|&i| words.get(i)).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+    };
     for r in lines {
         let goes_on = group.last().is_some_and(|p| {
             if (p.from - r.from).abs() > SAME_END || (p.to - r.to).abs() > SAME_END || r.at < p.at {
@@ -558,7 +607,7 @@ fn level_groups(lines: &[Rule], words: &[Word], index: &Index) -> Vec<Lines> {
             let lines = text_lines(words, &at);
             let split = lines.iter().filter(|l| chunks(words, &l.words, |_, _| false).len() > 1).count();
             // A band may hold just a sub-heading.
-            lines.len() <= 2 || split * 2 >= lines.len()
+            lines.len() <= 2 || split * 2 >= lines.len() || bands::is_one_row(words, &lines, &heading(&group))
         });
         if !goes_on {
             close(&mut group);
@@ -662,14 +711,63 @@ fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize
         }
         good
     };
-    for (above, most) in [(true, MOST_ABOVE), (false, MOST_BELOW)] {
-        for _ in 0..most {
-            if !longer(above) {
-                break;
-            }
+    let above = (0..MOST_ABOVE).take_while(|_| longer(true)).count();
+    for _ in 0..MOST_BELOW {
+        if !longer(false) {
+            break;
         }
     }
-    best
+    with_headings_stacked(words, index, lines, best, above)
+}
+
+/// A ruled table whose first `above` rows are over its lines, with the lines of text set close
+/// on one another there as one row of headings: a heading of three lines beside one of one.
+fn with_headings_stacked(words: &[Word], index: &Index, lines: &Lines, (mut at, grid): (Vec<usize>, Grid), above: usize) -> (Vec<usize>, Grid) {
+    const MOST: usize = 6;
+    const CLOSE: f64 = 0.5;
+    let h = typical_height(words, &at);
+    let Some(own) = bounds(words, &at) else { return (at, grid) };
+    if above == 0 || grid.rows.iter().take(above).any(|r| has_figure(r)) {
+        return (at, grid);
+    }
+    let high = own[1].min(lines.rect[1]) - MOST as f64 * 1.5 * h;
+    let over = index.within(words, &[own[0] - h, high, own[2] + h, lines.rect[1]]);
+    let taken = at.iter().filter(|i| over.contains(i)).count();
+    let mut heads: Vec<usize> = Vec::new();
+    let mut top: Option<f64> = None;
+    for l in text_lines(words, &over).iter().rev().take(MOST) {
+        let pieces = chunks(words, &l.words, |_, _| false);
+        // Each over one column, none a figure, and no title: a line of one piece is beside
+        // others.
+        let columns = |r: &Rect| grid.columns.iter().filter(|c| c[0] < r[2] && r[0] < c[1]).count();
+        let far = top.is_some_and(|t| t - l.rect[3] > if pieces.len() > 1 { CLOSE * h } else { 0.0 });
+        if far || pieces.iter().any(|p| value::is_figure(&p.text) || columns(&p.rect) != 1) {
+            break;
+        }
+        heads.extend(&l.words);
+        top = Some(top.map_or(l.rect[1], |t| t.min(l.rect[1])));
+    }
+    if heads.len() < taken || heads.is_empty() {
+        return (at, grid);
+    }
+    let own_words = at.clone();
+    at.extend(heads);
+    at.sort_unstable();
+    at.dedup();
+    let area = bounds(words, &at).map_or(lines.rect, |b| join(&b, &lines.rect));
+    let whole = Frame::ruled(&lines.horizontal, &lines.vertical, area).map(|f| build(words, &at, &f));
+    // The rows under the headings are as they were; the headings are one row.
+    let under = grid.rows.get(above..).unwrap_or_default();
+    let same = |g: &Grid| g.columns.len() == grid.columns.len() && g.rows.len() > under.len() && g.rows.ends_with(under);
+    let Some(mut whole) = whole.filter(same) else { return (own_words, grid) };
+    let more = whole.rows.len() - under.len();
+    let heads: Vec<Vec<String>> = whole.rows.drain(..more).collect();
+    let one =
+        (0..whole.columns.len()).map(|c| heads.iter().filter_map(|r| r.get(c)).filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" "));
+    let one = one.collect();
+    whole.rows.insert(0, one);
+    whole.apart = whole.apart.iter().filter(|[r, _]| *r >= more).map(|[r, c]| [r + 1 - more, *c]).collect();
+    (at, whole)
 }
 
 /// The tables lined up by white space among the words `at`, each with its words.

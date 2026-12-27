@@ -240,8 +240,8 @@ come out wrong: `doc_tables` gives the places it used, to add to, move or remove
 true) puts a table that carries on over pages together. Dates are text unless `dates` is `uk`, which
 writes them as dates, read day/month/year; `dates_left_as_text` counts those it could not be sure of.
 
-`warnings` and `pages` name the pages with no text, with damaged content, with no table, with one column of figures alone, or not read
-in full, and each table counts what to check: `cells_with_two_figures` (columns or rows that could
+`warnings` and `pages` name the pages with no text, with damaged content, with no table, with one column of figures alone, not read
+in full, or with a table that may be the rest of the one before it (`may_be_one_table`), and each table counts what to check: `cells_with_two_figures` (columns or rows that could
 not be told apart, kept as text), `figure_lines_left_out` (lines with figures near the table that
 are not in it) and `figures_kept_as_text` (figures with a footnote mark, a word or a name in the same cell).
 

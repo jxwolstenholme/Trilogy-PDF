@@ -220,6 +220,23 @@ fn a_column_that_ran_on_to_the_next_page_is_said() {
 }
 
 #[test]
+fn words_joined_to_a_row_over_the_page_are_said_when_unsure() {
+    let page = |rows: &[&[(f64, &str)]]| (A4, lines(700.0, rows));
+    let notes = |rest: &str| {
+        let one = page(&[
+            &[(50.0, "Unit"), (120.0, "Tenant"), (300.0, "Rent")],
+            &[(50.0, "Shop"), (120.0, "Costa"), (300.0, "5,000")],
+            &[(50.0, "Store"), (120.0, "Orion"), (300.0, "2,000")],
+        ]);
+        let two =
+            page(&[&[(120.0, rest)], &[(50.0, "Flat"), (120.0, "Boots"), (300.0, "3,000")], &[(50.0, "Yard"), (120.0, "Greggs"), (300.0, "4,000")]]);
+        all(&pdf(&[one, two])).notes
+    };
+    assert_eq!(notes("Vacant"), [(1, Note::InPieces)]);
+    assert_eq!(notes("and Partners"), []);
+}
+
+#[test]
 fn a_damaged_page_is_not_called_a_scan() {
     let whole = pdf(&[(A4, rents(700.0, true)), (A4, "0 0 200 200 re f".into())]);
     // The first page's content is not in the file any more.

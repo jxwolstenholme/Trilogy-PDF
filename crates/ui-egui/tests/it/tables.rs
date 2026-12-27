@@ -288,3 +288,13 @@ fn figures_left_out_of_a_table_are_said() {
     s.settle();
     assert!(s.has("Lines with figures close to a table were left out on these pages: 1"));
 }
+
+#[test]
+fn a_row_joined_over_the_page_without_being_sure_is_said() {
+    let one: &[[&str; 3]] = &[["Unit", "Tenant", "Rent"], ["Shop", "Costa", "£31,250"], ["Store", "Orion", "£9,500"]];
+    let two: &[[&str; 3]] = &[["", "Vacant", ""], ["Yard", "Greggs", "£1,200"], ["Kiosk", "Boots", "£900"]];
+    let mut s = Shell::open(schedule(&[one, two]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    assert!(s.has("On these pages a table may be the rest of the one before it"));
+}

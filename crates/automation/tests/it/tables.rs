@@ -205,3 +205,27 @@ fn figures_kept_as_text_are_counted_and_warned_of() {
     let warned = |what: &str| listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(what));
     assert!(warned("two or more figures") && warned("does not add them up"), "{listed}");
 }
+
+#[test]
+fn a_table_that_may_be_in_pieces_is_warned_of() {
+    // Two sets of rows to the same columns, the second far below and with no headings.
+    let mut texts = vec![(50, 760, "Unit"), (200, 760, "Rent")];
+    texts.extend(
+        [("Shop", "5,000"), ("Store", "2,000"), ("Yard", "1,000")].iter().zip([744, 728, 712]).flat_map(|((a, b), y)| [(50, y, *a), (200, y, *b)]),
+    );
+    texts.extend(
+        [
+            (0, "The units below are let on the terms of the whole,"),
+            (1, "and are held over from year to year until all of the"),
+            (2, "works to the roof and the yard are done and paid for."),
+        ]
+        .map(|(i, t)| (50, 600 - 12 * i, t)),
+    );
+    texts.extend(
+        [("Kiosk", "900"), ("Flat", "8,500"), ("Depot", "7,250")].iter().zip([450, 434, 418]).flat_map(|((a, b), y)| [(50, y, *a), (200, y, *b)]),
+    );
+    let (mut a, _) = opened_page("pieces", &texts);
+    let listed = call(&mut a, "doc_tables", json!({ "doc": 2 }));
+    assert_eq!(listed["tables"].as_array().unwrap().len(), 2, "{listed}");
+    assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("may be the rest of the one before it")), "{listed}");
+}
