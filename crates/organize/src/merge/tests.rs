@@ -406,7 +406,9 @@ fn a_change_made_in_a_copy_after_a_coloured_merge_is_an_edit() {
         let changed = on_page(&after, 0)[0].1.clone();
         back.update_dict(at, |d| {
             for key in [b"C".as_slice(), b"IC", b"CA", b"RC", b"Rotate", b"RD"] {
-                changed.get(key).map(|v| d.set(key.to_vec(), v.clone()));
+                if let Some(v) = changed.get(key) {
+                    d.set(key.to_vec(), v.clone());
+                }
             }
         })
         .expect("sets");

@@ -509,8 +509,7 @@ pub(super) fn given(doc: &Document, o: &Dict) -> Option<[f64; 3]> {
 /// Note on `d`, a merged comment that was `was` and has just been given `colour`, what it was.
 pub(super) fn note_colour(doc: &Document, d: &Dict, was: &Dict, colour: [f64; 3]) -> Option<Dict> {
     let mut origin = doc.resolve(d.get(MERGED_FROM)?).as_dict()?.clone();
-    let mut look = Look::default();
-    look.face = Face::read(doc, was);
+    let look = Look { face: Face::read(doc, was), ..Look::default() };
     // Recoloured before and left so: what it was before that is still what it was.
     let first = Origin::read(doc, was, &look).recoloured.map_or(look.face, |(first, _)| first);
     origin.set(b"Colour".to_vec(), Object::Array(colour.iter().map(|v| Object::Real(*v)).collect()));
