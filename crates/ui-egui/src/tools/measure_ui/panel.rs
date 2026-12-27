@@ -108,6 +108,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
+    let room = if current == Some(Tool::Room) { super::room::section(ui, state, doc, &app.comment_prefs.author) } else { None };
     // What changes from one take-off to the next stays by the tools; the results come before the settings
     // that are chosen once.
     next_measurement(ui, state, doc, current, selected, &mut asked);
@@ -130,7 +131,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     {
         state.error = None;
     }
-    let mut edit = None;
+    let mut edit = room;
     if (asked.apply || asked.ratio.is_some()) && doc.allows_annotation() {
         match scale_edit(state, doc, page, units) {
             Ok(made) => {
@@ -253,6 +254,7 @@ fn tool_label(tool: Tool) -> &'static str {
         Tool::Distance => tl!("Distance"),
         Tool::Perimeter => tl!("Perimeter"),
         Tool::Area => tl!("Area"),
+        Tool::Room => tl!("Room area"),
         Tool::Rectangle => tl!("Rectangle"),
         Tool::Cutout => tl!("Cut out rectangle"),
         Tool::CutoutShape => tl!("Cut out shape"),

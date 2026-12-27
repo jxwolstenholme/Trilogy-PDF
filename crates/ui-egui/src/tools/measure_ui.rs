@@ -15,6 +15,7 @@ use pdfcraft_engine::{
 };
 
 mod panel;
+mod room;
 pub(crate) use panel::{command, layer_field, panel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum Tool {
     Distance,
     Perimeter,
     Area,
+    /// An area whose outline is found from a click inside the room ([`room`]).
+    Room,
     /// An area given by two opposite corners.
     Rectangle,
     /// A rectangle taken out of an area already measured: a column, a core.
@@ -39,10 +42,11 @@ pub enum Tool {
 }
 impl Tool {
     /// Every tool, in the order the panel shows them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Distance,
         Self::Perimeter,
         Self::Area,
+        Self::Room,
         Self::Rectangle,
         Self::Cutout,
         Self::CutoutShape,
@@ -58,6 +62,7 @@ impl Tool {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Room => "room",
             Self::Rectangle => "rectangle",
             Self::Cutout => "cutout",
             Self::CutoutShape => "cutout_shape",
@@ -77,7 +82,7 @@ impl Tool {
         match self {
             Self::Distance | Self::Calibrate | Self::Align => Kind::Distance,
             Self::Perimeter => Kind::Perimeter,
-            Self::Area | Self::Rectangle | Self::Cutout | Self::CutoutShape => Kind::Area,
+            Self::Area | Self::Room | Self::Rectangle | Self::Cutout | Self::CutoutShape => Kind::Area,
             Self::Volume => Kind::Volume,
             Self::Count => Kind::Count,
             Self::Angle => Kind::Angle,
@@ -104,7 +109,7 @@ impl Tool {
     /// The fewest clicks it can be read from.
     fn minimum(self) -> usize {
         match self {
-            Self::Count => 1,
+            Self::Count | Self::Room => 1,
             Self::Distance | Self::Perimeter | Self::Rectangle | Self::Cutout | Self::Calibrate | Self::Align => 2,
             Self::Area | Self::CutoutShape | Self::Volume | Self::Angle | Self::Radius | Self::Diameter => 3,
         }
@@ -119,6 +124,7 @@ impl Tool {
             Self::Distance => tl!("Click the two ends of the length."),
             Self::Perimeter => tl!("Click along the route. Enter or a double click finishes."),
             Self::Area => tl!("Click each corner. Click the first corner, press Enter or double-click to finish."),
+            Self::Room => tl!("Click inside a room. Check the outline, then click in it again or press Enter to add it."),
             Self::Rectangle => tl!("Click two opposite corners."),
             Self::Cutout => tl!("Click two opposite corners of each column or core inside a measured area. Keep going for as many as you need."),
             Self::CutoutShape => tl!("Click round each part to take out of a measured area. Click its first corner or press Enter to finish it."),
@@ -214,6 +220,8 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// The room found by [`Tool::Room`], and how it is looked for.
+    pub(crate) room: room::RoomState,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -263,6 +271,7 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            room: room::RoomState::default(),
             hover: None,
         }
     }
@@ -337,6 +346,7 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.room.drop_room();
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -478,6 +488,10 @@ impl<'a> MeasureTool<'a> {
         if tool.cuts() {
             refresh_listing(view, doc);
         }
+        if tool == Tool::Room {
+            view.room.prepare(host, &wake);
+            room::advance(view, doc);
+        }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
         Self { view, doc, pages, tool, units, author: author.into(), edit: None }
@@ -497,7 +511,8 @@ impl<'a> MeasureTool<'a> {
         let displayed = self.pages.to_page(page, screen)?;
         let mut point = self.pages.to_user(page, displayed);
         let mut snap = None;
-        if self.view.snap_enabled {
+        // A room is looked for from the point itself.
+        if self.view.snap_enabled && self.tool != Tool::Room {
             let [vx, vy] = self.doc.measurement_to_view(page, point).ok()?;
             if let Some((snapped, kind)) =
                 snap_to_content(self.view, self.doc, page, [vx as f32, vy as f32], (space.view.zoom as f32).max(1e-6), point)
@@ -572,6 +587,9 @@ impl CanvasTool for MeasureTool<'_> {
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
         }
+        if self.tool == Tool::Room {
+            return self.press_room(pointer, cx);
+        }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
         self.view.hover = Some((page, point, snap));
         if !takes_clicks(self.view) {
@@ -635,6 +653,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
+            ToolKey::Submit if self.tool == Tool::Room => self.accept_room(),
             ToolKey::Submit => match self.view.page {
                 Some(page) if self.tool.completes_at().is_none() && !self.view.points.is_empty() => {
                     self.finish(page);
@@ -661,6 +680,10 @@ impl CanvasTool for MeasureTool<'_> {
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        if self.tool == Tool::Room {
+            self.paint_room(draw, cx);
+            return;
+        }
         // The area a part would come out of stands out, before the first click too.
         if self.tool.cuts()
             && let Some((page, points)) = match (self.view.page, self.view.hover) {
@@ -784,14 +807,11 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             state.cancel();
             return;
         }
-        let mut style = Style { color: state.color, width: state.width, ..Style::default() };
-        if kind == Kind::Count {
-            style.width = measure::COUNT_DOT;
-        }
-        if kind.is_polygon() && state.fill {
-            style.fill = Some(state.color);
-            style.fill_opacity = Some(FILL_OPACITY);
-        }
+        let style = match kind {
+            kind if kind.is_polygon() => area_style(state),
+            Kind::Count => Style { color: state.color, width: measure::COUNT_DOT, ..Style::default() },
+            _ => Style { color: state.color, width: state.width, ..Style::default() },
+        };
         *pending = Some(Edit::AddMeasurement(NewMeasurement {
             page,
             kind,
@@ -804,6 +824,12 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         }));
         state.cancel();
     }
+}
+
+/// How the next area is drawn.
+fn area_style(state: &MeasureView) -> Style {
+    let tint = state.fill.then_some((state.color, FILL_OPACITY));
+    Style { color: state.color, width: state.width, fill: tint.map(|t| t.0), fill_opacity: tint.map(|t| t.1), ..Style::default() }
 }
 
 /// Bring the saved measurements and their totals up to date after an edit.
