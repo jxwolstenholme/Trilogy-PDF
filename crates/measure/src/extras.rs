@@ -291,18 +291,22 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if !d.contains(b"PCMeasureValue") && d.contains(b"AP") {
             continue;
         }
-        let mut extras = m.extras.clone();
-        // A depth stays the same length when the new scale counts in another unit.
-        if let Some(depth) = extras.depth {
-            let factor =
-                unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
-            extras.depth = Some(depth * factor);
-        }
-        let info = crate::reading_with(m.reading.kind, &m.points, &scale, &extras)?;
+        let (info, extras) = under(&m, &scale)?;
         restate(doc, (r, d), &info, &scale, &extras, meta)?;
         changed += 1;
     }
     Ok(changed)
+}
+
+/// What a measurement reads with `scale` in place of its own, and what else it is measured with then.
+pub(crate) fn under(m: &Measurement, scale: &Scale) -> Result<(Reading, Extras)> {
+    let mut extras = m.extras.clone();
+    // A depth stays the same length when the new scale counts in another unit.
+    if let Some(depth) = extras.depth {
+        let factor = unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
+        extras.depth = Some(depth * factor);
+    }
+    Ok((crate::reading_with(m.reading.kind, &m.points, scale, &extras)?, extras))
 }
 
 /// Whether an annotation is kept from being changed.

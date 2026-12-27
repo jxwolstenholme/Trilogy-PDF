@@ -56,6 +56,8 @@ fn annots_with_replies(doc: &Document, which: &[(usize, usize)]) -> HashSet<(usi
 /// the positions in `only`.
 /// The namespace of PdfCraft's own attributes in XFDF (`pdfcraft:keys`): other readers skip them.
 pub(crate) const PDFCRAFT_NS: &str = "https://github.com/storytold/pdfcraft#xfdf";
+/// At most this many layers are made or found for the comments of one import.
+const MAX_LAYERS: usize = 1000;
 /// At most this much text in a `pdfcraft:keys` attribute is read.
 const MAX_OWN_KEYS: usize = 64 * 1024;
 
@@ -71,7 +73,7 @@ fn portable(o: &Object, depth: usize) -> bool {
 
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
 /// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
+/// into this document stay behind; a measurement's travel by themselves ([`super::measurement`]).
 fn own_keys(d: &Dict) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
@@ -80,7 +82,7 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
+    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && !k.starts_with(b"PCMeasure") && portable(v, 0) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
     }
     if keys.is_empty() {
@@ -91,24 +93,20 @@ fn own_keys(d: &Dict) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The attribute `name` of `node` in PdfCraft's namespace, whatever prefix the file gives it.
+pub(crate) fn own_attr<'a>(node: &'a craft_xml::El, ns: &[(String, String)], name: &str) -> Option<&'a str> {
+    node.attrs.iter().find_map(|(k, v)| {
+        let prefix = k.split_once(':').filter(|(_, local)| *local == name)?.0;
+        let uri = node.ns_decls().find(|(p, _)| *p == prefix).map(|(_, u)| u);
+        let uri = uri.or_else(|| ns.iter().rfind(|(p, _)| p == prefix).map(|(_, u)| u.as_str()));
+        (uri == Some(PDFCRAFT_NS)).then_some(v.as_str())
+    })
+}
+
 /// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys only, with
 /// values that mean the same here. Anything malformed is skipped.
 fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
-    let mut keys_text = None;
-    for (k, v) in &node.attrs {
-        if let Some((prefix, "keys")) = k.split_once(':') {
-            let uri = node
-                .ns_decls()
-                .find(|(p, _)| *p == prefix)
-                .map(|(_, u)| u)
-                .or_else(|| ns.iter().rfind(|(p, _)| p == prefix).map(|(_, u)| u.as_str()));
-            if uri == Some(PDFCRAFT_NS) {
-                keys_text = Some(v.as_str());
-                break;
-            }
-        }
-    }
-    let Some(text) = keys_text.filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
+    let Some(text) = own_attr(node, ns, "keys").filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
     let Ok(Object::Dict(keys)) = pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object() else { return };
     for (k, v) in keys.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0)) {
         if !d.contains(k) {
@@ -442,6 +440,7 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if own && let Some(keys) = own_keys(&d) {
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
+            attrs.push_str(&super::measurement::attribute(doc, &d));
             let _ = write!(out, "<{tag}{attrs}>");
             // XFDF 3.0 carries a stamp's appearance, and none for a rect with no area; a copy and
             // paste (`own`) carries every comment's, so the copy looks the same, except a
@@ -730,11 +729,14 @@ fn translate(d: &mut Dict, dx: f64, dy: f64) {
         let moved: Vec<Object> = strokes.iter().map(|s| shift(s).unwrap_or_else(|| s.clone())).collect();
         d.set(b"InkList".to_vec(), Object::Array(moved));
     }
+    super::measurement::translate(d, shift);
 }
 
 /// XFDF with the document's comments and/or field values.
 pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xml:space=\"preserve\">\n");
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xmlns:pdfcraft=\"{PDFCRAFT_NS}\" xml:space=\"preserve\">\n"
+    );
     if comments {
         out.push_str("<annots>\n");
         xfdf_annots(doc, &mut out, None, false);
@@ -1265,6 +1267,7 @@ pub(crate) fn import_xfdf_with(
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
     let mut by_name: HashMap<String, ObjRef> = HashMap::new();
     let mut later: HashMap<ObjRef, String> = HashMap::new();
+    let mut layers: HashMap<String, ObjRef> = HashMap::new();
     // Fresh names: every copy gets one from its own position, and `name` → the first copy's,
     // so replies find their copied parent (a name two source comments share, as other tools
     // write, still gives two copies).
@@ -1303,10 +1306,23 @@ pub(crate) fn import_xfdf_with(
                 // A copy under a name of its own (one even where the original had none).
                 d.set(b"NM".to_vec(), PdfString::text(name));
             }
+            let layer = super::measurement::read(doc, node, &annot_ns, &mut d);
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
             let r = place(doc, page, d)?;
+            report.placed.push(r);
+            if let Some(name) = layer {
+                let known = layers.get(&name).copied();
+                let layer = known.or_else(|| (layers.len() < MAX_LAYERS).then(|| pdfcraft_annot::ensure_layer(doc, &name).ok()).flatten());
+                match layer {
+                    Some(layer) => {
+                        layers.insert(name, layer);
+                        pdfcraft_annot::put_on(doc, r, Some(layer)).map_err(|e| DataError::Malformed(e.to_string()))?;
+                    }
+                    None => report.off_layer += 1,
+                }
+            }
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
             if let Some(name) = assigned.clone().or_else(|| node.attr("name").map(str::to_owned)) {

@@ -14,8 +14,10 @@ use pdfcraft_engine::{
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 
+mod carried;
 mod panel;
 mod schedule;
+pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel};
 pub(crate) use schedule::pass as schedule_pass;
 

@@ -119,3 +119,27 @@ fn a_bad_call_changes_nothing_and_says_why() {
     assert_eq!((&row["floor"], &row["basis"]), (&json!(""), &Value::Null));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_copied_area_stays_in_the_schedule_and_a_new_figure_is_said() {
+    let dir = workdir("copied");
+    let mut a = auto(&dir);
+    let doc = plan(&mut a, 2);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":2,"units_per_point":0.2,"unit":"m"}));
+    area(&mut a, doc, 1, 100.0, 100.0);
+    ok(&mut a, "measure_details", json!({"doc":doc,"items":[{"page":1,"index":1}],"name":"Caf\u{e9}","floor":"Ground","basis":"GIA"}));
+    let copied = ok(&mut a, "comments_copy", json!({"doc":doc,"comments":[[1,1]]}))["xfdf"].clone();
+    let same = ok(&mut a, "comments_paste", json!({"doc":doc,"page":1,"xfdf":copied}));
+    assert_eq!(same["warnings"], Value::Null);
+    let other = ok(&mut a, "comments_paste", json!({"doc":doc,"page":2,"xfdf":copied}));
+    let said = other["warnings"].to_string();
+    assert!(said.contains("100.00") && said.contains("400.00"), "{said}");
+    let s = ok(&mut a, "measure_schedule", json!({"doc":doc}));
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, m2) in rows.iter().zip([100.0, 100.0, 400.0]) {
+        near(&row["m2"], m2);
+        assert_eq!((&row["name"], &row["floor"], &row["basis"]), (&json!("Caf\u{e9}"), &json!("Ground"), &json!("GIA")));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
