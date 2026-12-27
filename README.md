@@ -19,7 +19,7 @@ Files stay on your computer: there is no account and no telemetry.
 
 ## Install
 
-Get the installer from the [Releases page](https://github.com/jxwolstenholme/Trilogy-PDF/releases), or from the newest *Trilogy PDF* run on the [Actions page](https://github.com/jxwolstenholme/Trilogy-PDF/actions/workflows/trilogy-pdf.yml) (you must be signed in to GitHub).
+Get the installer from the [Releases page](https://github.com/jxwolstenholme/Trilogy-PDF/releases).
 
 | Computer | File |
 |---|---|
@@ -35,7 +35,7 @@ To roll it out without prompts: `msiexec /i "trilogy-pdf-<version>-windows-x64.m
 1. Run `cargo xtask version set 1.0.1` (with the new number) and commit the result to `main`.
 2. On GitHub, choose **Releases › Draft a new release**, create a tag with the same number, such as `v1.0.1`, on `main`, and publish. Pushing the tag with git works too.
 
-The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour. **Help › Check for updates** in the app looks there.
+The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour and a half. **Help › Check for updates** in the app looks there. Nothing is built when code is pushed. To try a build before a release, open the [workflow](https://github.com/jxwolstenholme/Trilogy-PDF/actions/workflows/trilogy-pdf.yml), choose **Run workflow** and pick the checks, the installer or both; an installer made this way stays with the run for seven days.
 
 The app also looks by itself, once a day, when it starts or while it stays open. When there is a newer version and its installer is ready, it shows **Update available**: **Download** fetches the installer in the browser, and opening it with Trilogy PDF closed updates the copy in place. **Later** asks again the next day. The app asks only this repository's releases and sends nothing about you or your files. Turn it off in **Preferences** if you prefer. The check needs this repository to stay public.
 
