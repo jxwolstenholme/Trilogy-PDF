@@ -171,6 +171,7 @@ use tools::object_ui;
 pub use tools::prepare;
 use tools::redact_ui;
 use tools::sign_ui;
+use tools::stamp_sets_ui;
 use tools::stamps_ui;
 use tools::tags_ui;
 use workflows::a11y_ui;
@@ -717,6 +718,8 @@ pub struct PdfCraftApp {
     pub custom_stamps: Vec<stamps_ui::CustomStamp>,
     /// Create custom stamp, while it is open.
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
+    /// Stamp sets being read and written; what became of them is said by `drain_stamp_sets`.
+    pub(crate) stamp_set_jobs: Queue<stamp_sets_ui::SetJob, stamp_sets_ui::SetDone>,
     /// The running optimization (Optimize PDF ▸ Advanced optimization).
     pub optimize_run: Option<optimize_ui::OptimizeRun>,
     /// Last confirmed Reduce File Size quality.

@@ -937,6 +937,9 @@ impl PdfCraftApp {
                 self.left = crate::LeftPanel::Tool("stamp");
                 self.reveal_tools();
             }
+            "comment.stamp.words" => self.create_words_stamp(ctx),
+            "comment.stamp.save_set" => self.save_stamp_set(),
+            "comment.stamp.load_set" => self.load_stamp_set(),
             "comment.export" => self.export_data_dialog(ctx, true, false),
             "comment.summarize" => self.open_summarize(ctx),
             "edit.column_select" => self.quick_tool = crate::QuickTool::ColumnSelect,
