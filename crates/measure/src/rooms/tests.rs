@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 mod furnished;
+mod parts;
 
 /// A page's content in metres from a corner of the building, at 1:100.
 #[derive(Clone)]

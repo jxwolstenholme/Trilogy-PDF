@@ -175,7 +175,11 @@ pub(super) fn closures(plan: &Planar, starts: &[Half], enclosed: bool, most: f64
         if let Some((_, j, to)) = best {
             let other = ends.get(j);
             add([end.at, to], true, true, [end.own, other.map_or(end.own, |o| o.own)]);
+            // The end of a cistern or a boiler, which hardly comes out from the wall, is no wall for a basin to carry on.
+            let boxy = |e: &WallEnd| e.thick >= 0.35 && e.face < 0.25;
             if let Some(other) = other
+                && !boxy(end)
+                && !boxy(other)
                 && (end.thick - other.thick).abs() <= 0.12
                 && end.thick.min(other.thick) >= 0.5 * end.thick.max(other.thick)
             {

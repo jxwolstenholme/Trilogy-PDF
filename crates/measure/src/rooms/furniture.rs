@@ -1,6 +1,6 @@
 //! What is drawn against the walls of a room without being a wall. All lengths are real metres.
 use super::index::Piece;
-use super::lines::{WALL_MOST, WALL_USUAL};
+use super::lines::WALL_MOST;
 use super::planar::{Half, OUTSIDE, Planar, twin};
 use super::{at, cross, dot, outline, sub, unit};
 use crate::{Point, distance};
@@ -15,7 +15,7 @@ const DEEP: f64 = 1.2;
 /// The longest side of a pier or a column beside a wall.
 const PIER: f64 = 0.65;
 /// The most regions and edges looked at for one piece.
-const MOST: usize = 400;
+pub(super) const MOST: usize = 400;
 
 /// The distances of the wall faces alongside a face at `from`, within `reach` on the side `across` points to.
 pub(super) fn faces(plan: &Planar, from: Point, across: Point, reach: f64, stops: &impl Fn(Half) -> bool) -> Vec<f64> {
@@ -218,22 +218,6 @@ pub(super) fn count_in(plan: &Planar, inside: &mut [bool], stops: &impl Fn(Half)
         }
     }
     added
-}
-
-/// Whether a good part of `ring`, which has the room on its left, has more faces close behind it than a wall has.
-pub(super) fn layered(plan: &Planar, ring: &[Point], stops: &impl Fn(Half) -> bool) -> bool {
-    let mut close = 0.0;
-    let mut all = 0.0;
-    each_side(ring, |p, outwards, share| {
-        all += share;
-        let faces = faces(plan, p, outwards, WALL_MOST + WALL_USUAL, stops);
-        // Further off than most walls are thick, it is more likely the wall behind that has the two faces.
-        let near = faces.iter().filter(|f| **f <= WALL_USUAL + 0.15).count();
-        if near > 1 || faces.len() > 1 && faces.first().is_some_and(|f| *f > WALL_USUAL) || faces.first().is_some_and(|f| *f < FRONT) {
-            close += share;
-        }
-    });
-    close > 1.5 && close > all * 0.15
 }
 
 /// How much of `ring` has a wall's other face behind it, from 0 to 1.

@@ -3,18 +3,18 @@
 use super::*;
 
 /// Line widths in millimetres on paper.
-fn pen(mm: f64) -> String {
+pub(super) fn pen(mm: f64) -> String {
     format!("{:.3} w", mm * 72.0 / 25.4)
 }
 /// At 1:50 on a large sheet.
-fn plan50() -> Plan {
+pub(super) fn plan50() -> Plan {
     Plan { page: "/MediaBox [0 0 1684 1191]".into(), per: 56.692_913, ..Plan::new() }.raw(&pen(0.35))
 }
 /// A room of `w` by `h` with walls `t` thick, and a finer pen for what is put in it.
-fn walls(w: f64, h: f64, t: f64) -> Plan {
+pub(super) fn walls(w: f64, h: f64, t: f64) -> Plan {
     plan50().rect([-t, -t, w + t, h + t], "s").rect([0.0, 0.0, w, h], "s").raw(&pen(0.13))
 }
-fn rects(plan: Plan, all: &[[f64; 4]]) -> Plan {
+pub(super) fn rects(plan: Plan, all: &[[f64; 4]]) -> Plan {
     all.iter().fold(plan, |plan, r| plan.rect(*r, "s"))
 }
 /// Whether the outline comes with a warning.
@@ -30,17 +30,21 @@ impl Plan {
             Err(e) => wrong.push(format!("{what} at {at:?}: refused, {e:?}, not {want:.2}")),
         }
     }
-    /// The room at `at` measures `want`, or it comes with a doubt, or it is refused.
+    /// The room at `at` measures `want`, or it comes with a doubt or with the parts to choose from, or it is refused.
     fn is_or_doubted(&self, what: &str, at: [f64; 2], want: f64, wrong: &mut Vec<String>) {
         if let Ok(room) = self.find(at)
             && (self.area(&room) - want).abs() > 0.02 + want * 0.002
             && !doubted(&room)
+            && !(0..room.parts.len()).any(|i| {
+                let other: Vec<bool> = room.parts.iter().enumerate().map(|(n, p)| p.counted != (n == i)).collect();
+                room.choose(&other).is_some_and(|room| (self.area(&room) - want).abs() <= 0.02 + want * 0.002)
+            })
         {
             wrong.push(format!("{what} at {at:?}: {:.2} without a doubt, not {want:.2}", self.area(&room)));
         }
     }
 }
-fn none(wrong: Vec<String>) {
+pub(super) fn none(wrong: Vec<String>) {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
@@ -195,12 +199,12 @@ fn free_standing_furniture_is_not_a_wall() {
 }
 
 #[test]
-fn furniture_against_a_wall_is_counted_in_and_doubted() {
+fn furniture_against_a_wall_is_counted_in_and_shown() {
     let mut wrong = Vec::new();
     let mut check = |what: &str, plan: Plan, at: [f64; 2], want: f64| {
         plan.is(what, at, want, &mut wrong);
-        if !plan.find(at).is_ok_and(|room| doubted(&room)) {
-            wrong.push(format!("{what}: no doubt"));
+        if !plan.find(at).is_ok_and(|room| room.parts.iter().any(|p| p.counted)) {
+            wrong.push(format!("{what}: not shown"));
         }
     };
     check("a desk end on to a wall", walls(5.0, 6.0, 0.3).rect([1.5, 0.0, 2.1, 1.5], "s"), [4.0, 4.0], 30.0);

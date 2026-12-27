@@ -71,6 +71,28 @@ pub(crate) fn on_layer(a: &Args, edit: Edit) -> Result<Edit> {
     })
 }
 
+/// Leave out, or count in, the parts of `found` that the call names by number.
+fn choose_parts(a: &Args, found: &mut pdfcraft_engine::FoundRoom) -> Result<()> {
+    let named = |key: &str| -> Result<Vec<usize>> {
+        let wrong = || ToolError::InvalidArgs(format!("{key} must list parts by number, from 1 to {}", found.room.parts.len()));
+        let Some(given) = a.get(key).filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+        let all = given.as_array().ok_or_else(wrong)?;
+        let number =
+            |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1)).filter(|n| *n < found.room.parts.len());
+        all.iter().map(|v| number(v).ok_or_else(wrong)).collect()
+    };
+    let (out, floor) = (named("leave_out")?, named("count_in")?);
+    if out.iter().any(|n| floor.contains(n)) {
+        return Err(ToolError::InvalidArgs("a part can't be both left out and counted in".into()));
+    }
+    for (n, counted) in out.into_iter().map(|n| (n, false)).chain(floor.into_iter().map(|n| (n, true))) {
+        if !found.count_part(n, counted) {
+            return Err(failed("no plain outline is left with that choice of parts"));
+        }
+    }
+    Ok(())
+}
+
 impl Automation {
     /// What the measurements on each layer add up to.
     pub(crate) fn measurement_totals(&self, a: &Args) -> Result<Value> {
@@ -137,14 +159,14 @@ impl Automation {
     pub(crate) fn measurement_reshape(&mut self, a: &Args) -> Result<Value> {
         let (page, index, _) = self.measured_area(a)?;
         let points = self.points_on(a, page, a.get("points"))?;
-        let mut edits = vec![Edit::ReshapeAnnotation { page, index, points }];
-        if let Some(outlines) = a.get("cutouts") {
+        let edit = if let Some(outlines) = a.get("cutouts") {
             let outlines = outlines.as_array().filter(|l| l.len() <= measure::MAX_POINTS);
             let outlines = outlines.ok_or_else(|| ToolError::InvalidArgs("cutouts must be a list of outlines, each a list of [x,y]".into()))?;
             let cutouts = outlines.iter().map(|o| self.points_on(a, page, Some(o))).collect::<Result<Vec<_>>>()?;
-            edits.push(Edit::SetCutouts { page, index, cutouts });
-        }
-        let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Reshape comment".into(), edits } };
+            Edit::ReshapeArea { page, index, points, cutouts }
+        } else {
+            Edit::ReshapeAnnotation { page, index, points }
+        };
         self.apply_area(a, page, index, edit)
     }
     pub(crate) fn measurement_cutout(&mut self, a: &Args) -> Result<Value> {
@@ -215,16 +237,23 @@ impl Automation {
         let cut_out = a.opt_bool("cut_out")?.unwrap_or(false);
         let deduct = a.opt_bool("deduct")?.unwrap_or(false);
         let style = measure_style(a, Kind::Area)?;
-        let found = doc.room_job(page, at, measure::rooms::Options { gap, single_lines }, None)().found.map_err(failed)?;
+        let mut found = doc.room_job(page, at, measure::rooms::Options { gap, single_lines }, None)().found.map_err(failed)?;
+        choose_parts(a, &mut found)?;
         let reading = found.reading(cut_out, deduct).map_err(failed)?;
         let shown = |ring: &[measure::Point]| ring.iter().map(|p| doc.measurement_to_view(page, *p).map_err(failed)).collect::<Result<Vec<_>>>();
         let room = &found.room;
+        let part = |(i, p): (usize, &measure::rooms::Part)| -> Result<Value> {
+            let holes = p.holes.iter().map(|h| shown(h)).collect::<Result<Vec<_>>>()?;
+            Ok(json!({"part":i.saturating_add(1),"points":shown(&p.outline)?,"holes":holes,"counted":p.counted,"reading":found.part_reading(i)}))
+        };
         let about = json!({
             "points": shown(&room.outline)?,
             "shapes": room.shapes.iter().map(|s| shown(s)).collect::<Result<Vec<_>>>()?,
             "openings": room.openings.iter().map(|o| shown(o)).collect::<Result<Vec<_>>>()?,
             // What may be wrong with it: worth passing on to whoever will use the area.
             "doubts": room.doubts.iter().map(|d| json!({"kind":d,"text":d.to_string()})).collect::<Vec<_>>(),
+            // What along the walls could be floor or wall, and how it is counted.
+            "parts": room.parts.iter().enumerate().map(part).collect::<Result<Vec<_>>>()?,
             "reading": reading,
         });
         if !a.opt_bool("add")?.unwrap_or(false) {

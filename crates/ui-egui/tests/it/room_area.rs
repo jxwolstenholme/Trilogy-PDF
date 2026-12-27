@@ -11,14 +11,19 @@ const PAGE: [f32; 2] = [400.0, 300.0];
 
 /// Two rooms of 100 by 100 points inside walls 6 thick, with a door of 10 between them and a column of 10 in the first.
 fn plan(lines: bool) -> Vec<u8> {
-    let content = "0.5 w 50 50 218 112 re S \
+    sheet(if lines { TWO_ROOMS } else { "" })
+}
+const TWO_ROOMS: &str = "0.5 w 50 50 218 112 re S \
         56 56 m 156 56 l 156 90 l 162 90 l 162 56 l 262 56 l 262 156 l 162 156 l 162 100 l 156 100 l 156 156 l 56 156 l h S \
         80 80 10 10 re S";
+/// One room of 106 by 100 points with a worktop of 40 by 6 along its top wall and a cabinet of 5 by 30 on its right.
+const FURNISHED: &str = "0.5 w 50 50 118 112 re S 56 56 106 100 re S 56 150 40 6 re S 157 70 5 30 re S";
+fn sheet(content: &str) -> Vec<u8> {
     Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
         .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents 4 0 R >>", PAGE[0], PAGE[1]))
-        .stream("", if lines { content } else { "" })
+        .stream("", content)
         .build()
 }
 
@@ -155,6 +160,56 @@ fn an_edit_to_the_page_drops_the_outline_found_before_it() {
     assert!(h.query_by_label("Add room area").is_none());
 }
 
+#[test]
+fn what_could_be_floor_or_wall_is_shown_and_counted_as_the_person_says() {
+    let mut h = harness(sheet(FURNISHED), true);
+    click(&mut h, 110.0, 100.0);
+    assert!(shows(&h, "The shaded parts could be floor or wall"));
+    assert!(shows(&h, "106.00 m²") && shows(&h, "2. Counted as floor: 2.40 m²") && shows(&h, "1. Counted as floor: 1.50 m²"));
+    // A click on a part of the drawing.
+    click(&mut h, 70.0, 153.0);
+    assert!(shows(&h, "103.60 m²") && shows(&h, "2. Left out: 2.40 m²"));
+    assert!(saved(&h).is_empty(), "a click on a part doesn't add the room");
+    // From the keyboard: the other, and the first back again.
+    for (name, area) in [("1. Counted as floor: 1.50 m²", "102.10 m²"), ("2. Left out: 2.40 m²", "104.50 m²")] {
+        h.get_by_label(name).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(4);
+        assert!(shows(&h, area), "{name}");
+    }
+    click(&mut h, 110.0, 100.0);
+    assert!((saved(&h)[0].reading.value - 104.5).abs() < 0.01);
+    // The next search starts from how it is found again.
+    click(&mut h, 110.0, 100.0);
+    assert!(shows(&h, "106.00 m²"));
+}
+
+#[test]
+fn a_volume_dragged_across_itself_is_put_back() {
+    let mut h = harness(plan(true), true);
+    let id = h.state().active_ids().unwrap().1;
+    let points = vec![[56.0, 56.0], [156.0, 56.0], [156.0, 156.0], [56.0, 156.0]];
+    let volume = pdfcraft_engine::measure::NewMeasurement {
+        page: 0,
+        kind: Kind::Volume,
+        points,
+        scale: Scale::new(0.1, "m", 2).unwrap(),
+        style: pdfcraft_engine::Style::default(),
+        label: String::new(),
+        author: String::new(),
+        extras: pdfcraft_engine::measure::Extras { depth: Some(2.0), ..Default::default() },
+    };
+    h.state_mut().session.apply(id, Edit::AddMeasurement(volume)).unwrap();
+    h.state_mut().quick_tool = QuickTool::Select;
+    let before = saved(&h);
+    h.state_mut().views[0].session.comments.select_only((0, before[0].index));
+    h.run_steps(4);
+    drag(&mut h, [56.0, 56.0], [146.0, 176.0]);
+    assert_eq!(saved(&h), before);
+    assert!(shows(&h, "would cross"), "it says why");
+}
+
 /// Drag from one point of the drawing to another with the Select tool.
 fn drag(h: &mut Harness<'static, PdfCraftApp>, from: [f32; 2], to: [f32; 2]) {
     let r = h.state().views[0].page_screen_rect(0).expect("page on screen");
@@ -202,6 +257,11 @@ fn an_area_is_put_right_by_dragging_its_corners() {
     let cut = saved(&h);
     assert_eq!(cut[0].points, after[0].points);
     assert!(cut[0].reading.value < after[0].reading.value - 1.0, "{:?}", cut[0].reading);
+
+    // Across the other side of the outline: refused, and the shape is as it was.
+    drag(&mut h, [56.0, 56.0], [150.0, 150.0]);
+    assert_eq!(saved(&h), cut);
+    assert!(shows(&h, "would cross"), "it says why");
 
     assert!(h.execute("edit.undo"));
     h.run_steps(4);

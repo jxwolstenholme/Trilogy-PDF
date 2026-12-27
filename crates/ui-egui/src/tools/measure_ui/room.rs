@@ -13,7 +13,7 @@ use craft::ui::{
     form::Field,
     layout_components::Row,
     notices::Notice,
-    primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
+    primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun, glyph},
     text::NumberField,
 };
 use pdfcraft_engine::{
@@ -33,7 +33,12 @@ struct Ask {
     page: usize,
     at: Point,
     options: Options,
-    generation: u64,
+    drawing: Drawing,
+}
+/// The state of a document and of its layers.
+type Drawing = (u64, u64);
+fn drawing(doc: &Document) -> Drawing {
+    (doc.edit_generation(), doc.layers_shown())
 }
 type Answer = (Ask, RoomSearch);
 
@@ -54,7 +59,7 @@ pub struct RoomState {
     /// The search under way; its answer is dropped when it isn't the one wanted any more.
     running: Option<Ask>,
     /// The lines of a page in a state of the document, from the last search.
-    lines: Option<(usize, u64, Arc<Geometry>)>,
+    lines: Option<(usize, Drawing, Arc<Geometry>)>,
     found: Option<FoundRoom>,
     /// What `MeasureView::reading` was worked out with: cut-outs, deduction.
     read_with: Option<(bool, bool)>,
@@ -123,11 +128,8 @@ fn doubt(d: Doubt) -> &'static str {
         Doubt::LinesInside => {
             tl!("There are lines inside the outline that could be walls. If one of them is a wall, the room is smaller than this.")
         }
-        Doubt::Furniture => tl!(
-            "Something drawn against a wall, such as a worktop, a wardrobe or a bed, was counted as part of the room. If it is a wall, the room is smaller than this."
-        ),
         Doubt::CloseLines => tl!(
-            "Several lines run close together along the walls. The outline follows the innermost, which may be a skirting, a pipe or a cupboard front. If it is, the room is larger than this."
+            "Two lines close together across the room were taken for a wall. If they are pipes, a screen or the front of a row of cubicles, the room is larger than this."
         ),
         Doubt::FreeStanding => tl!("Something that stands on its own was taken for a wall. If it is furniture, the room is larger than this."),
         Doubt::WideOpening => {
@@ -143,23 +145,23 @@ fn ask(state: &mut MeasureView, doc: &Document, page: usize, at: Point) {
     state.error = None;
     let options = Options { gap: state.room.gap, single_lines: state.room.single_lines };
     state.room.last = Some((page, at));
-    state.room.wanted = Some(Ask { page, at, options, generation: doc.edit_generation() });
+    state.room.wanted = Some(Ask { page, at, options, drawing: drawing(doc) });
     advance(state, doc);
 }
 
 /// Take in a finished search, and start the one wanted when nothing is under way.
 pub(super) fn advance(state: &mut MeasureView, doc: &Document) {
-    let generation = doc.edit_generation();
-    // An edit may have changed what the room was found in.
-    if state.room.wanted.is_some_and(|w| w.generation != generation) {
+    let now = drawing(doc);
+    // An edit or a layer switched may have changed what the room was found in.
+    if state.room.wanted.is_some_and(|w| w.drawing != now) {
         state.room.drop_room();
         state.reading = None;
     }
     if let Some(done) = state.room.searches.as_ref().and_then(|queue| queue.try_recv()) {
         let (asked, answer) = done.result;
         state.room.running = None;
-        if let Some(lines) = answer.lines.filter(|_| asked.generation == generation) {
-            state.room.lines = Some((asked.page, generation, lines));
+        if let Some(lines) = answer.lines.filter(|_| asked.drawing == now) {
+            state.room.lines = Some((asked.page, now, lines));
         }
         if state.room.wanted == Some(asked) {
             match answer.found {
@@ -179,7 +181,7 @@ pub(super) fn advance(state: &mut MeasureView, doc: &Document) {
     if let Some(wanted) = state.room.wanted.filter(|_| state.room.found.is_none() && state.room.running.is_none())
         && let Some(queue) = &state.room.searches
     {
-        let lines = state.room.lines.as_ref().filter(|(p, g, _)| (*p, *g) == (wanted.page, generation)).map(|(_, _, l)| l.clone());
+        let lines = state.room.lines.as_ref().filter(|(p, g, _)| (*p, *g) == (wanted.page, now)).map(|(_, _, l)| l.clone());
         let job = doc.room_job(wanted.page, wanted.at, wanted.options, lines);
         queue.submit((), Priority::VISIBLE, move |_cancel| {
             // The queue delivers nothing for a panicked job, so the guard reports the stop.
@@ -203,6 +205,23 @@ pub(super) fn advance(state: &mut MeasureView, doc: &Document) {
     }
 }
 
+/// Count a part of the room shown as floor, or leave it out.
+fn count(state: &mut MeasureView, part: usize, floor: bool) {
+    let Some(found) = &mut state.room.found else { return };
+    state.error = None;
+    if !found.count_part(part, floor) {
+        state.error = Some(tl!("No plain outline is left with that choice. Use the Area tool and click the corners.").into());
+    }
+    state.room.read_with = None;
+}
+
+/// What the part numbered `part` (from 0) measures and how it is counted, in words.
+fn part_words(found: &FoundRoom, part: usize, counted: bool) -> String {
+    let area = found.part_reading(part).map(|r| r.label).unwrap_or_default();
+    let words = if counted { tl!("{n}. Counted as floor: {area}") } else { tl!("{n}. Left out: {area}") };
+    crate::i18n::fmt(words, &[("n", &part.saturating_add(1).to_string()), ("area", &area)])
+}
+
 /// The edit that adds the room shown as an area; the tool is then ready for the next.
 fn accept(state: &mut MeasureView, author: &str) -> Option<Edit> {
     let found = state.room.found.take()?;
@@ -212,14 +231,20 @@ fn accept(state: &mut MeasureView, author: &str) -> Option<Edit> {
 }
 
 impl MeasureTool<'_> {
-    /// A click in the room shown adds it; anywhere else it looks for the room there.
+    /// A click on a doubtful part counts it in or leaves it out, one in the room shown adds it; anywhere else it looks for the
+    /// room there.
     pub(super) fn press_room(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> ToolAction {
         let Some((page, at, _)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
         // The second click of a double click means nothing more than the first.
         if pointer.clicks > 1 {
             return ToolAction::Done;
         }
-        if self.view.room.found().is_some_and(|f| f.page == page && measure::cutouts::contains(&f.room.outline, at)) {
+        let shown = self.view.room.found().filter(|f| f.page == page);
+        let part = shown.and_then(|f| f.room.parts.iter().enumerate().find(|(_, p)| p.contains(at)).map(|(i, p)| (i, !p.counted)));
+        if let Some((part, floor)) = part {
+            count(self.view, part, floor);
+            advance(self.view, self.doc);
+        } else if shown.is_some_and(|f| measure::cutouts::contains(&f.room.outline, at)) {
             self.accept_room();
         } else {
             ask(self.view, self.doc, page, at);
@@ -239,11 +264,30 @@ impl MeasureTool<'_> {
         let (Some(style), Some(found)) = (cx.style(), self.view.room.found()) else { return };
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
+        let colours = &style.tokens.color;
+        let side = draw.width(StrokeWidth::Heavy);
         let screen = |p: &Point| self.pages.to_screen(found.page, self.pages.to_doc(found.page, *p));
         let closed = |ring: &[Point]| ring.iter().chain(ring.first()).filter_map(screen).collect::<Vec<egui::Pos2>>();
+        for (i, part) in found.room.parts.iter().enumerate() {
+            let ring: Vec<egui::Pos2> = part.outline.iter().filter_map(screen).collect();
+            let (tone, solid) = if part.counted { (Tone::Accent, colours.accent.solid) } else { (Tone::Warn, colours.status.warn.solid) };
+            if part.holes.is_empty() {
+                draw.fill(&PaintShape::Polygon(ring.clone()), style.color(solid.faded(0.3)));
+            }
+            for ring in [&part.outline].into_iter().chain(&part.holes) {
+                draw.stroke(&PaintShape::Path(closed(ring)), StrokeWidth::Medium, style.color(solid));
+            }
+            // One that runs all round the room has the room in its middle.
+            let middle = egui::Rect::from_points(&ring).center();
+            let at = if part.holes.is_empty() { middle } else { ring.first().copied().unwrap_or(middle) };
+            let words = part_words(found, i, part.counted);
+            let run = TextRun::new(words).color(style.tone_on_fill(tone)).align(HAlign::Center);
+            let plate = egui::Rect::from_center_size(at, draw.layout(&run, cx.rect.width()).galley.size() + egui::vec2(side, side));
+            draw.fill(&PaintShape::Rect(plate, egui::CornerRadius::ZERO), style.tone_fill(tone));
+            draw.text(plate, &run);
+        }
         let outline = closed(&found.room.outline);
         draw.stroke(&PaintShape::Path(outline.clone()), StrokeWidth::Heavy, accent);
-        let side = draw.width(StrokeWidth::Heavy);
         outline.iter().for_each(|p| draw.fill(&glyph::dot(*p, side), accent));
         if self.view.room.cut_out {
             found.room.shapes.iter().for_each(|s| draw.stroke(&PaintShape::Path(closed(s)), StrokeWidth::Medium, accent));
@@ -263,6 +307,7 @@ impl MeasureTool<'_> {
 pub(super) fn section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, author: &str) -> Option<Edit> {
     advance(state, doc);
     let mut add = false;
+    let mut chosen = None;
     if let Some(found) = state.room.found() {
         let room = &found.room;
         let mut lines = Vec::new();
@@ -276,12 +321,21 @@ pub(super) fn section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document
         // What may be wrong comes before what was done.
         let mut said: Vec<String> = room.doubts.iter().map(|d| doubt(*d).to_owned()).collect();
         said.append(&mut lines);
-        let notice = if room.doubts.is_empty() {
+        let notice = if room.doubts.is_empty() && room.parts.is_empty() {
             Notice::new(Tone::Neutral, tl!("Check the outline, then add it."))
+        } else if room.doubts.is_empty() {
+            Notice::new(Tone::Neutral, tl!("The shaded parts could be floor or wall. Choose which count, then add the area."))
         } else {
             Notice::new(Tone::Warn, tl!("This area may be wrong. Check the outline before you add it."))
         };
         notice.lines(said).show(ui);
+        for (i, part) in room.parts.iter().enumerate() {
+            let mut floor = part.counted;
+            Checkbox::new(Bind::bound(&mut floor)).label(part_words(found, i, part.counted)).show(ui);
+            if floor != part.counted {
+                chosen = Some((i, floor));
+            }
+        }
         Row::new().wrap(true).show(ui, |ui, _| {
             add = Button::new(tl!("Add room area")).enabled(doc.allows_annotation()).show(ui).clicked();
             if Button::new(tl!("Discard outline")).show(ui).clicked() {
@@ -290,6 +344,10 @@ pub(super) fn section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document
         });
     } else if state.room.searching() {
         Notice::new(Tone::Neutral, tl!("Following the walls…")).show(ui);
+    }
+    if let Some((part, floor)) = chosen {
+        count(state, part, floor);
+        advance(state, doc);
     }
     let unit = LengthUnit::from_label(state.unit.trim());
     let metres = unit.map_or(1.0, LengthUnit::metres);

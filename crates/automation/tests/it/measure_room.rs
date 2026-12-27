@@ -9,12 +9,19 @@ fn plan() -> Vec<u8> {
     let content = "0.5 w 50 50 218 112 re S \
         56 56 m 156 56 l 156 90 l 162 90 l 162 56 l 262 56 l 262 156 l 162 156 l 162 110 l 156 110 l 156 156 l 56 156 l h S \
         80 80 10 10 re S";
+    sheets(content, "", "")
+}
+/// Two pages of 400 by 300 points turned a quarter, the first with `content`; `catalog` and `page` go into their dictionaries.
+fn sheets(content: &str, catalog: &str, page: &str) -> Vec<u8> {
     let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
         "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate 90 /Contents 4 0 R >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate 90 /Contents 4 0 R {page} >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] >>".to_owned(),
+        "<< /Type /OCG /Name (Existing) >>".to_owned(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 400 300] /OC 6 0 R /Length {} >>\nstream\n{OLD_WALL}\nendstream", OLD_WALL.len()),
+        "<< /Type /OCMD /OCGs [6 0 R] /P /AllOn >>".to_owned(),
     ];
     let mut pdf = "%PDF-1.7\n".to_owned();
     let mut offsets = Vec::new();
@@ -161,7 +168,8 @@ fn a_measured_area_is_put_right_by_its_corners() {
     ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":1,"points":half}));
     assert!((value(&listed(&mut a)) - 49.0).abs() < 0.01);
 
-    let bow_tie = json!([shown(56.0, 56.0), shown(156.0, 156.0), shown(156.0, 56.0), shown(56.0, 156.0)]);
+    // Its two halves are of different sizes, so there is an area left, and it is nonsense.
+    let bow_tie = json!([shown(56.0, 56.0), shown(156.0, 56.0), shown(80.0, 156.0), shown(156.0, 156.0), shown(56.0, 80.0)]);
     let inside_the_column = json!([shown(82.0, 82.0), shown(88.0, 82.0), shown(88.0, 88.0), shown(82.0, 88.0)]);
     for bad in [json!([]), json!([[1, 1], [2, 2]]), json!([[1, 1], [2, 2], "x"]), json!(7), bow_tie, inside_the_column] {
         assert!(a.call("measure_reshape", &json!({"doc":doc,"page":1,"index":1,"points":bad})).is_err(), "{bad}");
@@ -170,6 +178,55 @@ fn a_measured_area_is_put_right_by_its_corners() {
         assert!(a.call("measure_reshape", &json!({"doc":doc,"page":1,"index":index,"points":half})).is_err());
     }
     assert!((value(&listed(&mut a)) - 49.0).abs() < 0.01, "refused changes change nothing");
+}
+
+/// The words of a call that has to fail.
+fn why(a: &mut Automation, tool: &str, args: Value) -> String {
+    a.call(tool, &args).expect_err("has to be refused").to_string()
+}
+
+#[test]
+fn a_shape_that_crosses_itself_or_leaves_the_page_is_refused_and_nothing_changes() {
+    let dir = workdir("crossed");
+    let (mut a, doc) = open(&dir);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let square = |x: f64, y: f64, s: f64| json!([shown(x, y), shown(x + s, y), shown(x + s, y + s), shown(x, y + s)]);
+    let crossed = json!([shown(56.0, 56.0), shown(156.0, 56.0), shown(80.0, 156.0), shown(156.0, 156.0), shown(56.0, 80.0)]);
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":square(56.0, 56.0, 100.0)}));
+    ok(&mut a, "measure_volume", json!({"doc":doc,"page":1,"depth":2,"points":square(162.0, 56.0, 100.0)}));
+    let holes = json!([square(70.0, 70.0, 10.0), square(90.0, 70.0, 10.0)]);
+    ok(&mut a, "measure_cutout", json!({"doc":doc,"page":1,"index":1,"cutouts":holes}));
+    let all = |a: &mut Automation| ok(a, "measure_list", json!({"doc":doc}));
+    let before = all(&mut a);
+    assert_eq!(before["count"], 2);
+
+    for index in [1, 2] {
+        assert!(why(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":index,"points":crossed})).contains("cross"));
+        assert!(why(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":index,"points":crossed})).contains("cross"));
+        let off = json!([[-500, -500], [-400, -500], [-400, -400]]);
+        assert!(why(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":index,"points":off})).contains("off the page"));
+        for few in [json!([]), json!([shown(60.0, 60.0), shown(90.0, 60.0)])] {
+            assert!(why(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":index,"points":few})).contains("too few points"));
+        }
+    }
+    let same = square(56.0, 56.0, 100.0);
+    for (cutouts, word) in [
+        // Over the edge of the area, over one another, one over itself.
+        (json!([square(50.0, 70.0, 10.0), square(90.0, 70.0, 10.0)]), "edge"),
+        (json!([square(70.0, 70.0, 10.0), square(75.0, 75.0, 10.0)]), "each other"),
+        (json!([crossed, square(90.0, 70.0, 10.0)]), "cross"),
+    ] {
+        let said = why(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":1,"points":same,"cutouts":cutouts}));
+        assert!(said.contains(word), "{said}");
+    }
+    // The outline moved over what is cut out of it.
+    let narrow = json!([shown(56.0, 56.0), shown(75.0, 56.0), shown(75.0, 156.0), shown(56.0, 156.0)]);
+    assert!(why(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":1,"points":narrow})).contains("edge"));
+    assert_eq!(all(&mut a), before);
+    // Both moved together are judged together, whichever way either would have been wrong alone.
+    let away =
+        json!({"doc":doc,"page":1,"index":1,"points":square(170.0, 170.0, 60.0),"cutouts":[square(180.0, 180.0, 10.0), square(200.0, 180.0, 10.0)]});
+    assert!((value(&ok(&mut a, "measure_reshape", away)) - 34.0).abs() < 0.01);
 }
 
 #[test]
@@ -184,4 +241,70 @@ fn what_may_be_wrong_comes_with_the_room() {
     assert!(wide["text"].as_str().unwrap().contains("wider"), "{wide}");
     let seen = ok(&mut a, "measure_room", json!({"doc":doc,"page":1,"at":shown(120.0, 120.0),"gap":2.5}));
     assert!(seen["room"]["doubts"].as_array().unwrap().iter().all(|d| d["kind"] != "wide_opening"), "{seen}");
+}
+
+/// A wall across the middle of the room below.
+const OLD_WALL: &str = "104 56 m 104 156 l S 110 56 m 110 156 l S";
+
+#[test]
+fn lines_on_a_layer_that_is_off_are_no_walls() {
+    let room = "0.5 w 50 50 118 112 re S 56 56 106 100 re S";
+    let layers = "/OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] /OFF [6 0 R] >> >>";
+    let resources = "/Resources << /Properties << /Old 6 0 R /Any 8 0 R >> /XObject << /Fm 7 0 R >> >>";
+    for (what, old) in [
+        ("a block", format!("/OC /Old BDC /Span BMC EMC {OLD_WALL} EMC")),
+        ("a group of layers", format!("/OC /Any BDC {OLD_WALL} EMC")),
+        ("a form", "/Fm Do".to_owned()),
+    ] {
+        let dir = workdir("layers");
+        std::fs::write(dir.join("plan.pdf"), sheets(&format!("{old} {room}"), layers, resources)).unwrap();
+        let (mut a, doc) = open(&dir);
+        ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+        let mut at = |on: bool| {
+            ok(&mut a, "layer_set", json!({"doc":doc,"layer":"Existing","visible":on}));
+            value(&ok(&mut a, "measure_room", json!({"doc":doc,"page":1,"at":shown(80.0, 100.0)}))["room"])
+        };
+        assert!((at(false) - 106.0).abs() < 0.01, "{what} that is off");
+        assert!((at(true) - 48.0).abs() < 0.01, "{what} that is on");
+        assert!((at(false) - 106.0).abs() < 0.01, "{what} that is off again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn the_doubtful_parts_of_a_room_are_listed_and_can_be_left_out() {
+    let dir = workdir("parts");
+    // A worktop along one wall and a cabinet against another.
+    let content = "0.5 w 50 50 118 112 re S 56 56 106 100 re S 56 150 40 6 re S 157 70 5 30 re S";
+    std::fs::write(dir.join("plan.pdf"), sheets(content, "", "")).unwrap();
+    let (mut a, doc) = open(&dir);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let ask = |more: Value| {
+        let mut args = json!({"doc":doc,"page":1,"at":shown(110.0, 100.0)});
+        more.as_object().unwrap().iter().for_each(|(k, v)| args[k] = v.clone());
+        args
+    };
+    let room = ok(&mut a, "measure_room", ask(json!({})))["room"].clone();
+    let parts = room["parts"].as_array().unwrap();
+    assert_eq!(parts.iter().map(|p| (value(p) * 100.0).round() / 100.0).collect::<Vec<_>>(), [1.5, 2.4], "{room}");
+    assert!(parts.iter().all(|p| p["counted"] == true && p["points"].as_array().unwrap().len() == 4));
+    assert!((value(&room) - 106.0).abs() < 0.01);
+    let out = ok(&mut a, "measure_room", ask(json!({"leave_out":[1]})))["room"].clone();
+    assert!((value(&out) - 104.5).abs() < 0.01 && out["parts"][0]["counted"] == false && out["parts"][1]["counted"] == true, "{out}");
+    let added = ok(&mut a, "measure_room", ask(json!({"leave_out":[1, 2],"add":true})));
+    assert!((value(&added["room"]) - 102.1).abs() < 0.01);
+    assert!((value(&ok(&mut a, "measure_list", json!({"doc":doc}))["measurements"][0]) - 102.1).abs() < 0.01);
+    assert!((value(&ok(&mut a, "measure_room", ask(json!({"count_in":[1, 2]})))["room"]) - 106.0).abs() < 0.01);
+    for bad in [
+        json!({"leave_out":[3]}),
+        json!({"leave_out":[0]}),
+        json!({"leave_out":[-1]}),
+        json!({"leave_out":[1.5]}),
+        json!({"leave_out":1}),
+        json!({"count_in":["1"]}),
+        json!({"leave_out":[1],"count_in":[1]}),
+    ] {
+        refused(&mut a, &ask(bad));
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

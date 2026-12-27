@@ -10,11 +10,7 @@ pub enum Doubt {
     #[error("There are lines inside the outline that could be walls. If one of them is a wall, the room is smaller than this.")]
     LinesInside,
     #[error(
-        "Something drawn against a wall, such as a worktop, a wardrobe or a bed, was counted as part of the room. If it is a wall, the room is smaller than this."
-    )]
-    Furniture,
-    #[error(
-        "Several lines run close together along the walls. The outline follows the innermost, which may be a skirting, a pipe or a cupboard front. If it is, the room is larger than this."
+        "Two lines close together across the room were taken for a wall. If they are pipes, a screen or the front of a row of cubicles, the room is larger than this."
     )]
     CloseLines,
     #[error("Something that stands on its own was taken for a wall. If it is furniture, the room is larger than this.")]

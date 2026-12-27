@@ -22,6 +22,7 @@ mod index;
 mod lines;
 mod openings;
 mod outline;
+mod parts;
 mod planar;
 mod steps;
 
@@ -64,8 +65,46 @@ pub struct Room {
     pub openings: Vec<[Point; 2]>,
     /// What may be wrong with it, the same way of being wrong once.
     pub doubts: Vec<Doubt>,
+    /// What along its walls could be floor, with furniture on it, or wall. The outline takes in those counted.
+    pub parts: Vec<Part>,
+}
+
+/// A strip, block or bay beside a room that the lines don't tell for floor or wall.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Part {
+    pub outline: Vec<Point>,
+    /// What its outline goes round without it: the room, for one that runs all along the walls.
+    pub holes: Vec<Vec<Point>>,
+    /// Whether it is counted as floor.
+    pub counted: bool,
+}
+impl Part {
+    /// Its area in square user units.
+    pub fn area(&self) -> f64 {
+        outline::area(&self.outline).abs() - self.holes.iter().map(|h| outline::area(h).abs()).sum::<f64>()
+    }
+    pub fn contains(&self, at: Point) -> bool {
+        cutouts::contains(&self.outline, at) && !self.holes.iter().any(|h| cutouts::contains(h, at))
+    }
 }
 impl Room {
+    /// The room with its parts counted as `counted` says, in their order; those it doesn't name stay as they are. `None`
+    /// when that leaves no plain outline.
+    pub fn choose(&self, counted: &[bool]) -> Option<Self> {
+        let mut parts = self.parts.clone();
+        parts.iter_mut().zip(counted).for_each(|(p, c)| p.counted = *c);
+        if parts == self.parts {
+            return Some(self.clone());
+        }
+        let choices: Vec<parts::Choice<'_>> = parts.iter().map(|p| (p.outline.as_slice(), p.holes.as_slice(), p.counted)).collect();
+        let outline = parts::chosen(&self.outline, &choices, TOUCH)?;
+        if outline.len() > MAX_POINTS {
+            return None;
+        }
+        let edge = |p: &Point| outline.iter().zip(outline.iter().cycle().skip(1)).any(|(a, b)| distance(*p, foot(*p, [*a, *b]).1) <= TOUCH);
+        let shapes = self.shapes.iter().filter(|s| s.iter().all(|p| cutouts::contains(&outline, *p) || edge(p))).cloned().collect();
+        Some(Self { outline, shapes, parts, openings: self.openings.clone(), doubts: self.doubts.clone() })
+    }
     fn doubt(&mut self, doubt: Doubt) {
         if let Err(place) = self.doubts.binary_search(&doubt) {
             self.doubts.insert(place, doubt);
@@ -191,6 +230,7 @@ fn find_within(geometry: &Geometry, click: Point, sheet: [Point; 2], scale: &Sca
         outline: back(found.outline),
         shapes: found.shapes.into_iter().map(back).collect(),
         openings: found.openings.into_iter().map(|o| o.map(user)).collect(),
+        parts: found.parts.into_iter().map(|p| Part { outline: back(p.outline), holes: p.holes.into_iter().map(back).collect(), ..p }).collect(),
         ..found
     })
 }
@@ -241,7 +281,7 @@ struct Closed {
 }
 
 /// The lines round the click, cut up, and what they were cut from.
-struct Part {
+struct Near {
     drawn: Vec<Drawn>,
     plan: Planar,
     whole: bool,
@@ -249,7 +289,7 @@ struct Part {
 
 impl Search {
     fn room(&self, all: &[Drawn]) -> Result<Room, NoRoom> {
-        let mut parts: Vec<Part> = Vec::new();
+        let mut parts: Vec<Near> = Vec::new();
         let mut why = NoRoom::Open;
         let levels: &[Level] = if self.options.single_lines { &[LONE] } else { &[WALL, LONE] };
         for &level in levels {
@@ -261,13 +301,13 @@ impl Search {
                     // Most of the sheet takes as long to look at as all of it.
                     let most = all.iter().filter(|d| clip(d.ends, self.area(reach)).is_some()).count() > all.len() / 2;
                     let reach = if most && all.len() > 50_000 { f64::MAX } else { reach };
-                    parts.push(self.part(all, reach)?);
+                    parts.push(self.near(all, reach)?);
                 }
-                let Some(part) = parts.get(n) else { break };
-                match self.look(part, level) {
+                let Some(near) = parts.get(n) else { break };
+                match self.look(near, level) {
                     Ok(room) => return Ok(room),
                     // It may close further out.
-                    Err(NoRoom::Open) if !part.whole => {}
+                    Err(NoRoom::Open) if !near.whole => {}
                     Err(e @ (NoRoom::OnWall | NoRoom::TooMany)) => return Err(e),
                     Err(e) => {
                         why = e;
@@ -287,7 +327,7 @@ impl Search {
     }
 
     /// The lines up to `reach` from the click.
-    fn part(&self, all: &[Drawn], reach: f64) -> Result<Part, NoRoom> {
+    fn near(&self, all: &[Drawn], reach: f64) -> Result<Near, NoRoom> {
         let area = self.area(reach);
         let whole = area == self.page;
         let mut drawn = Vec::new();
@@ -305,49 +345,81 @@ impl Search {
         let mut plan = Planar::new(&lines, self.eps, &self.steps)?;
         lines::text(&mut plan, self.point);
         lines::carry_on(&mut plan);
-        Ok(Part { drawn, plan, whole })
+        Ok(Near { drawn, plan, whole })
     }
 
-    fn look(&self, part: &Part, level: Level) -> Result<Room, NoRoom> {
+    fn look(&self, near: &Near, level: Level) -> Result<Room, NoRoom> {
         let click = [0.0, 0.0];
         let mut on_line = false;
-        part.plan.index.near([click, click], |i| {
-            let near = distance(click, foot(click, part.plan.piece(i)).1);
-            on_line |= near <= self.eps && part.plan.edges.get(i).is_some_and(|e| e.level >= level);
+        near.plan.index.near([click, click], |i| {
+            let off = distance(click, foot(click, near.plan.piece(i)).1);
+            on_line |= off <= self.eps && near.plan.edges.get(i).is_some_and(|e| e.level >= level);
         });
         if on_line {
             return Err(NoRoom::OnWall);
         }
-        let (mut room, strip) = self.reading(part, level)?;
+        let (mut room, strip) = self.reading(near, level)?;
         if strip {
             return Err(NoRoom::OnWall);
         }
         // With every line for a wall, the room may be a part of this.
         if level == WALL
-            && !room.doubts.contains(&Doubt::Furniture)
-            && let Ok((least, _)) = self.reading(part, LONE)
-            && outline::area(&least.outline).abs() < outline::area(&room.outline).abs() * 0.98
+            && let Ok((least, _)) = self.reading(near, LONE)
+            && self.loses_a_room(&room.outline, &least.outline)
         {
             room.doubt(Doubt::LinesInside);
+        }
+        if level == WALL {
+            self.show_the_rest(near, &mut room);
         }
         Ok(room)
     }
 
+    /// Add what is counted only because its front is a line on its own, which isn't taken for a wall.
+    fn show_the_rest(&self, near: &Near, room: &mut Room) {
+        let plan = &near.plan;
+        let stops = |h: Half| plan.edge(h).level >= LONE;
+        let start = plan.region_at([0.0, 0.0]);
+        let around = parts::Around { plan, stops, outer: Some(&room.outline), start, counted: &[], eps: self.eps, steps: &self.steps };
+        let worth = part_worth(outline::area(&room.outline).abs());
+        let on = |ring: &[Point], p: Point| cutouts::contains(ring, p) || on_ring(ring, p, self.eps * 2.0);
+        for found in around.find().0.into_iter().filter(|p| p.apart) {
+            let part = Part { outline: found.outline, holes: found.holes, counted: true };
+            let inside = part.outline.iter().all(|p| on(&room.outline, *p));
+            if !inside || part.area() <= worth || room.parts.len() >= furniture::MOST {
+                continue;
+            }
+            // Some of it may be known, as the units of a worktop whose first one has a line of its own.
+            let more = |q: &Part| q.counted && q.outline.iter().all(|p| on(&part.outline, *p));
+            let apart = |q: &Part| parts::apart(&part.outline, &q.outline, self.eps, &self.steps);
+            if room.parts.iter().all(|q| more(q) || apart(q)) {
+                room.parts.retain(|q| !more(q));
+                room.parts.push(part);
+            }
+        }
+    }
+
+    /// Whether `least` leaves out of `most` something as large as a room, which is more than furniture does.
+    fn loses_a_room(&self, most: &[Point], least: &[Point]) -> bool {
+        outline::area(least).abs() < outline::area(most).abs() * 0.98
+            && parts::between(most, least, self.eps, &self.steps).iter().any(|ring| parts::roomy(ring))
+    }
+
     /// [`Self::enclosing`] the click, or what it is on if that is a piece of furniture or a column, and whether it is no
     /// more than the inside of a wall.
-    fn reading(&self, part: &Part, level: Level) -> Result<(Room, bool), NoRoom> {
-        let stops = |h: Half| part.plan.edge(h).level >= level;
+    fn reading(&self, near: &Near, level: Level) -> Result<(Room, bool), NoRoom> {
+        let stops = |h: Half| near.plan.edge(h).level >= level;
         let mut without: Option<Vec<bool>> = None;
         for _ in 0..6 {
-            let (mut room, strip) = self.enclosing(part, level, without.as_deref())?;
+            let (mut room, strip) = self.settled(near, level, without.as_deref())?;
             let [low, high] = outline::bounds(&room.outline);
             let (w, h) = (high[0] - low[0], high[1] - low[1]);
             if w.max(h) > lines::FURNITURE {
                 return Ok((room, strip));
             }
             // A room this small has walls round it, which have another face. A column or a table is all there is.
-            let walls = w.min(h) >= 0.5 && furniture::walled(&part.plan, &room.outline, &stops) >= 0.6;
-            let Some(island) = (!walls).then(|| self.small_island(part, level, &room, without.as_deref())).flatten() else {
+            let walls = w.min(h) >= 0.5 && furniture::walled(&near.plan, &room.outline, &stops) >= 0.6;
+            let Some(island) = (!walls).then(|| self.small_island(near, level, &room, without.as_deref())).flatten() else {
                 if !walls && level == WALL || outline::area(&room.outline).abs() < 1.5 {
                     room.doubt(Doubt::Small);
                 }
@@ -360,8 +432,8 @@ impl Search {
 
     /// The vertices of the shape round `room`, which is `without` some already, if it stands free and is no bigger than
     /// furniture.
-    fn small_island(&self, part: &Part, level: Level, room: &Room, without: Option<&[bool]>) -> Option<Vec<bool>> {
-        let plan = &part.plan;
+    fn small_island(&self, near: &Near, level: Level, room: &Room, without: Option<&[bool]>) -> Option<Vec<bool>> {
+        let plan = &near.plan;
         let gone = |v: usize| without.is_some_and(|w| at(w, v));
         let mut groups = plan.connected(|e| e.level >= level);
         let first = room.outline.first()?;
@@ -378,18 +450,80 @@ impl Search {
         Some(on)
     }
 
-    /// The room the lines of `level` and up enclose the click in, and whether it is no more than the inside of a wall.
-    /// Lines between the vertices of `without` don't count.
-    fn enclosing(&self, part: &Part, level: Level, without: Option<&[bool]>) -> Result<(Room, bool), NoRoom> {
-        let plan = &part.plan;
+    /// [`Self::enclosing`], once what stands against the walls is part of the room.
+    fn settled(&self, near: &Near, level: Level, without: Option<&[bool]>) -> Result<(Room, bool), NoRoom> {
+        let found = self.grown(near, level, without, vec![false; near.plan.regions()]);
+        // A basin and a bath are far enough apart for a doorway, and what is between them would be lost.
+        let apart = self.apart(near, level, without);
+        if !apart.contains(&true) {
+            return found;
+        }
+        let (Ok((least, _)), Ok((mut most, strip))) = (&found, self.grown(near, level, without, apart)) else { return found };
+        let size = |room: &Room| outline::area(&room.outline).abs();
+        // More than a corner of the room is another room, behind an opening between two things.
+        if size(&most) < size(least) * 1.005 || size(&most) > (size(least) * 1.5).max(size(least) + 2.0) {
+            return found;
+        }
+        let corners = parts::between(&most.outline, &least.outline, self.eps, &self.steps);
+        let corners = corners.into_iter().map(|outline| Part { outline, holes: Vec::new(), counted: true });
+        let worth = part_worth(size(&most));
+        let known = |p: &Part| most.parts.iter().any(|q| p.outline.iter().all(|c| q.contains(*c) || on_ring(&q.outline, *c, self.eps * 2.0)));
+        let corners: Vec<Part> = corners.filter(|p| p.area() > worth && !known(p)).collect();
+        most.parts.extend(corners);
+        Ok((most, strip))
+    }
+
+    /// The regions of what stands against the walls round all that is reached from the click.
+    fn apart(&self, near: &Near, level: Level, without: Option<&[bool]>) -> Vec<bool> {
+        let plan = &near.plan;
+        let stops = |h: Half| {
+            let e = plan.edge(h);
+            e.level >= level && !without.is_some_and(|w| at(w, e.a as usize))
+        };
+        let mut apart = vec![false; plan.regions()];
+        let around = parts::Around { plan, stops, outer: None, start: plan.region_at([0.0, 0.0]), counted: &[], eps: self.eps, steps: &self.steps };
+        for r in around.find().0.into_iter().filter(|p| p.apart).flat_map(|p| p.regions) {
+            if let Some(slot) = apart.get_mut(r as usize) {
+                *slot = true;
+            }
+        }
+        apart
+    }
+
+    /// [`Self::enclosing`] with the regions `taken` for floor, and those found to be while they add up.
+    fn grown(&self, near: &Near, level: Level, without: Option<&[bool]>, mut taken: Vec<bool>) -> Result<(Room, bool), NoRoom> {
+        let mut best = None;
+        for _ in 0..4 {
+            let (room, strip, more) = match self.enclosing(near, level, without, &taken) {
+                Ok(found) => found,
+                Err(e) => return best.ok_or(e),
+            };
+            best = Some((room, strip));
+            let new: Vec<u32> = more.into_iter().filter(|r| !at(&taken, *r as usize)).collect();
+            if new.is_empty() {
+                break;
+            }
+            new.into_iter().filter_map(|r| taken.get_mut(r as usize).map(|slot| *slot = true)).for_each(drop);
+        }
+        best.ok_or(NoRoom::Unclear)
+    }
+
+    /// The room the lines of `level` and up enclose the click in, whether it is no more than the inside of a wall, and the
+    /// regions beside it that are floor under something. Lines between the vertices of `without` don't count, and the
+    /// regions `taken` are floor.
+    fn enclosing(&self, near: &Near, level: Level, without: Option<&[bool]>, taken: &[bool]) -> Result<(Room, bool, Vec<u32>), NoRoom> {
+        let plan = &near.plan;
         let single = level < WALL;
         let stops = |h: Half| {
             let e = plan.edge(h);
             e.level >= level && !without.is_some_and(|w| at(w, e.a as usize))
         };
         // Everything reached without crossing a wall.
-        let mut inside = flood(plan, plan.region_at([0.0, 0.0]), |h| !stops(h));
-        let counted = if single { Vec::new() } else { furniture::count_in(plan, &mut inside, &stops) };
+        let start = plan.region_at([0.0, 0.0]);
+        let mut inside = flood(plan, start, |h| !stops(h));
+        inside.iter_mut().zip(taken).for_each(|(slot, taken)| *slot |= taken);
+        let mut counted = if single { vec![false; plan.regions()] } else { furniture::count_in(plan, &mut inside, &stops) };
+        counted.iter_mut().zip(taken).for_each(|(slot, taken)| *slot |= taken);
         let side = |list: &[bool], h: Half| at(list, plan.region(h) as usize);
         let walls: Vec<Line> = plan
             .edges
@@ -418,8 +552,8 @@ impl Search {
             if found.is_err() {
                 found = least;
                 doubts.push(Doubt::FreeStanding);
-            } else if let (Some(size), Some(least)) = (size(&found), size(&least))
-                && least < size * 0.99
+            } else if let (Ok(most), Ok(least)) = (&found, &least)
+                && self.loses_a_room(&most.outer, &least.outer)
                 && all.iter().any(|c| c.trust == Trust::Doubtful && c.narrow < 0.45)
             {
                 doubts.push(Doubt::LinesInside);
@@ -444,7 +578,7 @@ impl Search {
         }
         let Closed { outer, holes, openings } = found;
         self.within_sheet(&outer, &holes, single)?;
-        let (outer, deep) = self.without_recesses(part, outer, single);
+        let (outer, deep, niches) = self.without_recesses(near, outer, single);
         if deep {
             doubts.push(Doubt::WideOpening);
         }
@@ -456,29 +590,36 @@ impl Search {
         let around: f64 = outer.iter().zip(outer.iter().cycle().skip(1)).map(|(a, b)| distance(*a, *b)).sum();
         // A strip as thin as a wall and much longer than wide.
         let strip = 2.0 * size / around < 0.35 && around * around > 40.0 * size;
-        let shapes = self.shapes(part, &outer, holes);
-        let stands_in = |r: &u32| {
-            let ring = plan.loops(*r).first().map(|h| plan.ring(*h)).unwrap_or_default();
-            let n = ring.len().max(1) as f64;
-            let middle = ring.iter().fold([0.0; 2], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n]);
-            cutouts::contains(&outer, middle)
+        let islands: Vec<[Point; 2]> = holes.iter().map(|h| outline::bounds(h)).filter(|b| large(*b)).collect();
+        let shapes = self.shapes(near, &outer, holes);
+        // Walls that stand in the room with rooms of their own inside, as round a lift and stairs.
+        let known = |[low, high]: [Point; 2]| {
+            let most = (high[0] - low[0]) * (high[1] - low[1]);
+            shapes.iter().any(|s| {
+                outline::area(s).abs() > most * 0.5
+                    && s.iter().all(|p| (0..2).all(|k| (at(&low, k) - TOUCH..=at(&high, k) + TOUCH).contains(&at(p, k))))
+            })
         };
-        if (0..counted.len() as u32).filter(|r| at(&counted, *r as usize)).any(|r| stands_in(&r)) {
-            doubts.push(Doubt::Furniture);
+        if !single && islands.into_iter().any(|b| !known(b)) {
+            doubts.push(Doubt::LinesInside);
+        }
+        let around = parts::Around { plan, stops: &stops, outer: Some(&outer), start, counted: &counted, eps: self.eps, steps: &self.steps };
+        let (parts, thin) = around.find();
+        let more = parts.iter().filter(|p| p.counted).flat_map(|p| p.regions.iter().copied()).collect();
+        let worth = part_worth(size);
+        let mut parts: Vec<Part> =
+            parts.into_iter().map(|p| Part { outline: p.outline, holes: p.holes, counted: p.counted }).filter(|p| p.area() > worth).collect();
+        // A doorway whose wall has lines drawn on through it looks the same as a niche.
+        parts.extend(niches.into_iter().map(|outline| Part { outline, holes: Vec::new(), counted: true }).filter(|p| p.area() > worth));
+        if thin {
+            doubts.push(Doubt::CloseLines);
         }
         if single {
             doubts.push(Doubt::SingleLines);
-        } else {
-            if self.crossed(part, &outer, &shapes) {
-                doubts.push(Doubt::LinesInside);
-            }
-            if furniture::layered(plan, &outer, &stops) {
-                doubts.push(Doubt::CloseLines);
-            }
         }
-        let mut room = Room { outline: outer, shapes, openings, doubts: Vec::new() };
+        let mut room = Room { outline: outer, shapes, openings, doubts: Vec::new(), parts };
         doubts.into_iter().for_each(|d| room.doubt(d));
-        Ok((room, strip))
+        Ok((room, strip, more))
     }
 
     /// The outline round the click with `closures` added to the walls.
@@ -575,8 +716,9 @@ impl Search {
 
     /// The outline run straight across the recesses in which a window or a door threshold is drawn, and whether there is one
     /// that may be an opening but is too wide to close.
-    fn without_recesses(&self, part: &Part, mut ring: Vec<Point>, single: bool) -> (Vec<Point>, bool) {
+    fn without_recesses(&self, near: &Near, mut ring: Vec<Point>, single: bool) -> (Vec<Point>, bool, Vec<Vec<Point>>) {
         let mut wide = false;
+        let mut niches: Vec<Vec<Point>> = Vec::new();
         let mut i = 0;
         while i < ring.len() && ring.len() >= 6 {
             let n = ring.len();
@@ -593,8 +735,13 @@ impl Search {
                 && (deep - deeper).abs() < 0.03
                 && dot(sub(b, a), ahead).abs() < 0.05
                 && dot(sub(c, d), ahead).abs() < 0.05;
-            let back = if recess { self.behind(part, [b, c], normal, deep, single) } else { Back::Wall };
+            let back = if recess { self.behind(near, [b, c], normal, deep, single) } else { Back::Wall };
             wide |= back == Back::TooWide;
+            let broad = distance(b, c);
+            if recess && back == Back::Wall && !single && deep <= lines::WALL_USUAL && (0.6..=self.options.gap).contains(&broad) && niches.len() < 100
+            {
+                niches.push(vec![a, b, c, d]);
+            }
             if back == Back::Opening {
                 for k in [(i + 2) % n, (i + 3) % n] {
                     if let Some(point) = ring.get_mut(k) {
@@ -608,24 +755,26 @@ impl Search {
                 i += 1;
             }
         }
-        (ring, wide)
+        (ring, wide, niches)
     }
 
     /// What the back of a recess is. A window or a threshold has more lines of the same length behind it, or, when it is no
     /// wider than an opening, nothing.
-    fn behind(&self, part: &Part, [b, c]: Piece, outwards: Point, deep: f64, single: bool) -> Back {
+    fn behind(&self, near: &Near, [b, c]: Piece, outwards: Point, deep: f64, single: bool) -> Back {
         let wide = distance(b, c);
         let middle = [(b[0] + c[0]) * 0.5, (b[1] + c[1]) * 0.5];
         let reach = lines::WALL_MOST.max(deep);
         let to = [middle[0] + outwards[0] * reach, middle[1] + outwards[1] * reach];
         let mut behind = false;
         let mut same = false;
-        part.plan.index.near([middle, to], |i| {
-            let e = at(&part.plan.edges, i);
+        // Sliding panes: short of the opening each, together as wide.
+        let mut panes: Vec<(f64, f64, f64)> = Vec::new();
+        near.plan.index.near([middle, to], |i| {
+            let e = at(&near.plan.edges, i);
             if e.level == NEVER {
                 return;
             }
-            let piece = part.plan.piece(i);
+            let piece = near.plan.piece(i);
             let run = sub(piece[1], piece[0]);
             let (s, t) = (cross(outwards, sub(piece[0], middle)), cross(outwards, sub(piece[1], middle)));
             if (s > 0.0) == (t > 0.0) {
@@ -636,12 +785,21 @@ impl Search {
                 behind = true;
             }
         });
-        for d in &part.drawn {
+        for d in &near.drawn {
             let off = d.ends.map(|p| dot(outwards, sub(p, middle)));
             let side = d.ends.map(|p| cross(outwards, sub(p, middle)).abs());
             let level = (off[0] - off[1]).abs() < 0.01 && off[0] > (self.eps * 2.0).max(0.004) && off[0] <= 0.5;
             same |= level && side.iter().all(|s| (s - wide * 0.5).abs() < 0.03) && !d.look.dashed;
+            let along = d.ends.map(|p| cross(outwards, sub(p, middle)));
+            let (from, to) = (along[0].min(along[1]), along[0].max(along[1]));
+            if level && !d.look.dashed && from > -wide * 0.5 - 0.03 && to < wide * 0.5 + 0.03 && to - from > 0.3 && panes.len() < 64 {
+                panes.push((from, to, off[0]));
+            }
         }
+        panes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let reached = panes.iter().fold(-wide * 0.5, |reached, p| if p.0 <= reached + 0.03 { reached.max(p.1) } else { reached });
+        let apart = panes.iter().any(|p| panes.iter().any(|q| (p.2 - q.2).abs() > 0.01 && (p.0 - q.0).abs() > 0.3));
+        same |= apart && reached >= wide * 0.5 - 0.03;
         if same || !behind && !single && wide <= self.options.gap {
             Back::Opening
         } else if !behind && !single {
@@ -665,10 +823,10 @@ impl Search {
     }
 
     /// The closed shapes inside the room that may be cut out of it.
-    fn shapes(&self, part: &Part, outer: &[Point], holes: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
+    fn shapes(&self, near: &Near, outer: &[Point], holes: Vec<Vec<Point>>) -> Vec<Vec<Point>> {
         let size = outline::area(outer).abs();
         let mut found: Vec<Vec<Point>> = holes;
-        found.extend(closed_paths(&part.drawn, self.eps));
+        found.extend(closed_paths(&near.drawn, self.eps));
         let [low, high] = outline::bounds(outer);
         let mut shapes: Vec<(f64, Vec<Point>)> = found
             .into_iter()
@@ -677,7 +835,7 @@ impl Search {
                 l[0] >= low[0] && l[1] >= low[1] && h[0] <= high[0] && h[1] <= high[1]
             })
             .map(|ring| outline::straighten(&ring, self.eps))
-            .filter(|ring| ring.len() > 2 && ring.len() <= MAX_POINTS / 4 && outline::plain_shape(ring) && !self.is_text(part, ring))
+            .filter(|ring| ring.len() > 2 && ring.len() <= MAX_POINTS / 4 && outline::plain_shape(ring) && !self.is_text(near, ring))
             .map(|ring| (outline::area(&ring).abs(), ring))
             .filter(|(area, ring)| *area <= size * 0.6 && ring.iter().all(|p| cutouts::contains(outer, *p)) && !outline::crosses_itself(ring))
             .collect();
@@ -700,39 +858,32 @@ impl Search {
     }
 
     /// Whether what is drawn at a corner of `ring` was told to be text, a door or a pattern.
-    fn is_text(&self, part: &Part, ring: &[Point]) -> bool {
+    fn is_text(&self, near: &Near, ring: &[Point]) -> bool {
         let Some(&corner) = ring.first() else { return true };
         let mut any = false;
         let mut all = true;
-        part.plan.index.near([corner, corner], |i| {
-            if distance(corner, foot(corner, part.plan.piece(i)).1) <= self.eps * 2.0 {
+        near.plan.index.near([corner, corner], |i| {
+            if distance(corner, foot(corner, near.plan.piece(i)).1) <= self.eps * 2.0 {
                 any = true;
-                all &= at(&part.plan.edges, i).level == NEVER;
+                all &= at(&near.plan.edges, i).level == NEVER;
             }
         });
         any && all
     }
+}
 
-    /// Whether single lines of some length run through the room.
-    fn crossed(&self, part: &Part, outer: &[Point], shapes: &[Vec<Point>]) -> bool {
-        let long: f64 = part
-            .plan
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.level == LONE)
-            .map(|(i, _)| part.plan.piece(i))
-            .filter(|[a, b]| {
-                let middle = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-                let edge = |ring: &[Point]| {
-                    ring.iter().zip(ring.iter().cycle().skip(1)).any(|(p, q)| distance(middle, foot(middle, [*p, *q]).1) < self.eps * 2.0)
-                };
-                cutouts::contains(outer, middle) && !edge(outer) && !shapes.iter().any(|s| cutouts::contains(s, middle) || edge(s))
-            })
-            .map(|[a, b]| distance(a, b))
-            .sum();
-        long > 1.5
-    }
+/// Whether what is within `low` to `high` is larger than furniture.
+fn large([low, high]: [Point; 2]) -> bool {
+    let (w, h) = (high[0] - low[0], high[1] - low[1]);
+    w.max(h) > lines::FURNITURE && w.min(h) > 1.5
+}
+
+/// The smallest part of a room of `size` square metres worth asking about.
+fn part_worth(size: f64) -> f64 {
+    size * 0.001 + 0.02
+}
+fn on_ring(ring: &[Point], p: Point, within: f64) -> bool {
+    ring.iter().zip(ring.iter().cycle().skip(1)).any(|(a, b)| distance(p, foot(p, [*a, *b]).1) <= within)
 }
 
 /// The regions reached from `from` over the edges `passes` allows.
