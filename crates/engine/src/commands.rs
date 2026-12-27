@@ -208,6 +208,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("measure.diameter", "Measure diameter", None, None, Annotate, "ruler"),
     c("measure.calibrate", "Calibrate drawing scale", None, None, Annotate, "ruler"),
     c("measure.rescale", "Recalculate measurements", None, None, Annotate, "ruler"),
+    c("measure.suggest_scales", "Suggest scales from title blocks…", None, None, Annotate, "ruler"),
     c("measure.scale", "Set measurement scale", None, None, Annotate, "ruler"),
     c("measure.info", "Measurement information", None, None, Document, "ruler"),
     c("measure.snap", "Measurement snapping", None, None, Document, "ruler"),

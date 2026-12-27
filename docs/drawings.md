@@ -17,6 +17,20 @@ Every page keeps its own scale. In a bundled set, go to a page and set its scale
 
 A single sheet with details at different scales can have a scale for each part: see **More scale options**. If you correct a scale after measuring, tick **Correct existing measurements too**.
 
+### Read the scales from the title blocks
+
+**Suggest scales from title blocks…** reads the scale each sheet states and lists it for you to check. Nothing is set until you choose **Set scales**.
+
+- **Pages**: leave it blank for all pages, or type some, such as `1-4, 7`.
+- **What the sheet says** shows the words the scale came from. If the sheet says `1:100 @ A1` and the page is A3, the list offers 1:200 and says why.
+- Tick the pages you want. A page that already has a scale starts unticked, and ticking it replaces that scale on the whole page.
+- Existing measurements keep their values unless you tick **Correct existing measurements too**.
+- All the pages are set as one step, so one **Undo** takes them all back.
+
+Some sheets get no suggestion, with the reason: "NTS" anywhere on the sheet, "As shown", "Varies", several scales, or a paper size that does not match the page. Set those by hand. A scan has no text to read, so choose **Recognize text…** first.
+
+It reads scales written as a ratio, such as `1:100` or `1/100`, and A sizes from A0 to A6. It does not read imperial scales (`1/4" = 1'-0"`) or scale bars. If the sheet gives no paper size, the scale is offered with a warning, because it is wrong on a reduced print.
+
 Always check one printed dimension before you rely on the results.
 
 ## Measure
@@ -71,4 +85,4 @@ To compare the words in two documents instead, use **Compare files › Select fi
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).

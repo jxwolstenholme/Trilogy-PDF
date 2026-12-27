@@ -53,6 +53,14 @@ at JPEG quality 85 and keeps lossless graphics and masked images at their origin
 and samples. The tool writes the destination only when the output is smaller and leaves the
 open document unchanged.
 
+## Drawing scales from title blocks
+
+`measure_scale_suggest` reads the scale each page states and changes nothing. A page has either a
+`suggestion` or a `reason` for having none; `needs_recognition` marks scans. `measure_scale_apply`
+sets the ones you accept in one undo step, refuses pages that already have a scale unless
+`replace` is true, and leaves measurements alone unless `rescale` is true. Check one printed
+dimension on each page first. See [Working with drawings](../../docs/drawings.md).
+
 ## Text search and cache limits
 
 `text_word_count` counts the current snapshot without filling the text cache. It returns totals
