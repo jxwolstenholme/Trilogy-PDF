@@ -4,7 +4,7 @@
 
 <h1 align="center">Trilogy PDF</h1>
 
-<p align="center">Mark up, measure and compare construction drawings, and do everyday PDF work, in one desktop app for Windows and macOS.</p>
+<p align="center">Mark up, measure and compare construction drawings, and do everyday PDF work, in one desktop app for Windows.</p>
 
 - **Markup tools**: revision clouds, callouts, text, arrows, lines, boxes, ovals, highlighter, pen and stamps. Keep the ones you use as a tool set and share the set with the team as a file.
 - **Measuring**: length, route, area, rectangle, volume, count, angle, radius and diameter, with openings deducted from areas and totals by layer. Export to CSV.
@@ -25,9 +25,8 @@ Get the installer from the [Releases page](https://github.com/jxwolstenholme/Tri
 |---|---|
 | Windows | `trilogy-pdf-<version>-windows-x64.msi`; it installs for you alone without administrator rights, or for everyone |
 | Windows, nothing installed | `trilogy-pdf-<version>-windows-x64-portable.zip`; unpack it and run `trilogy-pdf.exe` |
-| Mac | `trilogy-pdf-<version>-macos-universal.dmg` |
 
-The builds are not code-signed yet. Windows shows "Windows protected your PC": choose **More info**, then **Run anyway**. On a Mac, try to open the app once, then allow it in **System Settings › Privacy & Security**. A signing certificate removes both warnings; `packaging/windows/sign.ps1` and `packaging/macos/package.sh` say which settings they read.
+The builds are not code-signed yet. Windows shows "Windows protected your PC": choose **More info**, then **Run anyway**. A signing certificate removes the warning; `packaging/windows/sign.ps1` says which settings it reads.
 
 To roll it out without prompts: `msiexec /i "trilogy-pdf-<version>-windows-x64.msi" /qn /norestart`, with `ALLUSERS=1` from an administrator account to install for everyone. `INSTALLDESKTOPSHORTCUT=0`, `INSTALLPDFCONTEXTMENU=0` and `INSTALLIMAGECONTEXTMENU=0` leave out the desktop shortcut and the right-click menus.
 
@@ -36,7 +35,7 @@ To roll it out without prompts: `msiexec /i "trilogy-pdf-<version>-windows-x64.m
 1. Run `cargo xtask version set 1.0.1` (with the new number) and commit the result to `main`.
 2. On GitHub, choose **Releases › Draft a new release**, create a tag with the same number, such as `v1.0.1`, on `main`, and publish. Pushing the tag with git works too.
 
-The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour and a half. **Help › Check for updates** in the app looks there.
+The *Trilogy PDF* workflow checks the code, builds the installers and adds them to the release, which takes about an hour. **Help › Check for updates** in the app looks there.
 
 The app also looks by itself, once a day, when it starts or while it stays open. When there is a newer version and its installer is ready, it shows **Update available**: **Download** fetches the installer in the browser, and opening it with Trilogy PDF closed updates the copy in place. **Later** asks again the next day. The app asks only this repository's releases and sends nothing about you or your files. Turn it off in **Preferences** if you prefer. The check needs this repository to stay public.
 
