@@ -6,6 +6,7 @@ use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Selection, Value};
 use craft::host::{PickRequest, Picked};
@@ -22,7 +23,9 @@ use craft::ui::pickers::Select;
 use craft::ui::table::Table;
 use egui::Ui;
 use pdfcraft_engine::EditError;
-use pdfcraft_engine::sheet_sets::{DrawingSet, Pairing, PairingRow, RowFlag, SetFile, SetsJob, SetsOptions, SetsOutcome, SheetStatus, read_set};
+use pdfcraft_engine::sheet_sets::{
+    Doubt, DrawingSet, NumberSource, Pairing, PairingRow, RowFlag, SetFile, SetsJob, SetsOptions, SetsOutcome, SheetStatus, read_set, same_files,
+};
 
 use super::job_count::JobCount;
 use super::overlay_ui::COLOURS;
@@ -45,6 +48,8 @@ pub(crate) enum Finished {
 pub(crate) struct SetsRun {
     progress: Arc<JobCount>,
     comparing: bool,
+    /// Whether the new set is being read, after the old one.
+    reading_new: Arc<AtomicBool>,
 }
 
 /// A file picked for a set. A path is read on the job's thread, since a set can be a hundred large files.
@@ -182,17 +187,70 @@ fn sheet_name(set: &DrawingSet, at: usize) -> String {
     }
 }
 
+/// Where a sheet's number was read.
+fn source_name(source: NumberSource) -> &'static str {
+    match source {
+        NumberSource::TitleBlock => tl!("Title block"),
+        NumberSource::PageLabel => tl!("Page label"),
+        NumberSource::Bookmark => tl!("Bookmark"),
+        NumberSource::FileName => tl!("File name"),
+    }
+}
+
+/// Where the numbers of a row's sheets were read: once when both were read in the same place.
+fn sources(sets: &Sets, row: &PairingRow) -> String {
+    let of = |set: &DrawingSet, i: Option<usize>| i.and_then(|i| set.sheets.get(i)?.number.as_ref()).map(|n| source_name(n.source));
+    match (of(&sets[0], row.old), of(&sets[1], row.new)) {
+        (Some(old), Some(new)) if old != new => format!("{old} / {new}"),
+        (Some(one), _) | (None, Some(one)) => one.to_owned(),
+        (None, None) => tl!("Not found").to_owned(),
+    }
+}
+
+/// Why a number may be wrong.
+fn why(doubt: &Doubt) -> String {
+    let with = |text: &'static str, other: &str| crate::i18n::fmt(text, &[("number", other)]);
+    match doubt {
+        Doubt::Unfinished => tl!("the number may be cut short").to_owned(),
+        Doubt::Weak => tl!("may be a level, revision or project number").to_owned(),
+        Doubt::Named(NumberSource::FileName, other) => with(tl!("the file name says {number}"), other),
+        Doubt::Named(NumberSource::Bookmark, other) => with(tl!("the bookmark says {number}"), other),
+        Doubt::Named(_, other) => with(tl!("the page label says {number}"), other),
+        Doubt::Rival(other) => with(tl!("the title block gives {number} too"), other),
+    }
+}
+
 /// What a row's last column says.
-fn remark(pairing: &Pairing, at: usize, row: &PairingRow) -> &'static str {
-    match (row.include, pairing.flag(at), key(row)) {
+fn remark(sets: &Sets, pairing: &Pairing, at: usize, row: &PairingRow) -> String {
+    let doubt = || {
+        let of = |set: &DrawingSet, i: Option<usize>| set.sheets.get(i?)?.number.as_ref()?.doubt.as_ref().map(why);
+        let why = of(&sets[0], row.old).or_else(|| of(&sets[1], row.new)).unwrap_or_default();
+        crate::i18n::fmt(tl!("Check: {why}"), &[("why", &why)])
+    };
+    let kin = |set: &DrawingSet| {
+        let number = &set.sheets.get(pairing.kin(at)?)?.number.as_ref()?.number;
+        Some(crate::i18n::fmt(tl!("May be {number} with another revision"), &[("number", number)]))
+    };
+    let said = match (row.include, pairing.flag(at), key(row)) {
         (false, ..) => tl!("Left out"),
         (_, Some(RowFlag::SameNumber), _) => tl!("More than one sheet has this number: choose its match"),
         (_, Some(RowFlag::NoNumber), _) => tl!("No drawing number found: choose its match"),
-        (_, None, (Some(_), None)) => tl!("Only in the old set"),
-        (_, None, (None, _)) => tl!("Only in the new set"),
+        (_, Some(RowFlag::Doubtful), _) => return doubt(),
+        (_, None, (Some(_), None)) => return kin(&sets[1]).unwrap_or_else(|| tl!("Only in the old set").to_owned()),
+        (_, None, (None, _)) => return kin(&sets[0]).unwrap_or_else(|| tl!("Only in the new set").to_owned()),
         _ if pairing.differs(row) => tl!("Matched by you: the numbers differ"),
+        _ if row.settled => tl!("Confirmed by you"),
         _ => tl!("Will be compared"),
-    }
+    };
+    said.to_owned()
+}
+
+/// The rows' places in the order the list shows them: those that need a person first. They stay there once settled, so
+/// that a row doesn't jump away from under the hand.
+fn shown_order(pairing: &Pairing) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..pairing.rows().len()).collect();
+    order.sort_by_key(|at| pairing.rows().get(*at).is_none_or(|row| pairing.flagged(row).is_none()));
+    order
 }
 
 /// Gives the sheets of row `at` the partner chosen in the list of set `side` (0 the older), or none. What row to
@@ -207,7 +265,8 @@ fn choose(pairing: &mut Pairing, at: usize, side: usize, sheet: Option<usize>) -
     done.then_some((old, new))
 }
 
-struct Rows<'a>(&'a [PairingRow], &'a [String]);
+/// The rows as the list shows them, each with its name.
+struct Rows<'a>(&'a [(usize, PairingRow)], &'a [String]);
 
 impl DisplayOrder<RowKey> for Rows<'_> {
     fn len(&self) -> usize {
@@ -215,11 +274,11 @@ impl DisplayOrder<RowKey> for Rows<'_> {
     }
 
     fn key(&self, at: usize) -> RowKey {
-        self.0.get(at).map(key).unwrap_or_default()
+        self.0.get(at).map(|(_, row)| key(row)).unwrap_or_default()
     }
 
     fn index_of(&self, wanted: &RowKey) -> Option<usize> {
-        self.0.iter().position(|row| key(row) == *wanted)
+        self.0.iter().position(|(_, row)| key(row) == *wanted)
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
@@ -231,13 +290,13 @@ impl ItemSource<RowKey> for Rows<'_> {}
 
 const OLD: ColumnKey = ColumnKey::new("old");
 const NEW: ColumnKey = ColumnKey::new("new");
+const SOURCE: ColumnKey = ColumnKey::new("source");
 const REMARK: ColumnKey = ColumnKey::new("remark");
 
 impl CheckPairs {
     fn new(sets: Sets, options: SetsOptions) -> Self {
         let pairing = Pairing::of(&sets[0].numbers(), &sets[1].numbers());
-        // The first row that needs a person, else the first.
-        let first = (0..pairing.rows().len()).find(|i| pairing.flag(*i).is_some()).unwrap_or(0);
+        let first = shown_order(&pairing).first().copied().unwrap_or(0);
         let selection = pairing.rows().get(first).map(|r| Selection::single(key(r))).unwrap_or_default();
         Self { id: dialog_id("overlay-sets-pairs"), sets, options, pairing, selection }
     }
@@ -262,7 +321,7 @@ impl StackDialog for CheckPairs {
             .ok_label(tl!("Compare"))
             .ok_enabled(any)
             .ok_reason(tl!("Every sheet is left out"))
-            .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(1000.0, 680.0))))
+            .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(1160.0, 720.0))))
             .show(ui, |ui, _, pairing| {
                 body(ui, sets, pairing, selection);
                 true
@@ -292,6 +351,14 @@ fn overview(ui: &mut Ui, sets: &Sets, pairing: &Pairing) {
         ],
     );
     Text::new(said).show(ui);
+    if (0..rows.len()).any(|i| pairing.flag(i).is_some()) {
+        Text::new(tl!("The lines to check come first. They are not compared until you match or confirm them.")).show(ui);
+    }
+    let same = same_files(&sets[0], &sets[1]);
+    if let Some(first) = same.first() {
+        let text = tl!("Warning: {name} is the same file in both sets. Check that you chose the right files.");
+        Text::new(crate::i18n::fmt(text, &[("name", first)])).show(ui);
+    }
     let unread: Vec<String> = sets.iter().flat_map(|s| &s.unreadable).map(|(name, why)| format!("{name} ({why})")).collect();
     if !unread.is_empty() {
         let mut names = unread.iter().take(NAMED_FILES).cloned().collect::<Vec<_>>().join(", ");
@@ -305,7 +372,7 @@ fn overview(ui: &mut Ui, sets: &Sets, pairing: &Pairing) {
 fn body(ui: &mut Ui, sets: &Sets, pairing: &mut Pairing, selection: &mut Selection<RowKey>) {
     overview(ui, sets, pairing);
     let chosen = selection.items.first().and_then(|k| pairing.rows().iter().position(|r| key(r) == *k));
-    let row = chosen.and_then(|at| pairing.rows().get(at)).copied().unwrap_or(PairingRow { old: None, new: None, include: true });
+    let row = chosen.and_then(|at| pairing.rows().get(at)).copied().unwrap_or(PairingRow { old: None, new: None, include: true, settled: false });
     // The row's two sheets, each a list to choose another from; a sheet on its own is only given a partner.
     let mut changed = None;
     let lists = [(tl!("Old sheet:"), row.old, row.new), (tl!("New sheet:"), row.new, row.old)];
@@ -323,20 +390,37 @@ fn body(ui: &mut Ui, sets: &Sets, pairing: &mut Pairing, selection: &mut Selecti
     {
         pairing.set_included(at, include);
     }
+    // Only a row that needs a person has something to confirm.
+    if let Some(at) = chosen.filter(|_| pairing.flagged(&row).is_some()) {
+        let label = if row.old.is_some() && row.new.is_some() { tl!("These are the same sheet") } else { tl!("This sheet has no match") };
+        let mut settled = row.settled;
+        if Checkbox::new(Bind::bound(&mut settled)).label(label).show(ui).value().is_some() {
+            pairing.confirm(at, settled);
+        }
+    }
+    let doubtful: Vec<usize> = (0..pairing.rows().len())
+        .filter(|i| pairing.flag(*i) == Some(RowFlag::Doubtful) && pairing.rows().get(*i).is_some_and(|r| r.old.is_some() && r.new.is_some()))
+        .collect();
+    if doubtful.len() > 1 && Button::new(tl!("Confirm all doubtful matches")).show(ui).clicked() {
+        for at in doubtful {
+            pairing.confirm(at, true);
+        }
+    }
     if let (Some((side, sheet)), Some(at)) = (changed, chosen)
         && let Some(next) = choose(pairing, at, side, sheet)
     {
         *selection = Selection::single(next);
     }
-    let rows = pairing.rows();
+    let rows: Vec<(usize, PairingRow)> = shown_order(pairing).into_iter().filter_map(|at| Some((at, *pairing.rows().get(at)?))).collect();
     let name = |set: &DrawingSet, i: Option<usize>| i.map_or_else(|| tl!("None").to_owned(), |i| sheet_name(set, i));
     let [old, new] = sets;
-    let names: Vec<String> = rows.iter().map(|r| if r.old.is_some() { name(old, r.old) } else { name(new, r.new) }).collect();
+    let names: Vec<String> = rows.iter().map(|(_, r)| if r.old.is_some() { name(old, r.old) } else { name(new, r.new) }).collect();
     Stack::new().fill_width().show(ui, |ui, _| {
         let columns = vec![
             ColumnSpec::new(OLD, tl!("Old sheet"), ColumnWidth::fill(1.0)).resizable(),
             ColumnSpec::new(NEW, tl!("New sheet"), ColumnWidth::fill(1.0)).resizable(),
-            ColumnSpec::new(REMARK, tl!("Note"), ColumnWidth::fill(1.2)).resizable(),
+            ColumnSpec::new(SOURCE, tl!("Number read from"), ColumnWidth::fill(0.6)).resizable(),
+            ColumnSpec::new(REMARK, tl!("Note"), ColumnWidth::fill(1.4)).resizable(),
         ];
         Table::<RowKey>::new(tl!("Sheets"), columns)
             .select(SelectMode::Single)
@@ -344,13 +428,14 @@ fn body(ui: &mut Ui, sets: &Sets, pairing: &mut Pairing, selection: &mut Selecti
             .sizing(Sizing::FillWidth)
             .max_rows(12)
             .striped(true)
-            .show_items(ui, &Rows(rows, &names), &mut |_, icx| {
-                let Some(row) = rows.get(icx.at) else { return ListRow::new("") };
+            .show_items(ui, &Rows(&rows, &names), &mut |_, icx| {
+                let Some((at, row)) = rows.get(icx.at) else { return ListRow::new("") };
                 ListRow::new(name(old, row.old))
                     .cells(icx.cells())
                     .state(icx.row.clone())
                     .cell(NEW, name(new, row.new))
-                    .cell(REMARK, remark(pairing, icx.at, row))
+                    .cell(SOURCE, sources(sets, row))
+                    .cell(REMARK, remark(sets, pairing, *at, row))
             });
     });
 }
@@ -391,22 +476,26 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
         if let Some((.., old, new)) = COLOURS.get(choices.colours) {
             (options.old_colour, options.new_colour) = (*old, *new);
         }
-        start(app, false, move |going| Finished::Read(read(files, going), options));
+        let new_one = Arc::new(AtomicBool::new(false));
+        let turn = new_one.clone();
+        start(app, false, new_one, move |going| Finished::Read(read(files, &turn, going), options));
     }
     if let Some(DialogResult::Ok(job)) = app.dialogs.take::<CheckPairs>() {
-        start(app, true, move |going| Finished::Compared(job.run(going)));
+        start(app, true, Arc::default(), move |going| Finished::Compared(job.run(going)));
     }
 }
 
 /// Reads both sets, one after the other on one progress count.
-fn read(files: [Vec<Source>; 2], going: &mut dyn FnMut(usize, usize) -> bool) -> Result<Sets, EditError> {
+fn read(files: [Vec<Source>; 2], reading_new: &AtomicBool, going: &mut dyn FnMut(usize, usize) -> bool) -> Result<Sets, EditError> {
     let [old, new] = files;
     let old = read_one(old, going)?;
+    reading_new.store(true, Ordering::Release);
     let new = read_one(new, going)?;
     Ok([Arc::new(old), Arc::new(new)])
 }
 
 fn read_one(files: Vec<Source>, going: &mut dyn FnMut(usize, usize) -> bool) -> Result<DrawingSet, EditError> {
+    #[cfg(not(target_arch = "wasm32"))]
     let mut unreadable: Vec<(String, String)> = Vec::new();
     let mut held = Vec::with_capacity(files.len());
     for file in files {
@@ -423,13 +512,19 @@ fn read_one(files: Vec<Source>, going: &mut dyn FnMut(usize, usize) -> bool) -> 
             },
         }
     }
-    let mut set = read_set(held, going)?;
-    set.unreadable.extend(unreadable);
+    let set = read_set(held, going)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let set = DrawingSet { unreadable: set.unreadable.into_iter().chain(unreadable).collect(), ..set };
     Ok(set)
 }
 
 /// Runs `work` on the job queue, showing its progress.
-fn start(app: &mut PdfCraftApp, comparing: bool, work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> Finished + Send + 'static) {
+fn start(
+    app: &mut PdfCraftApp,
+    comparing: bool,
+    reading_new: Arc<AtomicBool>,
+    work: impl FnOnce(&mut dyn FnMut(usize, usize) -> bool) -> Finished + Send + 'static,
+) {
     let progress = Arc::new(JobCount::default());
     let (count, wake) = (progress.clone(), app.wake.clone());
     app.sets_jobs.submit((), Default::default(), move |_| {
@@ -444,7 +539,7 @@ fn start(app: &mut PdfCraftApp, comparing: bool, work: impl FnOnce(&mut dyn FnMu
         });
         ran.unwrap_or_else(|message| Finished::Compared(Err(EditError::Invalid(message))))
     });
-    app.sets_run = Some(SetsRun { progress, comparing });
+    app.sets_run = Some(SetsRun { progress, comparing, reading_new });
     post_progress(app);
 }
 
@@ -463,10 +558,14 @@ fn post_progress(app: &mut PdfCraftApp) {
     let label = if cancelling {
         tl!("Cancelling…").to_owned()
     } else if total == 0 {
-        tl!("Opening the files…").to_owned()
+        if run.reading_new.load(Ordering::Acquire) { tl!("Opening the new set…") } else { tl!("Opening the old set…") }.to_owned()
     } else {
         let (d, t) = (done.saturating_add(1).min(total).to_string(), total.to_string());
-        let text = if run.comparing { tl!("Comparing sheet {d} of {t}…") } else { tl!("Reading sheet {d} of {t}…") };
+        let text = match (run.comparing, run.reading_new.load(Ordering::Acquire)) {
+            (true, _) => tl!("Comparing sheet {d} of {t}…"),
+            (false, false) => tl!("Reading sheet {d} of {t} of the old set…"),
+            (false, true) => tl!("Reading sheet {d} of {t} of the new set…"),
+        };
         crate::i18n::fmt(text, &[("d", &d), ("t", &t)])
     };
     let fraction = if total == 0 { 0.0 } else { done.min(total) as f32 / total as f32 };

@@ -185,3 +185,56 @@ fn files_that_cannot_be_read_are_named_before_anything_is_compared() {
     s.run_jobs();
     assert!(support::shown_notice(&s.h).is_some_and(|n| n.contains("Unchanged: 1") && n.contains("Not compared: 1")));
 }
+
+/// A set whose second sheet is numbered as a level or a revision may be, beside one that is not in doubt.
+fn doubtful(name: &str) -> Shell {
+    let mut s = Shell::new(name);
+    assert!(s.h.execute("doc.overlay_sets"));
+    s.h.run_steps(2);
+    s.choose("Choose old set…", &[("o1.pdf", sheet("A-101", "")), ("o2.pdf", sheet("P02", "")), ("o3.pdf", sheet("P03", ""))]);
+    s.choose("Choose new set…", &[("n1.pdf", sheet("A-101", "0 g")), ("n2.pdf", sheet("P02", "0 g")), ("n3.pdf", sheet("P03", "0 g"))]);
+    s.press("Read Sheets");
+    s
+}
+
+#[test]
+fn a_doubtful_match_comes_first_and_waits_to_be_confirmed() {
+    let mut s = doubtful("doubt");
+    s.run_jobs();
+    s.h.get_by_label_contains("To check: 2");
+    let top = |s: &Shell, label: &str| s.h.get_by_role_and_label(Role::ListItem, label).rect().top();
+    assert!(top(&s, "P03 - o3.pdf, page 1") < top(&s, "A-101 - o1.pdf, page 1"), "what needs a person comes first");
+    assert!(s.h.query_all_by_label_contains("may be a level").next().is_some(), "and says why");
+    assert!(s.h.query_all_by_label_contains("Title block").next().is_some(), "and where the number was read");
+    shot(&mut s, "doubt");
+    // The first of them is selected already.
+    s.h.get_by_role_and_label(Role::CheckBox, "These are the same sheet").click_accesskit();
+    s.h.run_steps(3);
+    s.h.get_by_label_contains("To check: 1");
+    assert!(top(&s, "P02 - o2.pdf, page 1") < top(&s, "A-101 - o1.pdf, page 1"), "it stays where it was");
+    s.press("Compare");
+    s.run_jobs();
+    let said = support::shown_notice(&s.h).expect("a notice");
+    assert!(said.contains("Unchanged: 2") && said.contains("Not compared: 1"), "{said}");
+}
+
+#[test]
+fn doubtful_matches_are_confirmed_together() {
+    let mut s = doubtful("doubts");
+    s.run_jobs();
+    s.press("Confirm all doubtful matches");
+    s.h.get_by_label_contains("To check: 0");
+    assert!(s.h.query_by_label("Confirm all doubtful matches").is_none());
+}
+
+#[test]
+fn one_file_in_both_sets_is_warned_of() {
+    let mut s = Shell::new("same");
+    assert!(s.h.execute("doc.overlay_sets"));
+    s.h.run_steps(2);
+    s.choose("Choose old set…", &[("o1.pdf", sheet("A-101", ""))]);
+    s.choose("Choose new set…", &[("o1.pdf", sheet("A-101", ""))]);
+    s.press("Read Sheets");
+    s.run_jobs();
+    s.h.get_by_label_contains("o1.pdf is the same file in both sets");
+}
