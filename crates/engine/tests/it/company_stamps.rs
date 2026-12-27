@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Object, PdfString};
 use pdfcraft_engine::company_stamps::{
-    CustomStamp, MAX_LIBRARY_BYTES, MAX_PICTURE_BYTES, MAX_SET_BYTES, MAX_STAMPS, StampError, StampWords, add_stamps, builtin_edit, read_set,
-    read_set_file, write_set,
+    CustomStamp, MAX_LIBRARY_BYTES, MAX_PICTURE_BYTES, MAX_SET_BYTES, MAX_STAMPS, StampError, StampWords, add_stamps, builtin_edit, keep_stamp,
+    read_set, read_set_file, unprintable, write_set, write_what_fits,
 };
 use pdfcraft_engine::{DocId, Edit, Session, StampGroup, StampKind};
 use serde_json::{Value, json};
@@ -53,16 +53,83 @@ fn text(d: &Dict, key: &[u8]) -> Option<String> {
     d.get(key).and_then(Object::as_string).map(PdfString::to_text)
 }
 
+/// A stamp as the page shows it, cut out of a rendering.
+#[derive(Clone)]
+struct Shown {
+    /// Rows of whether each pixel is ink rather than paper or tint.
+    ink: Vec<Vec<bool>>,
+}
+
+impl Shown {
+    const SCALE: f32 = 4.0;
+
+    /// The box `[left, top, width, height]` (points, as displayed) of the first page of `pdf`.
+    fn new(pdf: Arc<Vec<u8>>, [left, top, width, height]: [f32; 4]) -> Self {
+        let mut renderer = pdfcraft_render::PageRenderer::new(pdf, pdfcraft_render::RenderConfig::default());
+        let out = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: Self::SCALE, ..Default::default() });
+        let px = |v: f32| (v * Self::SCALE).round() as usize;
+        let ink = |x: usize, y: usize| out.rgba[(y * out.width as usize + x) * 4..][..3].iter().any(|v| *v < 150);
+        let ink = (px(top)..px(top) + px(height)).map(|y| (px(left)..px(left) + px(width)).map(|x| ink(x, y)).collect()).collect();
+        Self { ink }
+    }
+
+    /// The share of pixels that are ink in one and not in the other.
+    fn differs(&self, other: &Self) -> f64 {
+        let (a, b): (Vec<_>, Vec<_>) = (self.ink.concat(), other.ink.concat());
+        assert_eq!(a.len(), b.len(), "the same size");
+        a.iter().zip(&b).filter(|(a, b)| a != b).count() as f64 / a.len() as f64
+    }
+
+    /// The clear space (points) between the frame and the ink, left and right, in the band `from..to` of the height.
+    fn margins(&self, from: f64, to: f64) -> (f64, f64) {
+        let at = |share: f64| (self.ink.len() as f64 * share) as usize;
+        let band = &self.ink[at(from)..at(to)];
+        let width = band[0].len();
+        // Past the frame, which is under 4 pt wide.
+        let frame = (4.5 * Self::SCALE) as usize;
+        let clear = |x: &usize| band.iter().all(|row| !row[*x]);
+        let (left, right) = ((frame..width).take_while(clear).count(), (0..width - frame).rev().take_while(clear).count());
+        (left as f64 / f64::from(Self::SCALE), right as f64 / f64::from(Self::SCALE))
+    }
+}
+
+#[test]
+fn the_words_and_the_line_are_centred_in_the_frame() {
+    let mut s = session();
+    let id = blank(&mut s, 0);
+    let info = s.get(id).unwrap().info.pages[0].clone();
+    let by = |s: &Session, who: &str| s.stamp_signature(who, true, true, true);
+    let mut edits: Vec<(String, Edit)> = Vec::new();
+    for kind in StampKind::ALL.into_iter().filter(|k| k.group() == StampGroup::Trilogy) {
+        for who in ["Zoë Müller", "Alexandra Montgomery-Featherstonehaugh", "Łukasz Żółć"] {
+            edits.push((format!("{} / {who}", kind.label()), builtin_edit(&info, 0, [200.0, 300.0], kind, by(&s, who), who)));
+        }
+    }
+    for own in ["OK", "illicit fill in the till", "WWWWWWWWWWWW", "Checked against the structural engineer's latest drawings"] {
+        edits.push((own.to_owned(), words(own).edit(&info, 0, [200.0, 300.0], by(&s, "Ada"), "Ada")));
+    }
+    for (what, edit) in edits {
+        s.apply(id, edit).unwrap();
+        let r = s.get(id).unwrap().info.annotations[0].rect;
+        let shown = Shown::new(s.save_bytes(id).unwrap(), [r[0], 600.0 - r[3], r[2] - r[0], r[3] - r[1]]);
+        for (part, (left, right)) in [("words", shown.margins(0.22, 0.52)), ("line", shown.margins(0.6, 0.85))] {
+            println!("{what}, {part}: left {left:.2} pt, right {right:.2} pt");
+            assert!((left - right).abs() <= 1.5, "{what}: the {part} has {left} pt on its left and {right} pt on its right");
+        }
+        s.undo(id).unwrap();
+    }
+}
+
 #[test]
 fn a_signature_says_what_was_asked_and_nothing_empty() {
     let s = session();
     let line = |who: &str, n, d, t| s.stamp_signature(who, n, d, t);
-    assert_eq!(line(" Zoë  Müller ", true, true, true).unwrap(), "By Zoë Müller at 10:13 pm, Nov 14, 2023");
-    assert_eq!(line("Ada", true, true, false).unwrap(), "By Ada, Nov 14, 2023");
+    assert_eq!(line(" Zoë  Müller ", true, true, true).unwrap(), "By Zoë Müller at 10:13 pm, 14 Nov 2023");
+    assert_eq!(line("Ada", true, true, false).unwrap(), "By Ada, 14 Nov 2023");
     assert_eq!(line("Ada", true, false, true).unwrap(), "By Ada at 10:13 pm");
     assert_eq!(line("Ada", true, false, false).unwrap(), "By Ada");
-    assert_eq!(line("Ada", false, true, true).unwrap(), "10:13 pm, Nov 14, 2023");
-    assert_eq!(line("", true, true, true).unwrap(), "10:13 pm, Nov 14, 2023", "no stray \"By\" without a name");
+    assert_eq!(line("Ada", false, true, true).unwrap(), "10:13 pm, 14 Nov 2023");
+    assert_eq!(line("", true, true, true).unwrap(), "10:13 pm, 14 Nov 2023", "no stray \"By\" without a name");
     assert_eq!(line("  \n", true, false, false), None);
     assert_eq!(line("Ada", false, false, false), None);
     assert_eq!(line("Ada\nLovelace\0", true, false, false).unwrap(), "By Ada Lovelace", "one line");
@@ -73,7 +140,7 @@ fn a_very_long_name_is_cut_and_the_date_and_time_are_kept() {
     let s = session();
     for name in ["W".repeat(100_000), "Wolfeschlegelsteinhausen ".repeat(20), "é".repeat(200)] {
         let line = s.stamp_signature(&name, true, true, true).unwrap();
-        assert!(line.starts_with("By ") && line.ends_with("… at 10:13 pm, Nov 14, 2023"), "{line}");
+        assert!(line.starts_with("By ") && line.ends_with("… at 10:13 pm, 14 Nov 2023"), "{line}");
         assert!(line.chars().count() <= pdfcraft_engine::MAX_STAMP_LINE);
     }
 }
@@ -82,8 +149,9 @@ fn a_very_long_name_is_cut_and_the_date_and_time_are_kept() {
 /// drawing in the saved file.
 #[test]
 fn stamps_are_placed_upright_centred_and_in_one_step_on_turned_pages() {
-    for degrees in [0, 90, 180, 270] {
-        for own in [false, true] {
+    for own in [false, true] {
+        let mut upright = None;
+        for degrees in [0, 90, 180, 270] {
             let mut s = session();
             let id = blank(&mut s, degrees);
             let info = s.get(id).unwrap().info.pages[0].clone();
@@ -103,22 +171,13 @@ fn stamps_are_placed_upright_centred_and_in_one_step_on_turned_pages() {
             let bytes = s.save_bytes(id).unwrap();
             let d = saved_stamp(bytes.clone());
             assert!(d.contains(b"AP"), "a drawing of its own");
-            assert_eq!(text(&d, b"PCByLine").as_deref(), Some("By Zoë at 10:13 pm, Nov 14, 2023"));
+            assert_eq!(text(&d, b"PCByLine").as_deref(), Some("By Zoë at 10:13 pm, 14 Nov 2023"));
             assert_eq!(text(&d, b"T").as_deref(), Some("Zoë"));
-            // The words' ink is spread across the stamp, not down it: the drawing itself is upright.
-            let mut renderer = pdfcraft_render::PageRenderer::new(bytes, pdfcraft_render::RenderConfig::default());
-            let out = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() });
-            let ink = |x: f32, y: f32| {
-                let i = ((y * 2.0) as usize * out.width as usize + (x * 2.0) as usize) * 4;
-                out.rgba[i..i + 3].iter().any(|v| *v < 140)
-            };
-            let (top, left) = (a[1].min(b[1]), a[0].min(b[0]));
-            // Between the words and the line under them runs a clear band, from side to side.
-            let clear = (0..h as usize * 2)
-                .map(|y| top + y as f32 / 2.0)
-                .filter(|y| (*y - top) > h * 0.3 && (*y - top) < h * 0.8)
-                .any(|y| (6..(w as usize - 6)).all(|x| !ink(left + x as f32, y)));
-            assert!(clear, "the line runs under the words as displayed, turned {degrees}, own words: {own}");
+            // As displayed it is the stamp of an unturned page: a sideways one, squeezed into the same box, isn't.
+            let shown = Shown::new(bytes, [a[0].min(b[0]), a[1].min(b[1]), w, h]);
+            let upright = upright.get_or_insert_with(|| shown.clone());
+            let moved = shown.differs(upright);
+            assert!(moved < 0.02, "upright as displayed, turned {degrees}, own words: {own}: {moved} of it differs");
             s.undo(id).unwrap();
             assert!(s.get(id).unwrap().info.annotations.is_empty());
         }
@@ -219,6 +278,56 @@ fn nothing_is_saved_that_could_not_be_loaded() {
     assert_eq!(write_set(&[]), Err(StampError::Empty));
     let broken = CustomStamp { data: Arc::new(b"not a picture".to_vec()), ..picture("Broken", 1) };
     assert!(matches!(write_set(&[words("Fine"), broken]), Err(StampError::Stamp { name, .. }) if name == "Broken"));
+}
+
+#[test]
+fn what_can_be_shared_is_saved_and_the_rest_is_named() {
+    let broken = CustomStamp { data: Arc::new(b"not a picture".to_vec()), ..picture("Broken", 1) };
+    let saved = write_what_fits(&[words("Fine"), broken.clone(), picture("Logo", 20)]).unwrap();
+    assert_eq!(read_set(&saved.file).unwrap(), [words("Fine"), picture("Logo", 20)]);
+    let [(name, StampError::Stamp { .. })] = &saved.left_out[..] else { panic!("one left out: {:?}", saved.left_out) };
+    assert_eq!(name, "Broken");
+
+    // More than a set holds: the first ones go in, and every other one is named.
+    let library: Vec<CustomStamp> = (0..MAX_STAMPS + 3).map(|i| words(&format!("Stamp {i}"))).collect();
+    let saved = write_what_fits(&library).unwrap();
+    assert_eq!(read_set(&saved.file).unwrap(), library[..MAX_STAMPS]);
+    assert_eq!(saved.left_out.len(), 3);
+    assert!(saved.left_out.iter().all(|(name, why)| name.starts_with("Stamp 20") && *why == StampError::TooMany));
+
+    assert!(matches!(write_what_fits(&[broken]), Err(StampError::Stamp { .. })), "nothing to save is no file");
+    assert_eq!(write_what_fits(&[]), Err(StampError::Empty));
+}
+
+#[test]
+fn a_library_that_is_already_over_the_limit_still_takes_a_stamp_the_person_makes() {
+    let mut library: Vec<CustomStamp> = (0..MAX_STAMPS + 3).map(|i| words(&format!("Stamp {i}"))).collect();
+    assert_eq!(keep_stamp(&mut library, words("One more")), MAX_STAMPS + 3);
+}
+
+/// A PNG that says it is `w` by `h` pixels, and holds none of them.
+fn hollow_png(w: u32, h: u32) -> Vec<u8> {
+    let mut png = pdfcraft_engine::export::encode_png(1, 1, &[0, 0, 0, 255]).unwrap();
+    png[16..20].copy_from_slice(&w.to_be_bytes());
+    png[20..24].copy_from_slice(&h.to_be_bytes());
+    png
+}
+
+#[test]
+fn a_picture_with_too_many_pixels_is_refused_by_its_size_before_it_is_read() {
+    let why = |w, h| CustomStamp { data: Arc::new(hollow_png(w, h)), ..picture("Site plan", 1) }.check().unwrap_err().to_string();
+    let huge = why(20_000, 20_000);
+    assert!(huge.contains("Site plan") && huge.contains("20000 x 20000 pixels"), "{huge}");
+    assert!(why(u32::MAX, u32::MAX).contains("pixels"));
+    // An A3 sheet scanned at 600 dpi is let through to be read.
+    let scan = why(7_016, 9_921);
+    assert!(!scan.contains("9921 pixels"), "{scan}");
+}
+
+#[test]
+fn letters_a_stamp_cannot_print_are_all_named_once() {
+    assert_eq!(unprintable("Łukasz Żółć, Ελένη, Ирина, Zoë"), "");
+    assert_eq!(unprintable("张三 and 张 ☃"), "张三☃");
 }
 
 #[test]

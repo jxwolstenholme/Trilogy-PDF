@@ -11,11 +11,14 @@ use crate::{Edit, MAX_STAMP_LINE, MarkFile, Rgb, Session, guard, mark_source};
 
 /// The largest picture a stamp keeps, in bytes.
 pub const MAX_PICTURE_BYTES: usize = 4 << 20;
+/// The most pixels a stamp's picture has. An A3 sheet scanned at 600 dpi has 70 million; a small file can claim far
+/// more, and would take gigabytes to read.
+pub const MAX_PICTURE_PIXELS: u64 = 80_000_000;
 /// The largest stamp set file, in bytes. A set is never written larger, so every saved set loads.
 pub const MAX_SET_BYTES: usize = 32 << 20;
-/// How many stamps a person keeps, and how many a set holds.
+/// How many stamps a set holds, and how many a person has once a set is loaded.
 pub const MAX_STAMPS: usize = 200;
-/// How many bytes of pictures all of a person's stamps hold together: what fits one set as base64.
+/// How many bytes of pictures those stamps hold together: what fits one set as base64.
 pub const MAX_LIBRARY_BYTES: usize = 22 << 20;
 /// The most words on a stamp, and the longest name or category, in characters.
 pub const MAX_WORDS: usize = 60;
@@ -114,6 +117,8 @@ pub enum StampProblem {
     Line,
     #[error("its picture is larger than {} MB", MAX_PICTURE_BYTES >> 20)]
     Large,
+    #[error("its picture is {0} x {1} pixels, and at most {most} million fit", most = MAX_PICTURE_PIXELS / 1_000_000)]
+    Pixels(u32, u32),
     #[error("its picture can't be read ({0})")]
     Picture(String),
 }
@@ -171,6 +176,9 @@ impl CustomStamp {
         }
         if self.data.len() > MAX_PICTURE_BYTES {
             return Err(bad(StampProblem::Large));
+        }
+        if let Some((w, h)) = too_many_pixels(&self.data) {
+            return Err(bad(StampProblem::Pixels(w, h)));
         }
         readable_picture(&self.picture()).map_err(|e| bad(StampProblem::Picture(e)))
     }
@@ -252,7 +260,7 @@ fn one_line(text: &str) -> String {
 }
 
 impl Session {
-    /// The line of a stamp that says who placed it and when, such as "By Ada at 2:14 pm, Oct 02, 2026", with the
+    /// The line of a stamp that says who placed it and when, such as "By Ada at 2:14 pm, 2 Oct 2026", with the
     /// parts asked for. `None` when nothing is left to say, as when only the name is wanted and there is none. A name
     /// too long for the stamp is cut, never the date and time.
     pub fn stamp_signature(&self, author: &str, name: bool, date: bool, time: bool) -> Option<String> {
@@ -281,6 +289,11 @@ impl Session {
             }
         }
     }
+}
+
+/// The size of the picture in `bytes`, if it is one with more than [`MAX_PICTURE_PIXELS`]. Only its header is read.
+pub fn too_many_pixels(bytes: &[u8]) -> Option<(u32, u32)> {
+    crate::pictures::image_dimensions(bytes).filter(|(w, h)| u64::from(*w) * u64::from(*h) > MAX_PICTURE_PIXELS)
 }
 
 /// Whether placing the stamp could read its picture, brought in the way placing does.
@@ -313,6 +326,44 @@ pub fn write_set(stamps: &[CustomStamp]) -> Result<Vec<u8>, StampError> {
     check_all(stamps)?;
     let bytes = serde_json::to_vec(&SetOut { trilogy_stamp_set: SET_VERSION, stamps }).map_err(|_| StampError::Damaged)?;
     if bytes.len() > MAX_SET_BYTES { Err(StampError::TooLarge) } else { Ok(bytes) }
+}
+
+/// A stamp set's file, and what it leaves out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedSet {
+    pub file: Vec<u8>,
+    /// How many stamps are in the file.
+    pub saved: usize,
+    /// The name of each stamp that isn't, and why.
+    pub left_out: Vec<(String, StampError)>,
+}
+
+/// The stamps of `library` that a colleague could load, as a stamp set's file: all of them unless one can't be used,
+/// or there are more than a set holds, when the first ones go in. Refused only when none can.
+pub fn write_what_fits(library: &[CustomStamp]) -> Result<SavedSet, StampError> {
+    let mut stamps: Vec<CustomStamp> = Vec::new();
+    let mut left_out = Vec::new();
+    for stamp in library {
+        match check_room(stamps.iter().chain([stamp])).and_then(|()| stamp.check()) {
+            Ok(()) => stamps.push(stamp.clone()),
+            Err(e) => left_out.push((stamp.name.clone(), e)),
+        }
+    }
+    match (stamps.is_empty(), left_out.first()) {
+        (true, Some((_, e))) => Err(e.clone()),
+        _ => Ok(SavedSet { file: write_set(&stamps)?, saved: stamps.len(), left_out }),
+    }
+}
+
+/// The letters of `text` a stamp can't print, each once: they would come out as "?".
+pub fn unprintable(text: &str) -> String {
+    let mut found = String::new();
+    for c in pdfcraft_annot::appearance::undrawable_on_stamp(text) {
+        if !found.contains(c) {
+            found.push(c);
+        }
+    }
+    found
 }
 
 /// The stamps of a set's file, all of them or none: the file can come from anyone.
@@ -362,16 +413,15 @@ fn check_room<'a>(stamps: impl Iterator<Item = &'a CustomStamp>) -> Result<(), S
 }
 
 /// Add one stamp the person just made to `library` and return where it is. Words they already have are that stamp;
-/// a picture is always a new one.
-pub fn keep_stamp(library: &mut Vec<CustomStamp>, stamp: CustomStamp) -> Result<usize, StampError> {
+/// a picture is always a new one. The limits of a set don't stop anyone making stamps of their own.
+pub fn keep_stamp(library: &mut Vec<CustomStamp>, stamp: CustomStamp) -> usize {
     if let Some(at) = library.iter().position(|s| stamp.words.is_some() && s.same(&stamp)) {
-        return Ok(at);
+        return at;
     }
     let label = |s: &str| one_line(s).chars().take(MAX_NAME).collect::<String>();
     let stamp = CustomStamp { name: label(&stamp.name), category: label(&stamp.category), ..stamp };
-    check_room(library.iter().chain([&stamp]))?;
     library.push(stamp);
-    Ok(library.len() - 1)
+    library.len() - 1
 }
 
 /// Add the stamps of `more` that `library` doesn't hold already, and say how many that was. `library` is left as it

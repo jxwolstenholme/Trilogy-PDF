@@ -8,7 +8,7 @@ use pdfcraft_annot::{
 };
 use pdfcraft_cos::{Dict, Document, Object};
 
-const BY: &str = "By Ada at 2:14 pm, Oct 02, 2026";
+const BY: &str = "By Ada at 2:14 pm, 2 Oct 2026";
 
 fn words(words: &str, by: Option<&str>) -> Shape {
     let (w, h) = words_stamp_size(words, by);

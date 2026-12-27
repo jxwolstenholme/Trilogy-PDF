@@ -1,7 +1,8 @@
 //! Stamps made of words in a coloured frame: how large they are, and ink that can be read.
 
 use super::Rgb;
-use super::appearance::text_width;
+use super::appearance::stamp_text_width;
+use pdfcraft_fonts::Std14;
 
 /// The height of a stamp with a line under its words, and of one without.
 pub(crate) const SIGNED_HEIGHT: f64 = 42.0;
@@ -18,14 +19,14 @@ const READABLE: f64 = 4.5;
 
 /// The size (points) of a stamp of `words`, with the line `by` under them if any, as placed with a click.
 pub fn words_stamp_size(words: &str, by: Option<&str>) -> (f64, f64) {
-    let label = text_width(words, 16.0) * 1.12 + 24.0;
-    let line = by.map_or(0.0, |b| text_width(b, SIGNED_HEIGHT * LINE_TEXT) + LINE_ROOM);
+    let label = stamp_text_width(Std14::HelveticaBold, words, 16.0) + 24.0;
+    let line = by.map_or(0.0, |b| stamp_text_width(Std14::Helvetica, b, SIGNED_HEIGHT * LINE_TEXT) + LINE_ROOM);
     (label.max(line).clamp(MIN_WIDTH, MAX_WIDTH), if by.is_some() { SIGNED_HEIGHT } else { PLAIN_HEIGHT })
 }
 
 /// Whether the line `by` is drawn at no less than two thirds of its usual height.
 pub fn stamp_line_fits(by: &str) -> bool {
-    text_width(by, SIGNED_HEIGHT * LINE_TEXT * 2.0 / 3.0) + LINE_ROOM <= MAX_WIDTH
+    stamp_text_width(Std14::Helvetica, by, SIGNED_HEIGHT * LINE_TEXT * 2.0 / 3.0) + LINE_ROOM <= MAX_WIDTH
 }
 
 /// A stamp's background: a light tint of its ink.

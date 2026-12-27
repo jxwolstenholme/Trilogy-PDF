@@ -61,7 +61,7 @@ impl Automation {
                     "category": s.category, "name": s.name, "kind": "words", "words": w.words, "color": hex(w.color.map(|v| v as f32)),
                     "show_name": w.name, "show_date": w.date, "show_time": w.time,
                 }),
-                None => json!({ "category": s.category, "name": s.name, "kind": "picture", "file_page": s.page + 1, "line": s.line }),
+                None => json!({ "category": s.category, "name": s.name, "kind": "picture", "file_page": s.page.saturating_add(1), "line": s.line }),
             })
             .collect();
         Ok(json!({ "count": list.len(), "stamps": list }))

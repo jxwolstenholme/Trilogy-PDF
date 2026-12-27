@@ -20,6 +20,16 @@ fn auto(dir: &Path) -> (Automation, u64) {
     (a, doc)
 }
 
+/// `far.json`, a set whose one stamp, a picture named "logo", claims the last page a number can hold.
+pub(crate) fn far_page_set(a: &mut Automation, dir: &Path) {
+    let png = super::automation::encode_png(4, 4, craft_image_codecs::ChannelLayout::Rgb, vec![90; 4 * 4 * 3]);
+    std::fs::write(dir.join("logo.png"), png).unwrap();
+    ok(a, "stamp_set_save", json!({ "out": "far.json", "stamps": [{ "path": "logo.png" }] }));
+    let mut set: Value = serde_json::from_slice(&std::fs::read(dir.join("far.json")).unwrap()).unwrap();
+    set["stamps"][0]["page"] = json!(usize::MAX);
+    std::fs::write(dir.join("far.json"), set.to_string()).unwrap();
+}
+
 fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
     match a.call(tool, &args) {
         Ok(mut c) => match c.remove(0) {
@@ -50,7 +60,7 @@ fn the_company_stamps_are_placed_signed_and_undone_in_one_step() {
         );
         let text = text(&mut a, doc);
         assert!(text.contains(&stamp.to_uppercase()), "{stamp}: {text}");
-        assert_eq!(text.matches("By Zoë Müller at 10:13 pm, Nov 14, 2023").count(), i + 1, "{stamp} is signed: {text}");
+        assert_eq!(text.matches("By Zoë Müller at 10:13 pm, 14 Nov 2023").count(), i + 1, "{stamp} is signed: {text}");
     }
     assert_eq!(ok(&mut a, "edit_undo", json!({ "doc": doc }))["undone"], "Add stamp");
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["count"], 7);
@@ -72,16 +82,20 @@ fn a_stamp_of_words_adds_only_the_parts_asked_for() {
         json!({ "doc": doc, "page": 1, "at": [200, 200], "words": "Cost agreed", "author": "Ada", "show_name": false, "show_time": false }),
     );
     let found = text(&mut a, doc);
-    assert!(found.contains("Checked on site") && found.contains("By Ada at 10:13 pm, Nov 14, 2023"), "{found}");
+    assert!(found.contains("Checked on site") && found.contains("By Ada at 10:13 pm, 14 Nov 2023"), "{found}");
     assert!(found.contains("Cost agreed") && found.matches("Ada").count() == 1, "{found}");
-    let out = ok(&mut a, "stamp_words", json!({ "doc": doc, "page": 1, "at": [200, 300], "words": "Checked", "author": "Łukasz" }));
-    assert!(out.to_string().contains('ł') || out.to_string().contains('Ł'), "says which letter the stamp can't draw: {out}");
+    let out = ok(&mut a, "stamp_words", json!({ "doc": doc, "page": 1, "at": [200, 300], "words": "Płatność", "author": "Łukasz Żak" }));
+    assert!(!out.to_string().contains('?'), "nothing to report: {out}");
+    let found = text(&mut a, doc);
+    assert!(found.contains("Płatność") && found.contains("By Łukasz Żak at"), "printed, and found by search: {found}");
+    let out = ok(&mut a, "stamp_words", json!({ "doc": doc, "page": 1, "at": [200, 400], "words": "Checked", "author": "张三" }));
+    assert!(out.to_string().contains('张'), "says which letter the stamp can't draw: {out}");
     for bad in [json!({ "words": " " }), json!({ "words": "x".repeat(61) }), json!({ "words": "A", "color": "chartreuse" })] {
         let mut args = json!({ "doc": doc, "page": 1, "at": [10, 10] });
         args.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         assert!(matches!(a.call("stamp_words", &args), Err(ToolError::InvalidArgs(_))), "{args}");
     }
-    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["count"], 3);
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["count"], 4);
 }
 
 #[test]
@@ -102,7 +116,7 @@ fn a_set_is_saved_merged_listed_and_placed_from() {
         ok(&mut a, "stamp_set_place", json!({ "doc": doc, "page": 1, "at": [200, 100], "path": "two.json", "name": name, "author": "Ada" }));
     }
     let found = text(&mut a, doc);
-    assert!(found.contains("Checked") && found.contains("Received Nov 14, 2023"), "{found}");
+    assert!(found.contains("Checked") && found.contains("Received 14 Nov 2023"), "{found}");
     assert!(matches!(
         a.call("stamp_set_place", &json!({ "doc": doc, "page": 1, "at": [9, 9], "path": "two.json", "name": "Nobody" })),
         Err(ToolError::Failed(_))
@@ -116,6 +130,10 @@ fn a_bad_set_or_stamp_is_refused_and_writes_nothing() {
     std::fs::write(dir.join("bad.json"), b"{\"trilogy_stamp_set\":1,\"stamps\":[{").unwrap();
     let Err(ToolError::Failed(why)) = a.call("stamp_set_list", &json!({ "path": "bad.json" })) else { panic!("refused") };
     assert!(why.contains("damaged"), "{why}");
+    // A page number no file has: a picture has one page, so it is listed whatever the set says.
+    far_page_set(&mut a, &dir);
+    let list = ok(&mut a, "stamp_set_list", json!({ "path": "far.json" }));
+    assert!(list["stamps"][0]["file_page"].as_u64().unwrap() > 1, "{list}");
     for args in [
         json!({ "out": "x.json" }),
         json!({ "out": "x.json", "stamps": [] }),
