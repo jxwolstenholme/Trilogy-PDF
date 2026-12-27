@@ -6,10 +6,12 @@
 pub mod angle;
 pub mod circle;
 pub mod cutouts;
+pub mod details;
 mod extras;
 pub mod groups;
 pub mod length;
 pub mod number_format;
+pub mod schedule;
 pub mod snap;
 pub use extras::{COUNT_DOT, Extras, Total, rescale, totals, totals_csv};
 use number_format::{Formats, NumberFormat};
@@ -637,6 +639,9 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
     pub extras: Extras,
+    /// What an area is for: its floor, use and basis.
+    #[serde(skip_serializing_if = "details::Details::is_empty")]
+    pub details: details::Details,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
 /// geometry). Its PDF data is left untouched.
@@ -674,6 +679,8 @@ fn retained(m: &Measurement) -> usize {
         m.author.len(),
         m.label.len(),
         m.layer.as_ref().map_or(0, String::len),
+        m.details.floor.len(),
+        m.details.usage.len(),
         s.unit.len(),
         s.area_unit.len(),
         s.ratio.len(),
@@ -739,6 +746,7 @@ fn read_measurement(
         reading,
         layer: pdfcraft_annot::layer_of(doc, d),
         extras,
+        details: details::Details::read(doc, d, kind),
     })
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
@@ -932,25 +940,39 @@ fn viewport_scale(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> Result
         for viewport in arr.iter().rev().take(MAX_VIEWPORTS) {
             let o = doc.resolve(viewport);
             let Some(d) = o.as_dict() else { continue };
-            if let Some(bbox) = d.get(b"BBox") {
-                let o = doc.resolve(bbox);
-                let b: Option<Vec<f64>> = o.as_array().filter(|a| a.len() == 4).and_then(|a| {
-                    #[cfg(test)]
-                    VIEWPORT_NUMBERS_READ.with(|n| n.set(n.get() + a.len()));
-                    a.iter().map(|v| doc.resolve(v).as_f64()).collect()
-                });
-                if let Some(b) = b.filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()))
-                    && at[0] >= b[0].min(b[2])
-                    && at[0] <= b[0].max(b[2])
-                    && at[1] >= b[1].min(b[3])
-                    && at[1] <= b[1].max(b[3])
-                {
-                    return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?).map(Some);
-                }
+            if let Some(b) = viewport_box(doc, d)
+                && within(&b, at)
+            {
+                return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?).map(Some);
             }
         }
     }
     Ok(None)
+}
+/// The rectangle of a viewport, when it has one that reads.
+fn viewport_box(doc: &Document, viewport: &Dict) -> Option<[f64; 4]> {
+    let o = doc.resolve(viewport.get(b"BBox")?);
+    let a = o.as_array().filter(|a| a.len() == 4)?;
+    #[cfg(test)]
+    VIEWPORT_NUMBERS_READ.with(|n| n.set(n.get() + a.len()));
+    let b: Vec<f64> = a.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
+    <[f64; 4]>::try_from(b).ok().filter(|b| b.iter().all(|v| v.is_finite()))
+}
+fn within(b: &[f64; 4], at: Point) -> bool {
+    at[0] >= b[0].min(b[2]) && at[0] <= b[0].max(b[2]) && at[1] >= b[1].min(b[3]) && at[1] <= b[1].max(b[3])
+}
+/// A viewport's rectangle, and its scale where that reads.
+type Viewport = ([f64; 4], Option<Scale>);
+/// The viewports of `p`, the one that wins first, and their scales where they read: for asking about many points.
+fn viewports(doc: &Document, p: &pdfcraft_model::Page) -> Vec<Viewport> {
+    let Some(o) = p.dict.get(b"VP").map(|o| doc.resolve(o)) else { return Vec::new() };
+    let all = o.as_array().into_iter().flatten().rev().take(MAX_VIEWPORTS);
+    all.filter_map(|v| {
+        let v = doc.resolve(v);
+        let d = v.as_dict()?;
+        Some((viewport_box(doc, d)?, d.get(b"Measure").and_then(|m| Scale::read(doc, m).ok())))
+    })
+    .collect()
 }
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
@@ -1011,6 +1033,8 @@ pub fn csv(measurements: &[Measurement]) -> String {
 
 #[cfg(test)]
 mod extras_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tests;
 
