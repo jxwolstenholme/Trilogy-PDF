@@ -4388,6 +4388,18 @@ evidence = ["crates/ui-egui/tests/it/stamps.rs::enter_chooses_and_places_a_focus
 notes = "Create custom stamp from a PDF page or an image (category and name), kept in the app's settings; a restricted PDF is refused before the dialog because the library has no destination document for a same-protection exception, and saved entries are not revalidated; placed at natural size (at most 200 pt) keeping its shape; stamp_custom also takes rect, fitting the picture inside the box keeping its shape and centred, so a PDF page (a form XObject, still vector) can be placed at any size such as a full text column (#4077; the UI places by click only, at natural size, then resizes); resizable (appearance redrawn from /PCPicture); delete from the palette. Natural-size and explicit-rectangle images, and PDF-page stamps, read upright on a rotated page (#1398). Enter chooses the focused stamp for placement (#8308)."
 
 [[feature]]
+id = "comment.stamps-company"
+title = "Company stamps, stamps from words and shared stamp sets"
+area = "E"
+tier = "P1"
+milestone = "M5"
+status = "shipped"
+commands = ["comment.stamp", "comment.stamp.words", "comment.stamp.save_set", "comment.stamp.load_set"]
+tools = ["comment_add", "stamp_words", "stamp_set_save", "stamp_set_list", "stamp_set_place"]
+evidence = ["crates/annot/tests/it/word_stamps.rs::a_words_stamp_keeps_its_words_line_and_look_through_every_save", "crates/engine/tests/it/company_stamps.rs::stamps_are_placed_upright_centred_and_in_one_step_on_turned_pages", "crates/engine/tests/it/company_stamps.rs::a_bad_set_is_refused_whole_with_the_reason", "crates/automation/tests/it/company_stamps.rs::a_set_is_saved_merged_listed_and_placed_from", "crates/ui-egui/tests/it/stamps.rs::a_stamp_set_goes_to_a_colleague_and_a_bad_file_changes_nothing"]
+notes = "A Trilogy group (approved, approved with comments, revise and resubmit, for information, superseded, draft, received, paid) signed with the name, date and time; stamps made of words, a colour and a choice of name, date and time; Save and Load stamp set, a JSON file of the person's own stamps, pictures included, checked whole before anything is added. A stamp set only adds: it never removes or replaces a stamp. Text outside WinAnsi shows as ? and is reported."
+
+[[feature]]
 id = "comment.stamps-manage"
 title = "Manage stamp categories and imports"
 area = "E"
