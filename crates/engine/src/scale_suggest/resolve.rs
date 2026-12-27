@@ -1,5 +1,6 @@
 //! From a page's phrases to the one scale it states, or why there is none to go by.
 
+use super::lines::no_title;
 use super::phrases::{Phrase, Rect, grow, says};
 use super::tokens::{Tok, Token, usual};
 use super::{Doubt, FEW_WORDS, MAX_QUOTE, Reason, Suggestion, ratio_text};
@@ -288,7 +289,21 @@ fn has_word(phrase: &Phrase, list: &[&str]) -> bool {
 /// The title right over `statement` that is neither a heading nor the drawing's own, which has a heading: a view's.
 fn title_over(phrases: &[Phrase], statement: &Statement) -> Option<String> {
     let own = phrases.iter().position(|p| p.on_page == statement.first)?;
+    let view = |p: &Phrase| has_word(p, &VIEWS) || has_word(p, &INSETS);
+    let says_nothing = |p: &Phrase| !view(p) && no_title(p.text().trim());
     let mut at = nearest_above(phrases, own)?;
+    if says_nothing(phrases.get(at)?) {
+        // Past such lines only what is surely a view's title counts: over a telephone number stands a firm's name.
+        for _ in 0..TITLE_LINES {
+            at = nearest_above(phrases, at)?;
+            if !says_nothing(phrases.get(at)?) {
+                break;
+            }
+        }
+        if !view(phrases.get(at)?) {
+            return None;
+        }
+    }
     let over = phrases.get(at)?;
     if has_word(over, &INSETS) {
         return Some(quote(&over.text()));

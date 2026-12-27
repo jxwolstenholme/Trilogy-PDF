@@ -16,6 +16,7 @@ pub use crate::measure::ViewportScale;
 use crate::measure::{PageUnit, Scale};
 use crate::{Document, Edit, EditError};
 
+mod lines;
 mod phrases;
 mod resolve;
 mod tokens;

@@ -367,3 +367,59 @@ fn a_sheet_shown_as_a_small_figure_does_not_start_ticked() {
     let s = sheet(A1, &figure).unwrap();
     assert!(!s.certain() && says(&s, "small"), "{:?}", s.notes());
 }
+
+/// A title block whose top row holds the scale, with `lines` right above it, the last one lowest.
+fn top_row<'a>(lines: &[&'a str]) -> Vec<Item<'a>> {
+    let block = [
+        ("Scale", 0.88, 0.845, 5.5),
+        ("1:100 @ A1", 0.88, 0.857, 9.0),
+        ("Date", 0.93, 0.845, 5.5),
+        ("Drawn", 0.96, 0.845, 5.5),
+        ("Project", 0.88, 0.868, 5.5),
+        ("Riverside Wharf", 0.88, 0.884, 12.0),
+        ("Drawing title", 0.88, 0.90, 5.5),
+        ("Proposed Plan", 0.88, 0.915, 12.0),
+    ];
+    let above = lines.iter().rev().zip([0.837, 0.829, 0.821]).map(|(text, y)| (*text, 0.88, y, 7.0));
+    block.into_iter().chain(above).collect()
+}
+
+#[test]
+fn a_line_over_the_scale_is_a_views_title_only_if_it_reads_like_one() {
+    for lines in [
+        &["020 7946 0000"][..],
+        &["Example Architects", "Tel: +44 (0)20 7946 0000"],
+        &["P01"],
+        &["P02", "C01"],
+        &["P01 02/02/2024 First issue"],
+        &["14/03/2024"],
+        &["14 March 2024"],
+        &["Example Architects", "1 High Street, London"],
+        &["Example Architects", "12 Example Road", "London SW1A 1AA"],
+        &["2041-AHR-ZZ-00-DR-A-1100"],
+        &["A-1102"],
+    ] {
+        let s = sheet(A1, &top_row(lines)).unwrap();
+        assert!(s.certain() && close(s.ratio, 100.0), "{lines:?}: {:?}", s.notes());
+    }
+    for lines in [
+        &["KERB DETAIL"][..],
+        &["SITE CONTEXT"],
+        &["Detail 3"],
+        &["Section 2-2"],
+        &["A-A"],
+        &["Plot 12"],
+        &["D-01"],
+        &["House type P01"],
+        &["2 Access Road"],
+        &["Bay 12-14"],
+        &["HIGH STREET"],
+        &["12 Mill Lane, front elevation"],
+        // The title is over a line that says nothing.
+        &["KERB DETAIL", "P01"],
+        &["Location plan", "020 7946 0000"],
+    ] {
+        let s = sheet(A1, &top_row(lines)).unwrap();
+        assert!(!s.certain() && says(&s, "one view"), "{lines:?}: {:?}", s.notes());
+    }
+}
