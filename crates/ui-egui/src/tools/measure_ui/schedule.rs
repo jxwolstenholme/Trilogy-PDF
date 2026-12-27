@@ -380,6 +380,8 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.dialogs.cancel::<ScheduleDialog>(ctx);
         return;
     }
+    let file = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.name.clone()).unwrap_or_default();
+    let date = app.session.stamp_line("{date}", "");
     let Some(dialog) = app.dialogs.get_mut::<ScheduleDialog>() else { return };
     let (schedule, picked) = (dialog.schedule.clone(), dialog.picked());
     match dialog.wanted.take() {
@@ -388,7 +390,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
             app.dialogs.cancel::<ScheduleDialog>(ctx);
             select(app, &picked);
         }
-        Some(Wanted::Excel) => match pdfcraft_engine::area_schedule::workbook(&schedule) {
+        Some(Wanted::Excel) => match pdfcraft_engine::area_schedule::workbook(&schedule, &file, &date) {
             Ok(bytes) => save(app, bytes, "area schedule.xlsx", "Excel", "xlsx"),
             Err(e) => app.notify_error(e),
         },

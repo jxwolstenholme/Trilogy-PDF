@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::details::{Basis, Change, MAX_TEXT, set};
-use super::schedule::{Schedule, Status, Sum, csv, schedule};
+use super::schedule::{Cell, Schedule, Status, Sum, csv, joined, notes, schedule, schedule_hiding, table};
 use super::*;
 use pdfcraft_cos::{SaveOptions, write_full};
 use pdfcraft_testkit::Pdf;
@@ -389,4 +389,179 @@ fn the_csv_keeps_formula_like_text_as_text_and_says_what_is_missing() {
     assert!(text.contains("1,\"'@cmd\",\"'=1+1\",\"Shop, \"\"A\"\"\",GIA,100,1076.391042,"), "{text}");
     assert!(text.contains("No scale"), "{text}");
     assert!(text.contains("1 area has no scale and is left out of the totals"), "{text}");
+}
+
+/// Two areas with a ratio of 80%: 10 m x 10 m gross and 8 m x 10 m net, both on the ground floor.
+fn gross_and_net(d: &mut Document) {
+    scaled(d, 0, 0.1, "m");
+    area(d, 0, block(0.0, 0.0, 100.0, 100.0), "Ground", "Office", Some(Basis::Gia));
+    area(d, 0, block(0.0, 0.0, 80.0, 100.0), "Ground", "Office", Some(Basis::Nia));
+}
+/// What the schedule says beside the net to gross of all floors, and its notes.
+fn said(s: &Schedule) -> (String, String) {
+    let line = table(s).into_iter().find(|l| l.cells.contains(&Cell::Fixed("All floors"))).unwrap();
+    let Some(Cell::Fixed(beside)) = line.cells.last() else { panic!("{line:?}") };
+    ((*beside).to_owned(), joined(&notes(s)))
+}
+
+#[test]
+fn a_deducted_area_is_below_zero_in_both_units() {
+    let mut d = doc(1, "");
+    scaled(&mut d, 0, 0.1, "m");
+    measure(&mut d, 0, block(0.0, 0.0, 10.0, 20.0), Extras { deduct: true, ..Extras::default() });
+    let row = &of(&d).rows[0];
+    near(row.m2.unwrap(), -2.0);
+    near(row.ft2.unwrap(), -2.0 / 0.09290304);
+}
+
+#[test]
+fn a_ratio_is_blank_while_measurements_are_missing_and_the_page_is_named() {
+    let mut d = doc(3, "");
+    gross_and_net(&mut d);
+    near(of(&d).net_to_gross.unwrap(), 0.8);
+    let cut_short = Listing { truncated: true, ..list(&d) };
+    let s = schedule(&d, &cut_short);
+    assert_eq!((s.net_to_gross, s.floors[0].net_to_gross), (None, None));
+    assert!(said(&s).1.contains("too many measurements"));
+
+    let (page, index) = measure(&mut d, 2, block(0.0, 0.0, 100.0, 100.0), Extras::default());
+    let r = annot(&d, page, index).unwrap().0;
+    d.update_dict(r, |a| {
+        a.remove(b"Measure");
+    })
+    .unwrap();
+    let s = of(&d);
+    assert_eq!((s.net_to_gross, s.floors[0].net_to_gross, s.unreadable), (None, None, 1));
+    let (beside, notes) = said(&s);
+    assert!(beside.contains("could not be read"), "{beside}");
+    assert!(notes.contains("could not be read") && notes.contains("page 3"), "{notes}");
+}
+
+#[test]
+fn an_unreadable_length_does_not_touch_the_areas() {
+    let mut d = doc(1, "");
+    gross_and_net(&mut d);
+    let line = NewMeasurement {
+        page: 0,
+        kind: Kind::Distance,
+        points: vec![[0.0, 0.0], [50.0, 0.0]],
+        scale: Scale::default(),
+        style: Style::default(),
+        label: String::new(),
+        author: String::new(),
+        extras: Extras::default(),
+    };
+    let index = add(&mut d, &line, &Meta::default()).unwrap();
+    let r = annot(&d, 0, index).unwrap().0;
+    d.update_dict(r, |a| {
+        a.remove(b"Measure");
+    })
+    .unwrap();
+    assert_eq!(list(&d).unsupported.len(), 1);
+    let s = of(&d);
+    assert_eq!(s.unreadable, 0);
+    near(s.net_to_gross.unwrap(), 0.8);
+}
+
+#[test]
+fn an_overall_ratio_of_floors_with_only_one_basis_says_so() {
+    let mut d = doc(1, "");
+    gross_and_net(&mut d);
+    assert_eq!(said(&of(&d)).0, "");
+    area(&mut d, 0, block(0.0, 0.0, 200.0, 100.0), "First", "", Some(Basis::Gia));
+    let s = of(&d);
+    // 80 over 100 + 200.
+    near(s.net_to_gross.unwrap(), 80.0 / 300.0);
+    assert!(said(&s).0.contains("only GIA or only NIA"), "{:?}", said(&s));
+}
+
+#[test]
+fn imported_circles_and_rectangles_are_mentioned_but_not_listed() {
+    let mut d = doc(2, "");
+    gross_and_net(&mut d);
+    let scale = Object::Dict(Scale::new(0.1, "m", 2).unwrap().dictionary().unwrap());
+    for (subtype, measured) in [("Circle", true), ("Square", true), ("Square", false)] {
+        let mut shape = Dict::new();
+        shape.set(b"Type".to_vec(), Object::name("Annot"));
+        shape.set(b"Subtype".to_vec(), Object::name(subtype));
+        shape.set(b"Rect".to_vec(), nums([10.0, 10.0, 110.0, 110.0]));
+        if measured {
+            shape.set(b"Measure".to_vec(), scale.clone());
+        }
+        let shape = d.add(Object::Dict(shape));
+        let page = pdfcraft_model::pages(&d)[1].obj;
+        d.update_dict(page, |p| {
+            let mut all = p.get(b"Annots").and_then(Object::as_array).cloned().unwrap_or_default();
+            all.push(Object::Ref(shape));
+            p.set(b"Annots".to_vec(), Object::Array(all));
+        })
+        .unwrap();
+    }
+    let s = of(&d);
+    assert_eq!((s.rows.len(), s.shapes), (2, 2));
+    // Nobody can have given them a basis, so the ratio stands.
+    near(s.net_to_gross.unwrap(), 0.8);
+    let notes = said(&s).1;
+    assert!(notes.contains("2 circle or rectangle areas") && notes.contains("page 2"), "{notes}");
+}
+
+#[test]
+fn a_counted_area_on_a_hidden_layer_is_pointed_out() {
+    let mut d = doc(1, "");
+    gross_and_net(&mut d);
+    pdfcraft_annot::set_layer(&mut d, 0, 1, Some("Lettings")).unwrap();
+    let layer = pdfcraft_annot::layers(&d)[0].0;
+    assert_eq!(of(&d).hidden, 0);
+    let s = schedule_hiding(&d, &list(&d), &[layer]);
+    assert_eq!((s.rows[0].hidden, s.rows[1].hidden, s.hidden), (false, true, 1));
+    // It still counts: hiding a layer is not deleting it.
+    near(s.net_to_gross.unwrap(), 0.8);
+    assert!(said(&s).1.contains("hidden layer"));
+}
+
+#[test]
+fn the_area_unit_wins_over_a_length_unit_that_is_almost_the_same() {
+    // 100 x 100 points at 0.1 m are 100 m2 by length; the area format says a little more, or far more.
+    for (factor, want) in [(1.005, Some(100.5)), (1.5, None)] {
+        let mut d = doc(1, "");
+        let scale = Scale { area_factor: factor, ..Scale::new(0.1, "m", 2).unwrap() };
+        set_scale(&mut d, 0, [0.0, 0.0, 612.0, 792.0], "Plan", &scale).unwrap();
+        measure(&mut d, 0, block(0.0, 0.0, 100.0, 100.0), Extras::default());
+        let row = of(&d).rows[0].clone();
+        match want {
+            Some(m2) => near(row.m2.unwrap(), m2),
+            None => assert_eq!((row.m2, row.status), (None, Status::UnknownUnit)),
+        }
+    }
+}
+
+#[test]
+fn describing_an_area_dates_the_change() {
+    let mut d = doc(1, "");
+    let at = measure(&mut d, 0, block(0.0, 0.0, 100.0, 100.0), Extras::default());
+    let meta = Meta { date: Some("D:20260102030405Z".into()), ..Meta::default() };
+    set(&mut d, &[at], &Change { floor: Some("G".into()), ..Change::default() }, &meta).unwrap();
+    assert_eq!(text(&d, &annot(&d, 0, at.1).unwrap().1, b"M"), "D:20260102030405Z");
+}
+
+#[test]
+fn the_files_say_how_figures_are_rounded_and_the_csv_opens_with_its_accents() {
+    let mut d = doc(1, "");
+    assert!(notes(&of(&d)).is_empty(), "nothing to say about no areas");
+    gross_and_net(&mut d);
+    let text = csv(&of(&d));
+    assert!(text.starts_with('\u{feff}'), "Excel needs the mark");
+    assert!(text.contains("unrounded areas"), "{text}");
+}
+
+#[test]
+fn a_scale_remembers_how_much_its_page_was_resized() {
+    let scale = Scale { resized: 2.5, ..Scale::new(0.1, "m", 2).unwrap() };
+    let d = doc(1, "");
+    assert_eq!(Scale::read(&d, &Object::Dict(scale.dictionary().unwrap())).unwrap(), scale);
+    for bad in [Object::Real(f64::NAN), Object::Real(-1.0), Object::Real(0.0), Object::name("x")] {
+        let mut dict = scale.dictionary().unwrap();
+        dict.set(b"PCPageScale".to_vec(), bad);
+        assert_eq!(Scale::read(&d, &Object::Dict(dict)).unwrap().resized, 1.0);
+    }
 }

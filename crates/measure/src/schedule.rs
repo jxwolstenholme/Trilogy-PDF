@@ -6,7 +6,7 @@
 //! on paper; it is listed without a figure and kept out of the totals.
 use std::collections::HashMap;
 
-use pdfcraft_cos::Document;
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use serde::Serialize;
 
 use crate::details::{Basis, shown};
@@ -47,6 +47,8 @@ pub struct Row {
     pub cutouts: usize,
     /// The page's scale has changed since the figure on the drawing was written.
     pub outdated: bool,
+    /// Its layer isn't shown.
+    pub hidden: bool,
 }
 
 /// What some areas add up to, unrounded.
@@ -130,17 +132,44 @@ pub struct Schedule {
     pub unknown_unit: usize,
     /// Areas whose figure on the drawing is of an older scale.
     pub outdated: usize,
-    /// Measurements in the file that can't be read, so may be areas missing here.
+    /// Areas in the file that can't be read, so are missing here, and the pages they are on.
     pub unreadable: usize,
+    #[serde(skip)]
+    pub unreadable_pages: Vec<usize>,
+    /// Circles and rectangles another program measured, which are not listed, and their pages.
+    pub shapes: usize,
+    #[serde(skip)]
+    pub shape_pages: Vec<usize>,
+    /// Counted areas whose layer isn't shown.
+    pub hidden: usize,
     /// The file has more measurements than are read.
     pub truncated: bool,
 }
 
 /// The schedule of the areas in `listing`, which is of `doc`.
 pub fn schedule(doc: &Document, listing: &Listing) -> Schedule {
+    schedule_hiding(doc, listing, &[])
+}
+
+/// [`schedule`], while the layers `hidden` (their optional content groups) aren't shown.
+pub fn schedule_hiding(doc: &Document, listing: &Listing, hidden: &[ObjRef]) -> Schedule {
     let mut pages = Pages { pages: pdfcraft_model::pages(doc), scales: HashMap::new() };
-    let rows = listing.measurements.iter().filter(|m| m.reading.kind == Kind::Area).map(|m| row(doc, m, &mut pages)).collect();
-    let mut out = Schedule { rows, unreadable: listing.unsupported.len(), truncated: listing.truncated, ..Schedule::default() };
+    let mut rows: Vec<Row> = listing.measurements.iter().filter(|m| m.reading.kind == Kind::Area).map(|m| row(doc, m, &mut pages)).collect();
+    if !hidden.is_empty() {
+        for r in rows.iter_mut().filter(|r| r.m2.is_some()) {
+            let layer = pages.annotation(doc, r.page, r.index, |d| d.get(b"OC").and_then(Object::as_ref));
+            r.hidden = layer.is_some_and(|layer| hidden.contains(&layer));
+        }
+    }
+    let mut out = Schedule { rows, truncated: listing.truncated, ..Schedule::default() };
+    for u in &listing.unsupported {
+        if pages.annotation(doc, u.page, u.index, |d| crate::claimed_kind(doc, d)) == Some(Kind::Area) {
+            out.unreadable = out.unreadable.saturating_add(1);
+            out.unreadable_pages.push(u.page);
+        }
+    }
+    out.unreadable_pages.dedup();
+    pages.shapes(doc, &mut out);
     let (mut floors, mut uses) = (Groups::default(), Groups::default());
     for row in &out.rows {
         out.overall.take(row);
@@ -152,8 +181,11 @@ pub fn schedule(doc: &Document, listing: &Listing) -> Schedule {
             Status::Counted => {}
         }
         out.outdated += usize::from(row.outdated);
+        out.hidden += usize::from(row.hidden);
     }
-    let ratio = |g: &Group| g.net_to_gross().filter(|_| !listing.truncated);
+    // An area that is missing may be of any floor and either basis.
+    let whole = !out.truncated && out.unreadable == 0;
+    let ratio = |g: &Group| g.net_to_gross().filter(|_| whole);
     out.net_to_gross = ratio(&out.overall);
     out.floors = floors.finish().into_iter().map(|group| Floor { net_to_gross: ratio(&group), group }).collect();
     out.uses = uses.finish();
@@ -200,6 +232,32 @@ impl Pages {
         let set = self.scales.entry(page).or_insert_with(|| crate::viewports(doc, found));
         set.iter().find(|(b, _)| crate::within(b, at)).and_then(|(_, scale)| scale.as_ref())
     }
+    /// What `of` makes of the annotation at (`page`, `index`).
+    fn annotation<T>(&self, doc: &Document, page: usize, index: usize, of: impl FnOnce(&Dict) -> Option<T>) -> Option<T> {
+        let all = doc.resolve(self.pages.get(page)?.dict.get(b"Annots")?);
+        let one = doc.resolve(all.as_array()?.get(index)?);
+        of(one.as_dict()?)
+    }
+    /// Counts the circles and rectangles with a scale: other programs measure areas with them.
+    fn shapes(&self, doc: &Document, out: &mut Schedule) {
+        let mut left = crate::MAX_ANNOTATIONS;
+        for (at, page) in self.pages.iter().enumerate() {
+            let Some(all) = page.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+            let before = out.shapes;
+            for one in all.as_array().into_iter().flatten().take(left) {
+                let one = doc.resolve(one);
+                let Some(d) = one.as_dict().filter(|d| d.contains(b"Measure")) else { continue };
+                let subtype = d.get(b"Subtype").map(|s| doc.resolve(s));
+                if matches!(subtype.as_deref().and_then(Object::as_name), Some(b"Circle" | b"Square")) && crate::claimed_kind(doc, d).is_none() {
+                    out.shapes = out.shapes.saturating_add(1);
+                }
+            }
+            left = left.saturating_sub(all.as_array().map_or(0, |a| a.len()));
+            if out.shapes > before {
+                out.shape_pages.push(at);
+            }
+        }
+    }
     fn user_unit(&self, doc: &Document, page: usize) -> f64 {
         self.pages.get(page).map_or(1.0, |p| p.user_unit(doc))
     }
@@ -227,6 +285,7 @@ fn row(doc: &Document, m: &Measurement, pages: &mut Pages) -> Row {
         deduct: m.extras.deduct,
         cutouts: m.extras.cutouts.len(),
         outdated: saved.zip(area).is_some_and(|(was, is)| (was - is).abs() > is.abs() * 1e-6),
+        hidden: false,
     }
 }
 
@@ -249,10 +308,11 @@ fn square_metres(m: &Measurement, scale: &Scale) -> Option<f64> {
     }
 }
 
-/// Whether `scale` only gives sizes on paper, as measurements do until a scale is set.
+/// Whether `scale` only gives sizes on paper, as measurements do until a scale is set: the paper
+/// it was measured on, however its page has been resized since.
 fn on_paper(scale: &Scale, user_unit: f64) -> bool {
     let paper = user_unit * POINT_IN_METRES;
-    let full_size = |v: f64| metres(&scale.unit).is_some_and(|u| (v * scale.distance_factor * u - paper).abs() <= paper * 1e-6);
+    let full_size = |v: f64| metres(&scale.unit).is_some_and(|u| (v * scale.resized * scale.distance_factor * u - paper).abs() <= paper * 1e-6);
     full_size(scale.x) && full_size(scale.y)
 }
 
@@ -291,22 +351,38 @@ fn area_unit(label: &str) -> Option<f64> {
     metres(length).map(|m| m * m)
 }
 
-/// Something to know, as English to be translated: `{n}` stands for the count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Pages a note names before it leaves the rest out.
+const PAGES_NAMED: usize = 5;
+
+/// Something to know, as English to be translated: `{n}` stands for the count and `{pages}` for
+/// [`Note::pages`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Note {
     pub count: usize,
     pub one: &'static str,
     pub many: &'static str,
+    /// The numbers of the pages it is about, the first being 1.
+    pub pages: String,
+    /// Nothing is wrong or missing: it says how to read the figures.
+    pub aside: bool,
 }
 impl Note {
     fn plain(text: &'static str) -> Self {
-        Note { count: 1, one: text, many: text }
+        Self::of(1, text, text)
+    }
+    fn of(count: usize, one: &'static str, many: &'static str) -> Self {
+        Note { count, one, many, ..Note::default() }
+    }
+    fn on(self, pages: &[usize]) -> Self {
+        let named: Vec<String> = pages.iter().take(PAGES_NAMED).map(|p| p.saturating_add(1).to_string()).collect();
+        let rest = if pages.len() > PAGES_NAMED { ", …" } else { "" };
+        Note { pages: format!("{}{rest}", named.join(", ")), ..self }
     }
 }
 impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = if self.count == 1 { self.one } else { self.many };
-        f.write_str(&text.replace("{n}", &self.count.to_string()))
+        f.write_str(&text.replace("{n}", &self.count.to_string()).replace("{pages}", &self.pages))
     }
 }
 
@@ -390,7 +466,7 @@ pub fn table(s: &Schedule) -> Vec<Line> {
         totals(&mut out, g, Cell::Blank, named(&g.name, "No use"));
     }
     out.extend([gap(), title("Net to gross (NIA divided by GIA)")]);
-    let mut ratio = |floor: Cell, g: &Group, ratio: Option<f64>| {
+    let mut ratio = |floor: Cell, g: &Group, ratio: Option<f64>, why: &'static str| {
         let blank = || Cell::Blank;
         out.push(line(
             false,
@@ -403,13 +479,16 @@ pub fn table(s: &Schedule) -> Vec<Line> {
                 blank(),
                 blank(),
                 ratio.map_or(Cell::Blank, Cell::Ratio),
-                Cell::Fixed(no_ratio(g, ratio, s.truncated)),
+                Cell::Fixed(if ratio.is_none() { no_ratio(s, g) } else { why }),
             ],
         ));
     };
-    ratio(Cell::Fixed("All floors"), &s.overall, s.net_to_gross);
+    // Areas of floors with one of the two weigh on one side only.
+    let uneven = s.floors.iter().any(|f| f.group.gia.is_some() != f.group.nia.is_some());
+    let mixed = if uneven { "Some floors have only GIA or only NIA" } else { "" };
+    ratio(Cell::Fixed("All floors"), &s.overall, s.net_to_gross, mixed);
     for f in &s.floors {
-        ratio(named(&f.group.name, "No floor"), &f.group, f.net_to_gross);
+        ratio(named(&f.group.name, "No floor"), &f.group, f.net_to_gross, "");
     }
     out
 }
@@ -438,53 +517,64 @@ fn row_notes(r: &Row) -> Vec<Note> {
         out.push(Note::plain("Deducted"));
     }
     if r.cutouts > 0 {
-        out.push(Note { count: r.cutouts, one: "{n} cut-out taken off", many: "{n} cut-outs taken off" });
+        out.push(Note::of(r.cutouts, "{n} cut-out taken off", "{n} cut-outs taken off"));
     }
     if r.outdated {
-        out.push(Note::plain("Drawing shows an older figure"));
+        out.push(Note::plain("Drawing shows a different figure"));
+    }
+    if r.hidden {
+        out.push(Note::plain("On a hidden layer"));
     }
     out
 }
 
-/// Why a net to gross is blank.
-fn no_ratio(g: &Group, ratio: Option<f64>, truncated: bool) -> &'static str {
-    match (ratio, g.gia, g.nia) {
-        (Some(_), ..) => "",
-        _ if g.ratio_incomplete || truncated => "Some GIA or NIA areas are left out",
-        (None, None, None) => "No GIA or NIA",
-        (None, None, _) => "No GIA",
-        (None, _, None) => "No NIA",
+/// Why the net to gross of `g` is blank.
+fn no_ratio(s: &Schedule, g: &Group) -> &'static str {
+    match (g.gia, g.nia) {
+        _ if g.ratio_incomplete || s.truncated => "Some GIA or NIA areas are left out",
+        _ if s.unreadable > 0 => "Some areas could not be read",
+        (None, None) => "No GIA or NIA",
+        (None, _) => "No GIA",
+        (_, None) => "No NIA",
         _ => "GIA and NIA must be above zero",
     }
 }
 
-/// What the schedule leaves out; empty when it is all there.
+/// What the schedule leaves out and how to read it; empty when it lists nothing and nothing is missing.
 pub fn notes(s: &Schedule) -> Vec<Note> {
     let counts = [
-        Note {
-            count: s.no_scale,
-            one: "{n} area has no scale and is left out of the totals.",
-            many: "{n} areas have no scale and are left out of the totals.",
-        },
-        Note {
-            count: s.unknown_unit,
-            one: "{n} area is in a unit that is not recognised and is left out of the totals.",
-            many: "{n} areas are in a unit that is not recognised and are left out of the totals.",
-        },
-        Note {
-            count: s.outdated,
-            one: "{n} area has an older figure on the drawing than its page's scale gives.",
-            many: "{n} areas have an older figure on the drawing than their page's scale gives.",
-        },
-        Note {
-            count: s.unreadable,
-            one: "{n} measurement could not be read and may be missing here.",
-            many: "{n} measurements could not be read and may be missing here.",
-        },
+        Note::of(s.no_scale, "{n} area has no scale and is left out of the totals.", "{n} areas have no scale and are left out of the totals."),
+        Note::of(
+            s.unknown_unit,
+            "{n} area is in a unit that is not recognised and is left out of the totals.",
+            "{n} areas are in a unit that is not recognised and are left out of the totals.",
+        ),
+        Note::of(
+            s.outdated,
+            "{n} area has a different figure on the drawing. The schedule uses the scale its page has now; check which is right.",
+            "{n} areas have a different figure on the drawing. The schedule uses the scale their page has now; check which is right.",
+        ),
+        Note::of(
+            s.unreadable,
+            "{n} area could not be read and is missing here: see page {pages}.",
+            "{n} areas could not be read and are missing here: see page {pages}.",
+        )
+        .on(&s.unreadable_pages),
+        Note::of(
+            s.shapes,
+            "{n} circle or rectangle area measured in another program is not listed: see page {pages}.",
+            "{n} circle or rectangle areas measured in another program are not listed: see page {pages}.",
+        )
+        .on(&s.shape_pages),
+        Note::of(s.hidden, "{n} area in the totals is on a hidden layer.", "{n} areas in the totals are on a hidden layer."),
     ];
     let mut out: Vec<Note> = counts.into_iter().filter(|n| n.count > 0).collect();
     if s.truncated {
         out.push(Note::plain("The file has too many measurements to read; some are missing here."));
+    }
+    if !s.rows.is_empty() {
+        let rounding = Note::plain("The figures in the rows are rounded. Totals are worked out from the unrounded areas.");
+        out.push(Note { aside: true, ..rounding });
     }
     out
 }

@@ -118,7 +118,13 @@ pub struct Scale {
     /// decimal scales with a decimal point, which `unit`, `area_unit` and `precision` describe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
+    /// How many times larger its page has been made since the scale was set, kept as
+    /// [`RESIZED_KEY`]: what tells a size on paper from a real scale once the page is resized.
+    #[serde(skip)]
+    pub resized: f64,
 }
+/// Written into `/Measure` by scaling pages, which rescales the factors (`pdfcraft-organize`).
+const RESIZED_KEY: &[u8] = b"PCPageScale";
 impl Default for Scale {
     fn default() -> Self {
         Self {
@@ -131,6 +137,7 @@ impl Default for Scale {
             precision: 2,
             ratio: "1 in = 1 in".into(),
             formats: None,
+            resized: 1.0,
         }
     }
 }
@@ -146,6 +153,7 @@ impl Scale {
             precision,
             ratio: format!("1 pt = {units_per_user_unit} {unit}"),
             formats: None,
+            resized: 1.0,
         };
         out.validate()?;
         Ok(out)
@@ -240,6 +248,9 @@ impl Scale {
         d.set(b"Type".to_vec(), Object::name("Measure"));
         d.set(b"Subtype".to_vec(), Object::name("RL"));
         d.set(b"R".to_vec(), PdfString::text(&self.ratio));
+        if self.resized != 1.0 {
+            d.set(RESIZED_KEY.to_vec(), Object::Real(self.resized));
+        }
         if let Some(f) = &self.formats {
             d.set(b"X".to_vec(), imported(&f.x, &self.unit, self.x));
             match &f.y {
@@ -316,7 +327,8 @@ impl Scale {
             })
             .unwrap_or(0);
         let formats = (!plain).then_some(Formats { x: xs, y: ys, cyx, distance: distances, area: areas });
-        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), formats };
+        let resized = d.get(RESIZED_KEY).and_then(|o| doc.resolve(o).as_f64()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
+        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), formats, resized };
         out.validate()?;
         Ok(out)
     }

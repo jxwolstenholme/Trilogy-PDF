@@ -343,8 +343,17 @@ impl Looks {
     }
 }
 
+/// [`workbook`], with the first `rows` rows of every sheet kept in view while the rest scrolls.
+pub fn workbook_with_frozen_rows(sheets: &[Sheet], rows: u32) -> Result<Vec<u8>, Error> {
+    write(sheets, rows)
+}
+
 /// The bytes of an .xlsx file holding `sheets`, in order.
 pub fn workbook(sheets: &[Sheet]) -> Result<Vec<u8>, Error> {
+    write(sheets, 0)
+}
+
+fn write(sheets: &[Sheet], frozen: u32) -> Result<Vec<u8>, Error> {
     if sheets.is_empty() {
         return Err(Error::NoSheets);
     }
@@ -406,6 +415,16 @@ pub fn workbook(sheets: &[Sheet]) -> Result<Vec<u8>, Error> {
         for (c, w) in sheet.widths.iter().enumerate().filter(|(_, w)| w.is_finite() && **w > 0.0) {
             let (first, last) = (c as u32, c as u32);
             ws.part.columns.push(x::Column { first, last, width: Some(w.min(MAX_WIDTH)), custom_width: true, ..x::Column::default() });
+        }
+        if frozen > 0 && (frozen as usize) < sheet.rows.len() {
+            let pane = x::Pane {
+                y_split: Some(f64::from(frozen)),
+                top_left_cell: Some(x::CellRef::new(frozen, 0).a1()),
+                active_pane: Some("bottomLeft".into()),
+                state: Some("frozen".into()),
+                ..x::Pane::default()
+            };
+            ws.part.features.views.push(x::SheetView { workbook_view_id: Some(0), pane: Some(pane), ..x::SheetView::default() });
         }
         doc.workbook.sheets.push(x::SheetEntry {
             name: name.clone(),
@@ -469,6 +488,15 @@ mod tests {
         assert!(bold("A1") && bold("C1") && !bold("A2") && !bold("C2"));
         let columns = &doc.worksheets[0].as_ref().unwrap().part.columns;
         assert_eq!(columns.iter().map(|c| (c.first, c.width)).collect::<Vec<_>>(), [(0, Some(20.0)), (2, Some(12.0))]);
+    }
+
+    #[test]
+    fn frozen_rows_stay_in_view_and_none_are_frozen_unasked() {
+        let sheet = Sheet::new("T").with_row(Row::heading(["Unit"])).with_row(Row::new([Cell::text("Flat 1")]));
+        let pane = |bytes: Vec<u8>| read(&bytes).worksheets[0].as_ref().unwrap().part.features.views.first().and_then(|v| v.pane.clone());
+        assert_eq!(pane(workbook(std::slice::from_ref(&sheet)).unwrap()), None);
+        let frozen = pane(workbook_with_frozen_rows(&[sheet], 1).unwrap()).expect("a pane");
+        assert_eq!((frozen.y_split, frozen.top_left_cell.as_deref(), frozen.state.as_deref()), (Some(1.0), Some("A2"), Some("frozen")));
     }
 
     #[test]

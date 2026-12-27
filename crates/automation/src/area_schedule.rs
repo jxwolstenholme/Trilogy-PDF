@@ -62,12 +62,13 @@ impl Automation {
     }
 
     pub(crate) fn area_schedule_export(&self, a: &Args) -> Result<Value> {
-        let s = self.doc(a)?.area_schedule().map_err(failed)?;
+        let doc = self.doc(a)?;
+        let s = doc.area_schedule().map_err(failed)?;
         let out = a.str("out")?;
         let target = self.resolve(out, true)?;
         let extension = target.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
         let bytes = match extension.as_str() {
-            "xlsx" => pdfcraft_engine::area_schedule::workbook(&s).map_err(failed)?,
+            "xlsx" => pdfcraft_engine::area_schedule::workbook(&s, &doc.name, &self.session.stamp_line("{date}", "")).map_err(failed)?,
             "csv" => schedule::csv(&s).into_bytes(),
             _ => return Err(ToolError::InvalidArgs("out must end in .xlsx or .csv".into())),
         };
