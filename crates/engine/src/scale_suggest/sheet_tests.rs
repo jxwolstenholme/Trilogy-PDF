@@ -282,3 +282,88 @@ fn a_strip_along_the_bottom_of_a_small_sheet_is_a_title_block() {
     let found = sheet(A3, &strip).unwrap();
     assert!(found.certain(), "{:?}", found.notes());
 }
+
+#[test]
+fn sizes_stated_in_different_places_have_to_agree_for_this_page() {
+    // Each is for a paper size, and one of them for this page's own.
+    let elsewhere = [
+        (A3, vec![("SITE PLAN", 0.3, 0.5, 9.0), ("Scale 1:1250 @ A3", 0.3, 0.509, 7.0)], "1:1250"),
+        (A1, vec![("KERB DETAIL", 0.3, 0.5, 9.0), ("Scale 1:5 @ A3", 0.3, 0.509, 7.0)], "1:5"),
+        (A1, vec![("Window details 1:10 @ A3", 0.3, 0.5, 9.0)], "1:10"),
+        (A3, vec![("1:200 @ A3", 0.3, 0.95, 9.0), ("Scale", 0.3, 0.94, 5.5)], "1:200"),
+    ];
+    for (paper, other, named) in elsewhere {
+        // The last one would agree with 1:100 @ A1, so the block says 1:50 there.
+        let own = if named == "1:200" { ("1:50 @ A1", 0.88, 0.957, 9.0) } else { SIZED };
+        let items: Vec<Item> = [LABEL, own].into_iter().chain(other).collect();
+        let why = none(paper, &items);
+        assert!(why.contains(named) && why.contains(ratio_of(own.0)), "both are named: {why}");
+    }
+    // The same scale, said for another size of paper.
+    offers(A1, &[LABEL, SIZED, ("PLAN SCALE 1:200 @ A3", 0.3, 0.5, 9.0)], 100.0, true);
+    // One statement can give a drawing two scales for two prints, on one line or on two.
+    for value in [vec![("1:50 @ A1 / 1:200 @ A3", 0.88, 0.922, 6.0)], vec![("1:50 @ A1", 0.88, 0.919, 6.0), ("1:200 @ A3", 0.88, 0.926, 6.0)]] {
+        let items: Vec<Item> = [("Scale", 0.88, 0.91, 5.5)].into_iter().chain(value).collect();
+        offers(A1, &items, 50.0, true);
+        offers(A3, &items, 200.0, true);
+    }
+}
+
+fn ratio_of(words: &str) -> &str {
+    words.split(' ').next().unwrap()
+}
+
+#[test]
+fn the_word_scale_near_the_title_block_is_not_yet_in_it() {
+    // A detail over the block, with its title and without.
+    offers(A1, &[("Scale 1:5 @ A1", 0.88, 0.75, 6.0)], 5.0, false);
+    offers(A1, &[("TYPICAL KERB DETAIL", 0.88, 0.777, 7.0), ("Scale 1:5 @ A1", 0.88, 0.786, 6.0)], 5.0, false);
+    // One drawn among the cells, whatever it is called.
+    let s = offers(A1, &[("SITE CONTEXT", 0.88, 0.915, 7.0), ("Scale 1:1250 @ A1", 0.88, 0.924, 6.0)], 1250.0, false);
+    assert!(says(&s, "SITE CONTEXT"), "{:?}", s.notes());
+    none(A1, &[LABEL, ("TYPICAL KERB DETAIL", 0.88, 0.777, 7.0), ("Scale 1:5 @ A1", 0.88, 0.786, 6.0)]);
+    // The headings of a schedule are no title block.
+    let schedule = [("Number", 0.62, 0.79, 7.0), ("Status", 0.66, 0.79, 7.0), ("Rev", 0.70, 0.79, 7.0), ("Issue", 0.74, 0.79, 7.0)];
+    let items: Vec<Item> = schedule.into_iter().chain([("Scale 1:50 @ A1", 0.62, 0.799, 7.0)]).collect();
+    assert!(!sheet(A1, &items).unwrap().certain());
+    // The drawing's own title right over the scale is the sheet's, on two lines too.
+    offers(A1, &[("Scale", 0.88, 0.901, 5.5), ("1:100 @ A1", 0.88, 0.913, 9.0)], 100.0, true);
+    let two_lines = [("and Roof", 0.88, 0.901, 14.0), ("Scale", 0.88, 0.915, 5.5), ("1:100 @ A1", 0.88, 0.927, 9.0)];
+    offers(A1, &two_lines, 100.0, true);
+}
+
+#[test]
+fn a_scale_for_each_size_of_print_is_the_sheets() {
+    // Beside the block, a heading for each size.
+    let rows = [("Scale @ A1:", 0.80, 0.90, 7.0), ("1:100", 0.835, 0.90, 8.0), ("Scale @ A3:", 0.80, 0.909, 7.0), ("1:200", 0.835, 0.909, 8.0)];
+    offers(A1, &rows, 100.0, true);
+    offers(A3, &rows, 200.0, true);
+    offers(A1, &rows[..2], 100.0, false);
+}
+
+#[test]
+fn a_view_is_a_view_whatever_it_shows_and_wherever_its_scale_stands() {
+    for view in [
+        vec![("RAMP SECTION 1:20", 0.3, 0.5, 9.0)],
+        vec![("PIPE BEDDING DETAIL", 0.3, 0.5, 9.0), ("1:20", 0.3, 0.509, 7.0)],
+        vec![("1:20 SECTION A-A", 0.3, 0.5, 9.0)],
+        vec![("SECTION 1:20 A-A", 0.3, 0.5, 9.0)],
+        vec![("Typical section through parapet and gutter at level five 1:20", 0.3, 0.5, 9.0)],
+        vec![("Section B-B", 0.3, 0.5, 9.0), ("1:20", 0.39, 0.5, 9.0)],
+        vec![("Bay study", 0.3, 0.5, 9.0), ("1:30", 0.3, 0.509, 7.0)],
+    ] {
+        let items: Vec<Item> = [LABEL, SIZED].into_iter().chain(view).collect();
+        let s = offers(A1, &items, 100.0, false);
+        assert!(says(&s, "views"), "{items:?}: {:?}", s.notes());
+    }
+    let slopes =
+        [LABEL, SIZED, ("Pipe laid at 1:50", 0.3, 0.5, 7.0), ("1:20 ramp", 0.3, 0.6, 7.0), ("Drain", 0.3, 0.4, 7.0), ("1:100", 0.3, 0.408, 7.0)];
+    offers(A1, &slopes, 100.0, true);
+}
+
+#[test]
+fn a_sheet_shown_as_a_small_figure_does_not_start_ticked() {
+    let figure: Vec<Item> = strip(&[LABEL, SIZED]).into_iter().map(|(t, x, y, points)| (t, 0.9 + 0.1 * x, 0.9 + 0.1 * y, points * 0.1)).collect();
+    let s = sheet(A1, &figure).unwrap();
+    assert!(!s.certain() && says(&s, "small"), "{:?}", s.notes());
+}

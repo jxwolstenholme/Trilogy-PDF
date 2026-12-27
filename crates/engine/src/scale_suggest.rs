@@ -93,6 +93,8 @@ pub enum Doubt {
     Unless,
     /// Another "Scale" label has no scale that can be read.
     OtherLabel,
+    /// Its letters are too small to read on this page.
+    TooSmall,
     /// Views are titled with other scales.
     OtherViews { scales: Vec<String> },
 }
@@ -105,6 +107,7 @@ impl Doubt {
             Self::OneView { words } => ("It stands with \"{words}\", so it may be for one view only.", vec![("words", words.clone())]),
             Self::Unless => ("The sheet says \"unless noted otherwise\", so parts of it can be at another scale.", vec![]),
             Self::OtherLabel => ("Another \"Scale\" label on the sheet has no scale that can be read.", vec![]),
+            Self::TooSmall => ("Its letters are too small to read at this size, so it may belong to a drawing shown here as a small figure.", vec![]),
             Self::OtherViews { scales } => {
                 ("Some views look to be at other scales: {scales}. One scale for the page is wrong for them.", vec![("scales", scales.join(", "))])
             }

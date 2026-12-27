@@ -22,6 +22,12 @@ const BLOCK_REACH: f64 = 0.2;
 const BLOCK_HEADINGS: usize = 3;
 /// How far outside the headings round it a cell of the title block can reach, in text heights.
 const CELL_EDGE: f64 = 3.0;
+/// How high letters are that can still be read, in points; the box of a letter is a little higher than its size.
+const SMALLEST: f64 = 1.3;
+/// Most lines of a drawing's title that are followed up to its heading.
+const TITLE_LINES: usize = 5;
+/// How far a view's scale can stand to the right of its title, in text heights: at the other end of the line under it.
+const TITLE_REACH: f64 = 60.0;
 /// Most words in the title of a view.
 const TITLE_WORDS: usize = 6;
 /// How much two sizes of one sheet may differ by when their scales are worked out for a third: rounding ("1:70").
@@ -50,7 +56,7 @@ const HEADINGS: [&str; 19] = [
 ];
 
 /// The leading figures of the scales that views are drawn at. Falls and ramps are often at others, such as 1:40 and 1:12.
-const VIEW_SCALES: [f64; 6] = [1.0, 1.25, 2.0, 2.5, 5.0, 7.5];
+const VIEW_SCALES: [f64; 7] = [1.0, 1.25, 2.0, 2.5, 3.0, 5.0, 7.5];
 
 /// Words that make a ratio beside them a slope or a mix.
 const SLOPES: [&str; 23] = [
@@ -82,6 +88,27 @@ const SLOPES: [&str; 23] = [
 /// Words of a small plan drawn at a scale of its own.
 const INSETS: [&str; 3] = ["key", "location", "inset"];
 
+/// Words that make a title a view's, whatever the view is of: "Ramp section".
+const VIEWS: [&str; 14] = [
+    "section",
+    "sections",
+    "detail",
+    "details",
+    "plan",
+    "plans",
+    "elevation",
+    "elevations",
+    "view",
+    "views",
+    "layout",
+    "profile",
+    "isometric",
+    "study",
+];
+
+/// Headings of a title block and not of a schedule or a table of revisions.
+const OWN_HEADINGS: [&str; 10] = ["project", "client", "drawing", "drg", "dwg", "title", "drawn", "checked", "job", "approved"];
+
 /// How a scale is tied to the sheet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tie {
@@ -103,12 +130,16 @@ struct Statement {
     /// Sizes in the label itself: "Scale @ A1".
     label_sizes: Vec<u8>,
     on_page: Rect,
+    /// The phrase it starts in: the label's, if it has one.
+    first: Rect,
+    /// The height of the letters there.
+    height: f64,
 }
 
 impl Statement {
-    fn new(tie: Tie, words: String, tokens: &[Token], on_page: Rect) -> Self {
+    fn new(tie: Tie, words: String, tokens: &[Token], phrase: &Phrase) -> Self {
         let toks: Vec<Tok> = tokens.iter().map(|t| t.tok).filter(|t| *t != Tok::Apart).collect();
-        Statement { tie, beside: None, words, toks, label_sizes: vec![], on_page }
+        Statement { tie, beside: None, words, toks, label_sizes: vec![], on_page: phrase.on_page, first: phrase.on_page, height: phrase.height }
     }
 }
 
@@ -163,13 +194,17 @@ pub(super) fn resolve(phrases: &[Phrase], size: [f64; 2]) -> Result<Suggestion, 
     }
     let block = Block::of(phrases, size);
     let (mut stated, unread) = labelled(phrases)?;
-    stated.extend(phrases.iter().filter_map(with_size));
+    // The lines under a label are its own.
+    let sized: Vec<Statement> =
+        phrases.iter().filter_map(with_size).filter(|s| !stated.iter().any(|l| inside(&l.on_page, &s.on_page, 0.01))).collect();
+    stated.extend(sized);
     if unread.is_empty() && !stated.iter().any(|s| s.tie != Tie::View) {
         stated.extend(in_title_block(phrases, &block));
     }
     // A label with nothing to read is no place for a scale from elsewhere.
-    let own = |s: &Statement| s.tie == Tie::Label && block.near(&s.on_page, true);
-    let mut pairs = pairs_of(&stated)?;
+    let own = |s: &Statement| s.tie == Tie::Label && block.near(&s.on_page, true) && title_over(phrases, s).is_none();
+    let groups = pairs_of(&stated)?;
+    let mut pairs: Vec<Pair> = groups.concat();
     if let Some((words, _)) = unread.first().filter(|_| !stated.iter().any(own)) {
         return Err(Reason::Unread { words: words.clone() });
     }
@@ -177,7 +212,7 @@ pub(super) fn resolve(phrases: &[Phrase], size: [f64; 2]) -> Result<Suggestion, 
         return Err(Reason::OneView { words: quote(&view.words) });
     }
     let mut found =
-        if pairs.iter().any(|(_, s)| s.is_some()) { for_size(&pairs, &stated, size) } else { unsized_scale(&pairs, &stated, phrases, size) }
+        if pairs.iter().any(|(_, s)| s.is_some()) { for_size(&groups, &stated, size) } else { unsized_scale(&pairs, &stated, phrases, size) }
             .ok_or(Reason::NotFound { few_words })??;
     if !usual(found.stated) {
         return Err(Reason::Unclear { words: found.words });
@@ -209,19 +244,26 @@ fn doubts(found: &Suggestion, stated: &[Statement], block: &Block, phrases: &[Ph
     }
     let same_scale = |s: &&Statement| s.toks.iter().any(|t| matches!(t, Tok::Ratio { n, .. } if same(*n, found.stated)));
     let its: Vec<&Statement> = stated.iter().filter(same_scale).collect();
+    // "Scale @ A1" and "Scale @ A3", each with its own, are for the prints of a sheet and not for a view.
+    let for_prints = |s: &Statement| s.label_sizes.first().is_some_and(|a| stated.iter().any(|o| o.label_sizes.first().is_some_and(|b| a != b)));
+    let heading = |s: &Statement| phrases.iter().any(|p| p.on_page == s.first && !p.tokens.iter().any(|t| matches!(t.tok, Tok::Ratio { .. })));
     let there = |s: &Statement| match s.tie {
-        Tie::Label => block.near(&s.on_page, true),
-        // The height of its letters, whichever way it is turned.
-        Tie::Cell => block.holds(&s.on_page, (s.on_page[2] - s.on_page[0]).min(s.on_page[3] - s.on_page[1])),
+        Tie::Label => {
+            block.holds(&s.first, s.height, true) || block.near(&s.first, true) && (for_prints(s) || heading(s) && block.in_row(&s.first, s.height))
+        }
+        Tie::Cell => block.holds(&s.first, s.height, false),
         Tie::View => false,
     };
     let in_block: Vec<&&Statement> = its.iter().filter(|s| there(s)).collect();
     if in_block.is_empty() {
         out.push(Doubt::NoTitleBlock);
-    } else if !in_block.iter().any(|s| s.beside.is_none() && inset_over(phrases, s).is_none())
-        && let Some(words) = in_block.iter().find_map(|s| s.beside.clone().or_else(|| inset_over(phrases, s)))
+    } else if !in_block.iter().any(|s| s.beside.is_none() && title_over(phrases, s).is_none())
+        && let Some(words) = in_block.iter().find_map(|s| s.beside.clone().or_else(|| title_over(phrases, s)))
     {
         out.push(Doubt::OneView { words });
+    }
+    if !its.iter().any(|s| s.height >= SMALLEST) {
+        out.push(Doubt::TooSmall);
     }
     if its.iter().any(|s| s.toks.contains(&Tok::Unless)) {
         out.push(Doubt::Unless);
@@ -243,28 +285,55 @@ fn has_word(phrase: &Phrase, list: &[&str]) -> bool {
     lower_words(&phrase.text()).iter().any(|w| list.contains(&w.as_str()))
 }
 
-/// The title of the inset that `statement` stands under.
-fn inset_over(phrases: &[Phrase], statement: &Statement) -> Option<String> {
-    let own = phrases.iter().position(|p| p.on_page == statement.on_page || inside(&statement.on_page, &p.on_page, 0.01))?;
-    let over = phrases.get(nearest_above(phrases, own)?)?;
-    has_word(over, &INSETS).then(|| quote(&over.text()))
+/// The title right over `statement` that is neither a heading nor the drawing's own, which has a heading: a view's.
+fn title_over(phrases: &[Phrase], statement: &Statement) -> Option<String> {
+    let own = phrases.iter().position(|p| p.on_page == statement.first)?;
+    let mut at = nearest_above(phrases, own)?;
+    let over = phrases.get(at)?;
+    if has_word(over, &INSETS) {
+        return Some(quote(&over.text()));
+    }
+    if names_a_cell(over) || !over.tokens.iter().any(|t| t.tok == Tok::Word) {
+        return None;
+    }
+    // Up the lines of a title, which are as high as each other and close together, to what it is the title of.
+    for _ in 0..TITLE_LINES {
+        let line = phrases.get(at)?;
+        let headed = |i: Option<usize>| i.and_then(|i| phrases.get(i)).is_some_and(names_a_cell);
+        let above = nearest_above(phrases, at);
+        if headed(above) || headed(nearest_left(phrases, at)) {
+            return None;
+        }
+        let next = above.filter(|i| {
+            phrases.get(*i).is_some_and(|p| (p.height - line.height).abs() <= 0.1 * line.height && line.rect[1] - p.rect[3] <= 0.6 * line.height)
+        });
+        let Some(next) = next else { break };
+        at = next;
+    }
+    Some(quote(&over.text()))
 }
 
 /// The scales that views give in their titles without the word "Scale": "Section A-A 1:20", or 1:20 under "Section A-A".
 fn at_other_scales(phrases: &[Phrase]) -> Vec<f64> {
     let mut out = Vec::new();
     let title = |p: &Phrase| p.tokens.iter().filter(|t| t.tok == Tok::Word).count() > 0 && lower_words(&p.text()).len() <= 2 * TITLE_WORDS;
+    let slope = |p: &Phrase| has_word(p, &SLOPES) && !has_word(p, &VIEWS);
     let mut looked = 0usize;
     for (i, phrase) in phrases.iter().enumerate() {
         let Some(last) = phrase.tokens.iter().rposition(|t| matches!(t.tok, Tok::Ratio { slash: false, .. })) else { continue };
         let Some(Tok::Ratio { n, .. }) = phrase.tokens.get(last).map(|t| t.tok) else { continue };
         let at_end = phrase.tokens.iter().skip(last).all(|t| !matches!(t.tok, Tok::Word | Tok::Scale | Tok::Bad));
-        if !at_end || !VIEW_SCALES.iter().any(|m| same(*m, leading(n))) || has_word(phrase, &SLOPES) || out.iter().any(|m| same(*m, n)) {
+        if !VIEW_SCALES.iter().any(|m| same(*m, leading(n))) || slope(phrase) || out.iter().any(|m| same(*m, n)) {
             continue;
         }
         let words = phrase.tokens.iter().filter(|t| matches!(t.tok, Tok::Word | Tok::Scale)).count();
+        // "Section A-A 1:20", "1:20 Section A-A" and "Section 1:20 A-A", but not "Door D12 moved 1:50 details added".
         let titled = if words > 0 {
-            words <= TITLE_WORDS
+            let view = has_word(phrase, &VIEWS);
+            let before = phrase.words_of(phrase.tokens.get(..last).unwrap_or_default());
+            let named = lower_words(&before).iter().any(|w| VIEWS.contains(&w.as_str()));
+            let at_start = !phrase.tokens.iter().take(last).any(|t| matches!(t.tok, Tok::Word | Tok::Scale));
+            if at_end { words <= if view { 2 * TITLE_WORDS } else { TITLE_WORDS } } else { words <= TITLE_WORDS && (at_start || named) }
         } else {
             looked = looked.saturating_add(1);
             looked <= MAX_LABELS
@@ -272,7 +341,10 @@ fn at_other_scales(phrases: &[Phrase]) -> Vec<f64> {
                     .into_iter()
                     .flatten()
                     .filter_map(|t| phrases.get(t))
-                    .any(|t| title(t) && !has_word(t, &SLOPES))
+                    .any(|t| title(t) && !slope(t))
+                || (words == 0
+                    && looked <= MAX_LABELS
+                    && nearest_left_within(phrases, i, TITLE_REACH).and_then(|t| phrases.get(t)).is_some_and(|t| title(t) && has_word(t, &VIEWS)))
         };
         if titled {
             out.push(n);
@@ -336,7 +408,7 @@ fn at_label(phrases: &[Phrase], i: usize, k: usize) -> Option<Label> {
     let title = before.iter().any(is_word).then(|| quote(&phrase.words_of(before)));
     if states_scale(rest) {
         let own = phrase.tokens.get(k..=k.saturating_add(rest.len()))?;
-        let mut out = Statement::new(Tie::Label, phrase.words_of(own), rest, phrase.on_page);
+        let mut out = Statement::new(Tie::Label, phrase.words_of(own), rest, phrase);
         // The rest of this cell, up to the next label.
         let more = after.get(rest.len()..).unwrap_or_default();
         let more = more.split(|t| t.tok == Tok::Scale).next().unwrap_or_default();
@@ -358,7 +430,7 @@ fn at_label(phrases: &[Phrase], i: usize, k: usize) -> Option<Label> {
     let ahead = before.get(from..).unwrap_or_default();
     if to_end && states_scale(ahead) {
         let own: Vec<Token> = ahead.iter().chain(rest).copied().collect();
-        let mut out = Statement::new(Tie::Label, phrase.words_of(phrase.tokens.get(from..)?), &own, phrase.on_page);
+        let mut out = Statement::new(Tie::Label, phrase.words_of(phrase.tokens.get(from..)?), &own, phrase);
         out.beside = title;
         return Some(Label::States(out));
     }
@@ -388,7 +460,7 @@ fn at_label(phrases: &[Phrase], i: usize, k: usize) -> Option<Label> {
             }
         }
     }
-    let mut out = Statement::new(Tie::Label, String::new(), &[], phrase.on_page);
+    let mut out = Statement::new(Tie::Label, String::new(), &[], phrase);
     out.label_sizes = sizes_in(rest.iter().map(|t| t.tok));
     out.beside = title.clone();
     add_parts(phrases, &parts, &mut out);
@@ -478,12 +550,16 @@ fn goes_on(phrases: &[Phrase], from: usize, next: usize, parts: &[usize]) -> boo
 
 /// The phrase nearest to the left of phrase `own`, on its line.
 fn nearest_left(phrases: &[Phrase], own: usize) -> Option<usize> {
+    nearest_left_within(phrases, own, BESIDE)
+}
+
+fn nearest_left_within(phrases: &[Phrase], own: usize, reach: f64) -> Option<usize> {
     let to = phrases.get(own)?;
     let gap = |p: &Phrase| to.rect[0] - p.rect[2];
     let near = |(i, p): &(usize, &Phrase)| {
         let height = p.height.max(to.height);
         let level = (p.rect[1].midpoint(p.rect[3]) - to.rect[1].midpoint(to.rect[3])).abs() <= 0.6 * height;
-        *i != own && p.turn == to.turn && level && (-0.2 * height..=BESIDE * height).contains(&gap(p))
+        *i != own && p.turn == to.turn && level && (-0.2 * height..=reach * height).contains(&gap(p))
     };
     phrases.iter().enumerate().filter(near).min_by(|a, b| gap(a.1).total_cmp(&gap(b.1))).map(|(i, _)| i)
 }
@@ -545,7 +621,7 @@ fn with_size(phrase: &Phrase) -> Option<Statement> {
         let has = |f: fn(Tok) -> bool| run.iter().any(|t| f(t.tok));
         has(|t| matches!(t, Tok::Ratio { .. })) && has(|t| matches!(t, Tok::Size(_))) && (whole || has(|t| t == Tok::At))
     })?;
-    Some(Statement::new(if whole { Tie::Cell } else { Tie::View }, phrase.words_of(run), run, phrase.on_page))
+    Some(Statement::new(if whole { Tie::Cell } else { Tie::View }, phrase.words_of(run), run, phrase))
 }
 
 fn is_heading(word: &str) -> bool {
@@ -578,7 +654,9 @@ impl Block {
         let mut near: Vec<&str> = self.round(at).map(|(w, _)| w.as_str()).collect();
         near.sort_unstable();
         near.dedup();
-        (x > 0.6 * self.size[0] || y > 0.75 * self.size[1]) && near.len().saturating_add(usize::from(labelled)) >= BLOCK_HEADINGS
+        near.iter().any(|w| OWN_HEADINGS.contains(w))
+            && (x > 0.6 * self.size[0] || y > 0.75 * self.size[1])
+            && near.len().saturating_add(usize::from(labelled)) >= BLOCK_HEADINGS
     }
 
     fn round<'a>(&'a self, at: &'a Rect) -> impl Iterator<Item = &'a (String, Rect)> {
@@ -589,10 +667,18 @@ impl Block {
     }
 
     /// Whether `at`, with letters `height` high, is among the headings and not beside the block.
-    fn holds(&self, at: &Rect, height: f64) -> bool {
+    fn holds(&self, at: &Rect, height: f64, labelled: bool) -> bool {
         let mut all = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         self.round(at).for_each(|(_, r)| grow(&mut all, r));
-        self.near(at, false) && inside(&all, at, CELL_EDGE * height)
+        self.near(at, labelled) && inside(&all, at, CELL_EDGE * height)
+    }
+
+    /// Whether `at`, with letters `height` high, is the next heading in a row of them.
+    fn in_row(&self, at: &Rect, height: f64) -> bool {
+        let level = |r: &Rect| (at[1].midpoint(at[3]) - r[1].midpoint(r[3])).abs() <= 0.3 * height;
+        let mut all = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        self.round(at).for_each(|(_, r)| grow(&mut all, r));
+        self.round(at).any(|(_, r)| level(r)) && inside(&all, at, BESIDE * height)
     }
 }
 
@@ -608,8 +694,8 @@ fn in_title_block(phrases: &[Phrase], block: &Block) -> Vec<Statement> {
         .iter()
         .filter(alone)
         .take(MAX_LABELS)
-        .filter(|p| block.holds(&p.on_page, p.height))
-        .map(|p| Statement::new(Tie::Cell, p.text().trim().to_owned(), &p.tokens, p.on_page))
+        .filter(|p| block.holds(&p.on_page, p.height, false))
+        .map(|p| Statement::new(Tie::Cell, p.text().trim().to_owned(), &p.tokens, p))
         .collect()
 }
 
@@ -620,9 +706,9 @@ fn apart(a: &Rect, b: &Rect) -> f64 {
     along.max(across).max(0.0)
 }
 
-/// Every scale stated and its size, or why they can't be told.
-fn pairs_of(stated: &[Statement]) -> Result<Vec<Pair>, Reason> {
-    let mut out: Vec<Pair> = Vec::new();
+/// The scales of each statement and their sizes, or why they can't be told.
+fn pairs_of(stated: &[Statement]) -> Result<Vec<Vec<Pair>>, Reason> {
+    let mut out = Vec::new();
     for s in stated {
         let words = || quote(&s.words);
         if s.toks.contains(&Tok::Varies) {
@@ -650,11 +736,7 @@ fn pairs_of(stated: &[Statement]) -> Result<Vec<Pair>, Reason> {
             }
             pairs.iter_mut().filter(|(_, s)| s.is_none()).for_each(|(_, s)| *s = Some(*first));
         }
-        for pair in pairs {
-            if !out.iter().any(|p| p.1 == pair.1 && same(p.0, pair.0)) {
-                out.push(pair);
-            }
-        }
+        out.push(pairs);
     }
     Ok(out)
 }
@@ -699,9 +781,10 @@ fn page_size_reason(words: String, size: [f64; 2]) -> Reason {
 }
 
 /// The scale for this page out of those given with a paper size.
-fn for_size(pairs: &[Pair], stated: &[Statement], size: [f64; 2]) -> Found {
+fn for_size(groups: &[Vec<Pair>], stated: &[Statement], size: [f64; 2]) -> Found {
+    let pairs = groups.concat();
     let sized: Vec<(f64, u8)> = pairs.iter().filter_map(|(n, s)| s.map(|s| (*n, s))).collect();
-    let &(first, first_size) = sized.first()?;
+    let &(first, _) = sized.first()?;
     let Some(page) = paper_of(size) else { return Some(Err(page_size_reason(words_for(stated, first), size))) };
     let mut all: Vec<f64> = Vec::new();
     pairs.iter().for_each(|(n, _)| push_new(&mut all, *n));
@@ -709,16 +792,24 @@ fn for_size(pairs: &[Pair], stated: &[Statement], size: [f64; 2]) -> Found {
     if sized.iter().any(|(n, s)| sized.iter().any(|(m, t)| s == t && !same(*n, *m))) {
         return Some(Err(competing(&all)));
     }
-    let (n, on) = match sized.iter().find(|(_, s)| *s == page) {
-        Some(own) => *own,
-        None => {
-            let here = moved(first, first_size, page);
-            if sized.iter().any(|(n, s)| (moved(*n, *s, page) - here).abs() > ROUNDING * here) {
-                return Some(Err(competing(&all)));
-            }
-            (first, first_size)
+    // What each statement comes to on this page. One statement may give two prints two scales, but two statements in
+    // different places have to say the same.
+    let mut here: Option<(f64, u8)> = None;
+    for group in groups {
+        let sized = || group.iter().filter_map(|(n, s)| s.map(|s| (*n, s)));
+        let Some(first) = sized().next() else { continue };
+        let on_page = |(n, s): (f64, u8)| moved(n, s, page);
+        let agree = |a: (f64, u8), b: (f64, u8)| (on_page(a) - on_page(b)).abs() <= ROUNDING * on_page(b);
+        let own = sized().find(|(_, s)| *s == page);
+        if own.is_none() && sized().any(|one| !agree(one, first)) || here.is_some_and(|other| !agree(own.unwrap_or(first), other)) {
+            return Some(Err(competing(&all)));
         }
-    };
+        // The one for this page's own size needs no working out.
+        if here.is_none_or(|(_, s)| s != page && own.is_some()) {
+            here = own.or(Some(first));
+        }
+    }
+    let (n, on) = here?;
     // A scale without a size, such as a view's own title, has to be the same drawing scale.
     if pairs.iter().any(|(m, s)| s.is_none() && !same(*m, n) && !same(*m, first)) {
         return Some(Err(competing(&all)));

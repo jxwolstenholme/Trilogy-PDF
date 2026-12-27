@@ -9,9 +9,12 @@
 5. A dialog lists each page with the suggestion, the words it came from and any scale already set. The person ticks what to apply. Pages that already have a scale start unticked. Nothing is applied before they confirm, and applying is one undo step.
    A wrong scale makes every length and area wrong, so a suggestion starts ticked only when it stands in the title block together with its paper size and nothing speaks against it. These start unticked, with a warning that says why:
    - no paper size is stated, because a reduced print would look the same;
-   - it is not in a title block that can be made out, or stands with other words, so it may be for one view;
+   - it is not in a title block that can be made out, or stands with other words or under a title of its own, so it may be for one view;
    - views are titled at other usual scales without the word "Scale" (with it, the sheet states several scales and gets no suggestion);
+   - its letters are too small to read, as in a drawing shown as a small figure;
    - the sheet says "unless noted otherwise", or another "Scale" label can't be read.
+
+   Scales stated with paper sizes in different places must come to the same scale on this page, even if one is for this page's own size; otherwise there is no suggestion. One statement may give two prints two scales ("1:50 @ A1 / 1:200 @ A3").
 
    A paper size in a cell of its own counts only when "@", brackets or a heading such as "Sheet size" ties it to the scale. "A1" to "A4" are status and revision codes too.
    `1/100` counts only after the word "Scale" on the same line or with a paper size; otherwise it can be sheet 1 of 100.

@@ -4601,7 +4601,7 @@ status = "shipped"
 commands = ["measure.suggest_scales"]
 tools = ["measure_scale_suggest", "measure_scale_apply"]
 evidence = ["crates/engine/src/scale_suggest/sheet_tests.rs::only_a_scale_of_the_title_block_with_its_paper_size_starts_ticked", "crates/engine/src/scale_suggest/tests.rs::a_stated_scale_is_read_however_it_is_written", "crates/engine/src/scale_suggest/tests.rs::sheets_with_no_one_scale_get_no_suggestion_and_the_reason", "crates/automation/tests/it/scale_suggest.rs::chosen_scales_are_set_in_one_step_and_last", "crates/ui-egui/tests/it/scale_suggest.rs::ticked_scales_are_set_as_one_step_after_confirming"]
-notes = "Reads metric ratios beside the word Scale, with a paper size, or alone in the title block, and corrects them for a page of another A size. Not to scale, varying, competing and uncertain scales give a reason instead. Scales without a paper size, outside a title block or beside views at other scales are offered but not preselected. A print shrunk to fit the paper is not noticed. Imperial scales, scale bars and non-A paper sizes are not read, and pages without text need text recognition first."
+notes = "Reads metric ratios beside the word Scale, with a paper size, or alone in the title block, and corrects them for a page of another A size. Not to scale, varying, competing and uncertain scales give a reason instead. Scales without a paper size, outside a title block or beside views at other scales are offered but not preselected. A print shrunk to fit the paper, or two sheets on one page, is not noticed. Imperial scales, scale bars and non-A paper sizes are not read, and pages without text need text recognition first."
 
 [[feature]]
 id = "comment.measure-groups"
