@@ -23,13 +23,18 @@ A single sheet with details at different scales can have a scale for each part: 
 
 - **Pages**: leave it blank for all pages, or type some, such as `1-4, 7`.
 - **What the sheet says** shows the words the scale came from. If the sheet says `1:100 @ A1` and the page is A3, the list offers 1:200 and says why.
-- Tick the pages you want. A page that already has a scale starts unticked, and ticking it replaces that scale on the whole page.
+- A page starts ticked only when its scale is in the title block together with its paper size, such as `1:100 @ A1`. All others start unticked with a warning sign. Read the reason, check a printed dimension, then tick the page if the scale is right.
+- **Set now** shows the scales a page already has, and says if one covers only part of the page. Such a page starts unticked. Ticking it sets the new scale over the whole page, including that part.
 - Existing measurements keep their values unless you tick **Correct existing measurements too**.
 - All the pages are set as one step, so one **Undo** takes them all back.
 
-Some sheets get no suggestion, with the reason: "NTS" anywhere on the sheet, "As shown", "Varies", several scales, or a paper size that does not match the page. Set those by hand. A scan has no text to read, so choose **Recognize text…** first.
+Some sheets get no suggestion, with the reason: "NTS" anywhere on the sheet, "As shown", "Varies", several scales, a "Scale" box that is blank or can't be read, a page cropped to part of its sheet, or a paper size that does not match the page. Set those by hand. A scan has no text to read, so choose **Recognize text…** first.
 
-It reads scales written as a ratio, such as `1:100` or `1/100`, and A sizes from A0 to A6. It does not read imperial scales (`1/4" = 1'-0"`) or scale bars. If the sheet gives no paper size, the scale is offered with a warning, because it is wrong on a reduced print.
+It reads scales written as a ratio, such as `1:100` or `1/100`, and A sizes from A0 to A6. It does not read imperial scales (`1/4" = 1'-0"`) or scale bars. If the sheet gives no paper size, the scale is offered unticked with a warning, because it is wrong on a reduced print.
+
+**Prints that were shrunk to fit the paper are not noticed.** "Fit to page" often prints an A1 sheet on A3 at about 94% of the right size. The page still looks like an ordinary A3 print, so the scale is offered, ticked, and every length comes out about 6% short. Only checking a printed dimension shows this.
+
+A file that does not allow its text to be copied can't be read. Set its scales by hand in the Measure panel.
 
 Always check one printed dimension before you rely on the results.
 
