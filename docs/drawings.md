@@ -67,8 +67,34 @@ Change the colour, thickness or fill of the tool in hand and use **Add to my too
 
 The result is a new PDF. Lines on both drawings turn dark; what stays in the old drawing's colour was removed, and what stays in the new one's was added. Each drawing is a layer you can hide. The originals are not changed.
 
+## Compare two drawing sets
+
+Use this when a whole set has been reissued. You don't need to open the files first.
+
+1. Choose **Compare files › Compare drawing sets**.
+2. Choose the PDFs of the old set, then those of the new one. Each can be one file with many sheets, or many files.
+3. Choose **Read Sheets**. Each sheet's drawing number is read from its title block. If none is found there, the page label, the bookmark and then the file name are used. The revision doesn't matter: `A-201 P01` and `A-201 P02` are the same sheet.
+4. Check the matches. Select a row to choose another match for its sheet, to separate two sheets (**None**), or to leave it out. A number that is on two sheets of a set, or a sheet without a number, is marked for you to match: it is never guessed.
+5. Choose **Compare**. You can carry on working, or cancel it from its progress card.
+
+The result is a new PDF. The first pages are a summary; each line leads to that sheet's overlay, and there is a bookmark for each drawing number. The originals are not changed.
+
+What the summary says:
+
+- **Changed**: something visible differs, however small. A new revision letter in the title block is a change too. A note says when all the differences are tiny, such as those a new export can make.
+- **Unchanged**: nothing visible differs, comments and stamps included.
+- **Added** or **Removed**: the drawing number is only in the new or the old set.
+- **Not compared**: the reason is in the notes, for example a file that couldn't be opened, or a picture on the sheet that couldn't be read. Look at these sheets yourself.
+- **Left out**: you left it out.
+
+Sheets of different sizes are lined up by their edges, unless you choose the size drawn, and the summary says so. The overlays don't show comments and stamps. A file that needs a password is listed as one that couldn't be opened: remove the password first, or use the command line, which takes one.
+
+A set can have at most 3,000 sheets. Large sets take time, because every sheet is drawn and checked closely.
+
+## Compare the words
+
 To compare the words in two documents instead, use **Compare files › Select files to compare**.
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign` and `doc_overlay`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `layer_assign`, `doc_overlay` and `doc_overlay_sets`. See [the tool reference](../crates/automation/README.md).
