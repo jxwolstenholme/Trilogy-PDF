@@ -251,6 +251,7 @@ impl Edit {
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
             Edit::RescaleMeasurements { .. } => Label::of("Recalculate measurements"),
             Edit::SetCutouts { cutouts, .. } => Label::of(if cutouts.is_empty() { "Remove cut-outs" } else { "Cut out of area" }),
+            Edit::SetAreaDetails { .. } => Label::of("Set area details"),
             Edit::OnLayer { edit, .. } => edit.label(),
             Edit::SetLayer { .. } => Label::of("Move to layer"),
             Edit::MeasurementGroup(g) => Label::of(match g {

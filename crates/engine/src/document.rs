@@ -408,6 +408,11 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// Every measured area in m² and sq ft, with the totals by basis, floor and use.
+    pub fn area_schedule(&self) -> Result<measure::schedule::Schedule, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::schedule::schedule(&e.cos, &measure::list(&e.cos)))
+    }
     /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
     /// and leave on others, each with the existing scales the scaled pages could use instead.
     pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {

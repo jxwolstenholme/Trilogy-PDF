@@ -76,6 +76,11 @@ fn deduct() -> Value {
     json!({"type":"boolean","description":"Take it away from its layer's total, as an opening is: its value is below zero."})
 }
 
+/// A text of an area's details.
+fn area_text(what: &str) -> Value {
+    json!({"type":"string","maxLength":128,"description":what})
+}
+
 /// The layer to put a comment or measurement on.
 fn layer_name() -> Value {
     json!({"type":"string","minLength":1,"maxLength":256,"description":"Put it on the layer of this name (made when there is none), which the Layers panel shows and hides."})
@@ -1025,6 +1030,12 @@ pub fn tools() -> Vec<ToolDef> {
             .ro().cmd("measure.snap").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"tolerance":{"type":"number","minimum":0,"maximum":10000},"endpoints":{"type":"boolean"},"midpoints":{"type":"boolean"},"intersections":{"type":"boolean"},"paths":{"type":"boolean"}}), &["doc","page","at"])),
         t("measure_export", "Export measurements as CSV", "Atomically write saved measurement values, labels, authors and scale ratios as spreadsheet-safe CSV. Returns how many unsupported measurements were left out.")
             .cmd("measure.export").with(schema(json!({"doc":doc(),"out":path_arg(),"totals":{"type":"boolean","description":"Write the totals by layer instead of each measurement."}}), &["doc","out"])),
+        t("measure_details", "Say what measured areas are for", "Give saved areas (page and index, as measure_list numbers them) a name, floor, use or basis, one or several at once. What is not passed stays as it is; an empty text, or basis none, takes it away. The details stay with the area when it is moved, resized or cut. Undoable.")
+            .with(schema(json!({"doc":doc(),"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1}},"required":["page","index"]}},"name":area_text("What the area is called: the measurement's label."),"floor":area_text("Such as Ground or Level 1."),"use":area_text("Such as Office or Retail."),"basis":{"type":"string","enum":["GIA","NIA","GEA","none"],"description":"Gross internal, net internal or gross external area."}}), &["doc","items"])),
+        t("measure_schedule", "Area schedule", "Every measured area with its page, name, floor, use, basis, m2 and sq ft (cut-outs taken off, each page in its own scale), and the totals by basis, floor and use. GIA, NIA and GEA are never added together, areas with no basis are totalled apart, and areas marked as deducted subtract. net_to_gross is NIA divided by GIA, null when either is missing or some of it is left out. Areas without a scale are listed with status no_scale and no figure, are left out of the totals and are counted in no_scale. Figures are not rounded.")
+            .ro().cmd("measure.schedule").with(schema(json!({"doc":doc()}), &["doc"])),
+        t("measure_schedule_export", "Export the area schedule", "Write the area schedule as an Excel workbook (.xlsx: one worksheet, numbers as numbers, totals below) or as spreadsheet-safe CSV (.csv), by the extension of out. Returns how many areas it lists and how many are left out of the totals.")
+            .with(schema(json!({"doc":doc(),"out":path_arg()}), &["doc","out"])),
         t("measure_groups", "List measurement groups", "Every measurement group (id, name) with the measurements in it (page and index as measure_list numbers them). Group 0 is the default: a measurement nobody moved is in it. read_only is true when the groups were saved by a newer version, hold more groups or entries than this version reads, or are damaged (a stored list or entry this version can't read, or one listed twice), and can't be changed.")
             .ro()
             .with(schema(json!({"doc":doc()}), &["doc"])),

@@ -187,6 +187,11 @@ pub enum Edit {
         index: usize,
         cutouts: Vec<Vec<measure::Point>>,
     },
+    /// Give the measured areas at `items`, as (page, index), a name, floor, use or basis.
+    SetAreaDetails {
+        items: Vec<(usize, usize)>,
+        change: measure::details::Change,
+    },
     /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
     /// `layer` (made when the document has none of that name).
     OnLayer {
