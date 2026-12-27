@@ -85,6 +85,8 @@ pub struct Survey {
     /// The copy's file is damaged and was repaired to be read, or parts of it can't be: comments
     /// may be missing from it without a trace.
     pub damaged: bool,
+    /// The pages (0-based) that have comments, in order.
+    pub marked: Vec<usize>,
     pub people: Vec<Person>,
 }
 
@@ -384,10 +386,45 @@ pub fn survey(dst: &Document, src: &Document) -> Result<Survey, OrganizeError> {
         a.iter().zip(&b).any(|(a, b)| (a - b).abs() > 1.0) || (a_unit - b_unit).abs() > 1e-6
     };
     let sizes_differ = own.iter().zip(&theirs).enumerate().filter(|(_, pair)| differs(*pair)).map(|(i, _)| i).collect();
-    let people = people_of(&read_all(src, &theirs)).0;
+    let book = read_all(src, &theirs);
+    let people = people_of(&book).0;
+    let mut marked: Vec<usize> = book.items.iter().map(|i| i.page).collect();
+    marked.dedup();
     // Asked once all is read: what can't be is only known then.
     let damaged = src.structure_repaired() || !src.unreadable_objects().is_empty();
-    Ok(Survey { pages: theirs.len(), own_pages: own.len(), sizes_differ, damaged, people })
+    Ok(Survey { pages: theirs.len(), own_pages: own.len(), sizes_differ, damaged, marked, people })
+}
+
+/// What the pages of a document draw, each as one number: the same for two pages that draw exactly
+/// the same with the same pictures, their comments left aside.
+pub struct Prints {
+    pages: Vec<(ObjRef, Dict)>,
+    known: HashMap<usize, Option<u128>>,
+}
+
+impl Prints {
+    pub fn new(doc: &Document) -> Self {
+        Self { pages: walk(doc).unwrap_or_default(), known: HashMap::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
+    /// `None` for a page that is empty or can't be read. `doc` is the document this was made of.
+    pub fn of(&mut self, doc: &Document, page: usize) -> Option<u128> {
+        if let Some(known) = self.known.get(&page) {
+            return *known;
+        }
+        let (obj, attrs) = self.pages.get(page)?;
+        let print = identity::page_print(doc, *obj, attrs);
+        self.known.insert(page, print);
+        print
+    }
 }
 
 /// What becomes of a comment of the copy. The number is the comment here.

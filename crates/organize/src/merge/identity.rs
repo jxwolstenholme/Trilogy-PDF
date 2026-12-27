@@ -430,6 +430,38 @@ impl Look {
     }
 }
 
+/// How much of a picture's data, at each end, tells it from another.
+const PICTURE_ENDS: usize = 4096;
+
+/// What the page `obj`, whose attributes are `attrs`, draws as one number: its content, and the
+/// pictures and forms it can draw. `None` when it draws nothing or can't be read.
+pub(super) fn page_print(doc: &Document, obj: ObjRef, attrs: &Dict) -> Option<u128> {
+    let page = doc.get(obj);
+    let (content, _) = crate::prune::content_bytes(doc, page.as_dict()?.get(b"Contents")?).ok()?;
+    if content.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let mut hash = Fnv::new();
+    // The same content in other pieces is joined by other blanks.
+    content.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()).for_each(|w| {
+        hash.write(w);
+        hash.write(b" ");
+    });
+    let resources = attrs.get(b"Resources").or_else(|| page.as_dict().and_then(|p| p.get(b"Resources"))).map(|r| doc.resolve(r));
+    let drawn = resources.as_deref().and_then(Object::as_dict).and_then(|r| r.get(b"XObject")).map(|x| doc.resolve(x));
+    let mut drawn: Vec<_> = drawn.as_deref().and_then(Object::as_dict).into_iter().flat_map(|d| d.iter()).collect();
+    drawn.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, picture) in drawn {
+        hash.write(name);
+        if let Object::Stream(s) = &*doc.resolve(picture) {
+            hash.write(&s.raw.len().to_le_bytes());
+            hash.write(s.raw.get(..PICTURE_ENDS).unwrap_or(&s.raw));
+            hash.write(s.raw.len().checked_sub(PICTURE_ENDS).and_then(|from| s.raw.get(from..)).unwrap_or_default());
+        }
+    }
+    Some(hash.0)
+}
+
 /// What a merge noted on a markup it added: what the markup was in the copy it came from.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Origin {

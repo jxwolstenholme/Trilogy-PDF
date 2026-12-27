@@ -43,6 +43,7 @@ pub mod links;
 mod live_scripts;
 mod mark_picture;
 pub mod merge;
+mod merge_sheets;
 pub mod model3d;
 mod object_clip;
 pub mod ocr;

@@ -14,12 +14,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdfcraft_annot::{Meta, Rgb};
-use pdfcraft_cos::{Document, ObjRef, Object};
-use pdfcraft_organize::merge::{self, Listed, Merged, Refusal};
+use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_incremental};
+use pdfcraft_organize::merge::{self, Added, Listed, Merged, Refusal};
 
 use crate::edit::{EditCtx, check_permission};
-use crate::{DocId, Edit, EditError, Session, SourceProblem, guard};
+use crate::merge_sheets::Sheets;
+use crate::{DocId, Edit, EditError, Session, SignatureInfo, SignatureStatus, SourceProblem, TrustStore, guard, signatures_of};
 
+pub use crate::merge_sheets::Doubts;
 pub use pdfcraft_organize::merge::{Person, Survey};
 
 /// How many copies one merge takes.
@@ -53,8 +55,9 @@ pub enum CopySource {
     File { bytes: Arc<Vec<u8>>, password: Option<String> },
     /// A file that could not be read, and why, so that a report names it with the others.
     Unread(String),
-    /// A document as it is open now, with the changes not saved yet.
-    Open(Arc<Document>),
+    /// A document as it is open now, with the changes not saved yet, and the password it was
+    /// opened with.
+    Open(Arc<Document>, Option<String>),
 }
 
 /// The same open document is the same source; its contents are not compared.
@@ -63,7 +66,7 @@ impl PartialEq for CopySource {
         match (self, other) {
             (Self::File { bytes: a, password: p }, Self::File { bytes: b, password: q }) => p == q && (Arc::ptr_eq(a, b) || a == b),
             (Self::Unread(a), Self::Unread(b)) => a == b,
-            (Self::Open(a), Self::Open(b)) => Arc::ptr_eq(a, b),
+            (Self::Open(a, _), Self::Open(b, _)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -90,9 +93,16 @@ impl MarkupCopy {
         Self { name: name.into(), source: CopySource::File { bytes, password: None }, even_if_different: false }
     }
 
+    fn password(&self) -> Option<&str> {
+        match &self.source {
+            CopySource::File { password, .. } | CopySource::Open(_, password) => password.as_deref(),
+            CopySource::Unread(_) => None,
+        }
+    }
+
     fn open(&self) -> Result<Document, SourceProblem> {
         let (bytes, password) = match &self.source {
-            CopySource::Open(doc) => return Ok((**doc).clone()),
+            CopySource::Open(doc, _) => return Ok((**doc).clone()),
             CopySource::Unread(why) => return Err(SourceProblem::Unreadable(why.clone())),
             CopySource::File { bytes, password } => (bytes, password.as_deref()),
         };
@@ -132,6 +142,9 @@ pub struct CopyReport {
     pub name: String,
     pub outcome: CopyOutcome,
     pub survey: Survey,
+    /// Pages with comments that show something else than the drawing's. They are merged all the
+    /// same: a new issue of the drawing can look like that too.
+    pub doubts: Doubts,
     pub people: Vec<Person>,
 }
 
@@ -180,8 +193,9 @@ pub struct MergeReport {
     pub ungrouped: usize,
     /// The layers the drawing gets because it has none of their name.
     pub new_layers: usize,
-    /// The drawing is signed and gets layers it did not have, a change to the document itself: its
-    /// signature then shows as invalid, as it does when a layer is made by hand.
+    /// A signature of the drawing that holds now would show as invalid, as after the same changes
+    /// made by hand. Comments leave a signature valid, but a new layer or measurement group does
+    /// not, and a certified drawing can forbid comments too.
     pub breaks_signature: bool,
 }
 
@@ -196,7 +210,7 @@ fn reason(refusal: &Refusal) -> String {
 }
 
 impl MergeReport {
-    fn take(&mut self, name: &str, survey: Survey, merged: Merged) {
+    fn take(&mut self, name: &str, survey: Survey, doubts: Doubts, merged: Merged) {
         for p in &merged.people {
             self.added = self.added.saturating_add(p.added);
             self.duplicates = self.duplicates.saturating_add(p.duplicates);
@@ -212,14 +226,16 @@ impl MergeReport {
         self.hidden = self.hidden.saturating_add(merged.hidden);
         self.new_layers = self.new_layers.saturating_add(merged.new_layers);
         self.actions_dropped = self.actions_dropped.saturating_add(merged.actions_dropped);
-        self.copies.push(CopyReport { name: name.to_owned(), outcome: CopyOutcome::Merged, survey, people: merged.people });
+        self.copies.push(CopyReport { name: name.to_owned(), outcome: CopyOutcome::Merged, survey, doubts, people: merged.people });
     }
 }
 
 /// Merge the copies of `request` into `doc`, one after another, so what two of them share is added
-/// once. `progress(done, total)` is called before each copy; returning `false` stops.
+/// once. `password` opens `doc`. `progress(done, total)` is called before each copy; returning
+/// `false` stops.
 pub(crate) fn merge_into(
     doc: &mut Document,
+    password: Option<&str>,
     request: &MergeRequest,
     meta: &Meta,
     progress: &mut dyn FnMut(usize, usize) -> bool,
@@ -232,13 +248,14 @@ pub(crate) fn merge_into(
     }
     let size = |c: &MarkupCopy| match &c.source {
         CopySource::File { bytes, .. } => bytes.len(),
-        CopySource::Open(_) | CopySource::Unread(_) => 0,
+        CopySource::Open(..) | CopySource::Unread(_) => 0,
     };
     if request.copies.iter().map(size).fold(0, usize::saturating_add) > MAX_BYTES {
         return Err(EditError::Invalid(TOO_LARGE.into()));
     }
     let mut report = MergeReport::default();
-    let mut added: Vec<(ObjRef, String)> = Vec::new();
+    let mut added: Vec<Added> = Vec::new();
+    let mut own: Option<Sheets> = None;
     for (done, copy) in request.copies.iter().enumerate() {
         if !progress(done, request.copies.len()) {
             return Err(EditError::Cancelled);
@@ -248,6 +265,7 @@ pub(crate) fn merge_into(
                 name: copy.name.clone(),
                 outcome: CopyOutcome::Unusable(why),
                 survey: Survey::default(),
+                doubts: Doubts::default(),
                 people: Vec::new(),
             });
         };
@@ -269,9 +287,15 @@ pub(crate) fn merge_into(
                 continue;
             }
         };
+        let doubts = guard(|| {
+            let own = own.get_or_insert_with(|| Sheets::new(doc, password));
+            own.doubts(&mut Sheets::new(&src, copy.password()), &survey.marked)
+        });
+        // Only a hint: what can't be told is not said.
+        let doubts = doubts.unwrap_or_default();
         if survey.differs() && !copy.even_if_different {
             let people = survey.people.clone();
-            report.copies.push(CopyReport { name: copy.name.clone(), outcome: CopyOutcome::HeldBack, survey, people });
+            report.copies.push(CopyReport { name: copy.name.clone(), outcome: CopyOutcome::HeldBack, survey, doubts, people });
             continue;
         }
         // On a copy of the document: one that fails partway must leave nothing behind.
@@ -289,8 +313,8 @@ pub(crate) fn merge_into(
                     *doc = next;
                 }
                 report.ungrouped = report.ungrouped.saturating_add(ungrouped);
-                added.extend(merged.added.iter().filter(|a| !a.reply).map(|a| (a.object, a.author.clone())));
-                report.take(&copy.name, survey, merged);
+                added.extend(merged.added.iter().filter(|a| !a.reply).cloned());
+                report.take(&copy.name, survey, doubts, merged);
             }
             Ok(Err(e)) => unusable(e.to_string()),
             Err(why) => unusable(why),
@@ -304,12 +328,12 @@ pub(crate) fn merge_into(
 
 /// Give `added` a colour for each person: the one an earlier merge gave them, else the next that
 /// nobody has.
-fn colour_by_person(doc: &mut Document, added: &[(ObjRef, String)]) -> Result<Vec<PersonColour>, EditError> {
+fn colour_by_person(doc: &mut Document, added: &[Added]) -> Result<Vec<PersonColour>, EditError> {
     let given: HashMap<String, Rgb> = merge::given_colours(doc).into_iter().collect();
     let mut taken: Vec<Rgb> = given.values().copied().collect();
     let mut people: Vec<PersonColour> = Vec::new();
     let mut known: HashMap<&str, usize> = HashMap::new();
-    for (object, author) in added {
+    for Added { object, author, part, .. } in added {
         let who = *known.entry(author).or_insert_with(|| {
             let colour = given.get(author).copied().unwrap_or_else(|| next_colour(&taken));
             taken.push(colour);
@@ -320,9 +344,9 @@ fn colour_by_person(doc: &mut Document, added: &[(ObjRef, String)]) -> Result<Ve
         let was = doc.dict(&Object::Ref(*object)).unwrap_or_default();
         if pdfcraft_annot::recolour(doc, *object, person.colour).is_ok() {
             merge::note_colour(doc, *object, person.colour, &was)?;
-            person.recoloured = person.recoloured.saturating_add(1);
+            person.recoloured = person.recoloured.saturating_add(usize::from(!part));
         } else {
-            person.kept = person.kept.saturating_add(1);
+            person.kept = person.kept.saturating_add(usize::from(!part));
         }
     }
     Ok(people)
@@ -349,7 +373,28 @@ pub struct MergeJob {
     request: MergeRequest,
     meta: Meta,
     generation: u64,
-    signed: bool,
+    password: Option<String>,
+    signatures: Signatures,
+}
+
+/// The signatures of the drawing as they are now, and what they are checked with.
+struct Signatures {
+    now: Arc<Vec<SignatureInfo>>,
+    trust: Arc<TrustStore>,
+    cache: Arc<pdfcraft_sign::DigestCache>,
+}
+
+impl Signatures {
+    /// Whether one that is not invalid now is in `next`.
+    fn break_in(&self, next: &Document) -> Result<bool, EditError> {
+        let holds = |s: &&SignatureInfo| s.signed && s.status != SignatureStatus::Invalid;
+        if !self.now.iter().any(|s| holds(&s)) {
+            return Ok(false);
+        }
+        let bytes = write_incremental(next, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?;
+        let after = signatures_of(next, &bytes, &self.trust, &self.cache);
+        Ok(self.now.iter().filter(holds).any(|s| !after.iter().any(|a| a.field == s.field && holds(&a))))
+    }
 }
 
 /// A merge ready for [`Session::apply_merge`], and what it does.
@@ -370,10 +415,14 @@ impl MergeJob {
     /// Merge. `progress(done, total)` is called before each copy; returning `false` stops with
     /// [`EditError::Cancelled`].
     pub fn run(self, mut progress: impl FnMut(usize, usize) -> bool) -> Result<MergeReady, EditError> {
-        let Self { mut cos, request, meta, generation, signed } = self;
-        let merged = guard(|| merge_into(&mut cos, &request, &meta, &mut progress));
+        let Self { mut cos, request, meta, generation, password, signatures } = self;
+        let merged = guard(|| merge_into(&mut cos, password.as_deref(), &request, &meta, &mut progress));
         let mut report = merged.map_err(|m| EditError::Invalid(format!("merging the marked-up copies failed unexpectedly ({m})")))??;
-        report.breaks_signature = signed && report.new_layers > 0;
+        if report.added > 0 {
+            let breaks = guard(|| signatures.break_in(&cos));
+            report.breaks_signature =
+                breaks.map_err(|m| EditError::Invalid(format!("checking the drawing's signatures failed unexpectedly ({m})")))??;
+        }
         Ok(MergeReady { next: cos, copies: request.copies.into_iter().map(|c| c.name).collect(), generation, report })
     }
 }
@@ -383,7 +432,7 @@ impl Session {
     pub fn markup_copy(&self, id: DocId) -> Result<MarkupCopy, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let source = match doc.editor.as_ref() {
-            Some(editor) => CopySource::Open(Arc::new(editor.cos.clone())),
+            Some(editor) => CopySource::Open(Arc::new(editor.cos.clone()), doc.password.clone()),
             None => CopySource::File { bytes: doc.bytes.clone(), password: doc.password.clone() },
         };
         Ok(MarkupCopy { name: doc.name.clone(), source, even_if_different: false })
@@ -401,8 +450,8 @@ impl Session {
             check_permission(&Edit::MergeMarkups(MergeRequest::default()), &p)?;
         }
         let meta = EditCtx::new(self.now(), doc.edit_generation() ^ (id.0 << 48)).meta();
-        let signed = doc.signatures.iter().any(|s| s.signed);
-        Ok(MergeJob { cos: editor.cos.clone(), request, meta, generation: doc.edit_generation(), signed })
+        let signatures = Signatures { now: doc.signatures.clone(), trust: doc.trust.clone(), cache: doc.sig_cache.clone() };
+        Ok(MergeJob { cos: editor.cos.clone(), request, meta, generation: doc.edit_generation(), password: doc.password.clone(), signatures })
     }
 
     /// Put a merge in document `id` as one undo step, or none when it adds nothing. Refused when

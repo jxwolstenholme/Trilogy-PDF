@@ -800,7 +800,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::MergeMarkups(request) => {
             let meta = cx.meta();
-            if crate::merge::merge_into(doc, request, &meta, &mut |_, _| true)?.added == 0 {
+            if crate::merge::merge_into(doc, None, request, &meta, &mut |_, _| true)?.added == 0 {
                 return Err(pdfcraft_xfdf::DataError::NothingImported.into());
             }
         }
