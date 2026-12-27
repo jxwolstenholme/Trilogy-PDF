@@ -382,6 +382,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("actions.optimize_scans", "Optimize scanned documents…", None, None, Nothing, "scan-text"),
     c("doc.compare", "Compare files…", None, None, Document, "git-compare"),
     c("doc.overlay", "Overlay drawings…", None, None, Document, "layers"),
+    c("doc.overlay_sets", "Compare drawing sets…", None, None, Nothing, "layers"),
     c("form.detect", "Detect form fields", None, None, Modification, "scan"),
     c("form.merge_data", "Merge data files into spreadsheet…", None, None, Nothing, "file-spreadsheet"),
     c("form.flatten", "Flatten form fields", None, None, HasFields, "layers"),

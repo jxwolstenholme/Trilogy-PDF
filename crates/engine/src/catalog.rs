@@ -136,7 +136,11 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         availability: Ready,
         sections: &[ToolSection {
             title: "Compare",
-            items: &[item("Select files to compare", "git-compare", "doc.compare", Ready), item("Overlay drawings", "layers", "doc.overlay", Ready)],
+            items: &[
+                item("Select files to compare", "git-compare", "doc.compare", Ready),
+                item("Overlay drawings", "layers", "doc.overlay", Ready),
+                item("Compare drawing sets", "layers", "doc.overlay_sets", Ready),
+            ],
         }],
     },
     ToolGroup {

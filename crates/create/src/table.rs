@@ -19,6 +19,9 @@ pub struct Table<'a> {
     pub page: (f64, f64),
 }
 
+/// Where a row was set: its 0-based page and its box in the page's space.
+pub type RowPlace = (usize, [f64; 4]);
+
 const MARGIN: f64 = 36.0;
 const SIZE: f64 = 9.0;
 const LINE: f64 = 11.5;
@@ -72,8 +75,8 @@ impl Setter {
     }
 }
 
-/// A document that holds `table`, and where each row is: its 0-based page and its box in the page's space.
-pub fn from_table(table: &Table) -> Result<(Document, Vec<(usize, [f64; 4])>), CreateError> {
+/// A document that holds `table`, and where each row is.
+pub fn from_table(table: &Table) -> Result<(Document, Vec<RowPlace>), CreateError> {
     let (w, h) = table.page;
     let shares: f64 = table.columns.iter().map(|c| c.1).sum();
     if !(w.is_finite() && h.is_finite() && w >= 200.0 && h >= 200.0 && shares.is_finite() && shares > 0.0 && table.columns.iter().all(|c| c.1 > 0.0))

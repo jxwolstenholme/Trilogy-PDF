@@ -39,6 +39,7 @@ mod printing;
 mod reading;
 mod redact;
 mod rename_ink;
+mod sheet_sets;
 mod signing;
 mod spots_to_process;
 mod text_cache;

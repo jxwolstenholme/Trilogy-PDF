@@ -513,8 +513,8 @@ impl SetsJob {
     }
 }
 
-/// A document, and where each sheet's line is in it: its page and its box.
-type Summary = (pdfcraft_cos::Document, Vec<(usize, [f64; 4])>);
+/// A document, and where each sheet's line is in it.
+type Summary = (pdfcraft_cos::Document, Vec<pdfcraft_create::RowPlace>);
 
 /// The summary, the overlays' page numbers left empty while they aren't `known` yet.
 fn set_summary(lines: &[String], sheets: &[SheetResult], known: bool) -> Result<Summary, EditError> {
