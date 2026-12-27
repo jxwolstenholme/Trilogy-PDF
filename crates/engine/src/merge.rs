@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdfcraft_annot::{Meta, Rgb};
-use pdfcraft_cos::{Document, ObjRef};
+use pdfcraft_cos::{Document, ObjRef, Object};
 use pdfcraft_organize::merge::{self, Listed, Merged, Refusal};
 
 use crate::edit::{EditCtx, check_permission};
@@ -317,8 +317,9 @@ fn colour_by_person(doc: &mut Document, added: &[(ObjRef, String)]) -> Result<Ve
             people.len().saturating_sub(1)
         });
         let Some(person) = people.get_mut(who) else { continue };
+        let was = doc.dict(&Object::Ref(*object)).unwrap_or_default();
         if pdfcraft_annot::recolour(doc, *object, person.colour).is_ok() {
-            merge::note_colour(doc, *object, person.colour)?;
+            merge::note_colour(doc, *object, person.colour, &was)?;
             person.recoloured = person.recoloured.saturating_add(1);
         } else {
             person.kept = person.kept.saturating_add(1);

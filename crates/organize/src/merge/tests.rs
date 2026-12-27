@@ -60,15 +60,15 @@ fn find(doc: &Document, contents: &str) -> (ObjRef, Dict) {
 }
 
 /// Added, duplicates, edited and refused of a whole merge, after checking that each person's add up
-/// and that `copy`'s comments are all in them.
+/// and that `copy`'s comments are all in them, a group as one.
 fn counts(merged: &Merged, copy: &Document) -> (usize, usize, usize, usize) {
-    let all = read_all(copy, &walk(copy).expect("pages")).items.len();
+    let all = read_all(copy, &walk(copy).expect("pages")).items.iter().filter(|i| !i.member).count();
     let sum = |f: fn(&Person) -> usize| merged.people.iter().map(f).sum::<usize>();
     for p in &merged.people {
         assert_eq!(p.markups, p.added + p.duplicates + p.refused, "{p:?}");
     }
     assert_eq!(sum(|p| p.markups), all);
-    assert_eq!(sum(|p| p.added), merged.added.len());
+    assert_eq!(sum(|p| p.added), merged.added.iter().filter(|a| !a.part).count());
     assert_eq!(sum(|p| p.edited), merged.edited.len());
     assert_eq!(sum(|p| p.refused), merged.refused.len());
     (sum(|p| p.added), sum(|p| p.duplicates), sum(|p| p.edited), sum(|p| p.refused))
@@ -308,16 +308,17 @@ fn a_group_goes_as_one_and_belongs_to_whoever_its_first_is_by() {
     let copy = sheet(&[CLOUD, part]);
     let mut dst = sheet(&[]);
     let merged = merge_comments(&mut dst, &copy).expect("merges");
-    assert_eq!(counts(&merged, &copy), (2, 0, 0, 0));
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 0));
     assert_eq!(merged.people.len(), 1);
-    assert_eq!(merged.people[0].replies, 0);
+    assert_eq!((merged.people[0].markups, merged.people[0].replies), (1, 0), "one comment, as in the Comments panel");
+    assert_eq!(merged.added.len(), 2, "both its parts are here");
     assert_eq!(find(&dst, "part").1.name(b"RT"), Some(b"Group".as_slice()));
     let mut dst = saved(&dst);
-    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
+    assert_eq!(merge(&mut dst, &copy), (0, 1, 0, 0));
     // One part moved: the group is another version, and comes whole.
     let moved = sheet(&[CLOUD, &part.replace("[20 20 40 40]", "[25 20 45 40]")]);
-    assert_eq!(merge(&mut dst, &moved), (2, 0, 2, 0));
-    assert_eq!(merge(&mut saved(&dst), &moved), (0, 2, 0, 0));
+    assert_eq!(merge(&mut dst, &moved), (1, 0, 1, 0));
+    assert_eq!(merge(&mut saved(&dst), &moved), (0, 1, 0, 0));
 }
 
 #[test]
@@ -334,21 +335,154 @@ fn links_form_fields_and_actions_are_left_alone() {
     assert!(!find(&dst, "check level").1.contains(b"A"));
 }
 
+/// Give what `merged` added to `doc` the colour of its person, as a merge with colours does.
+fn colour(doc: &mut Document, merged: &Merged, colours: [[f64; 3]; 2]) {
+    for (n, added) in merged.added.iter().filter(|a| !a.reply).enumerate() {
+        let was = doc.dict(&Object::Ref(added.object)).expect("a dictionary");
+        let colour = colours[n % 2];
+        doc.update_dict(added.object, |d| d.set(b"C".to_vec(), Object::Array(colour.map(Object::Real).to_vec()))).expect("sets");
+        note_colour(doc, added.object, colour, &was).expect("notes");
+    }
+}
+
+/// `onto` with `copy` merged into it and given `colours`, saved and opened again.
+fn coloured(onto: &Document, copy: &Document, colours: [[f64; 3]; 2]) -> Document {
+    let mut dst = onto.clone();
+    let merged = merge_comments(&mut dst, copy).expect("merges");
+    colour(&mut dst, &merged, colours);
+    saved(&dst)
+}
+
+const COOL: [[f64; 3]; 2] = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
+const WARM: [[f64; 3]; 2] = [[1.0, 0.5, 0.0], [1.0, 0.0, 1.0]];
+
 #[test]
 fn recoloured_here_a_comment_is_still_the_same() {
     let copy = sheet(&[CLOUD, NOTE]);
+    let mut dst = coloured(&sheet(&[]), &copy, COOL);
+    assert_eq!(given_colours(&dst), [("Ana".to_owned(), COOL[0]), ("Ben".to_owned(), COOL[1])]);
+    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
+}
+
+#[test]
+fn recoloured_in_the_copy_or_on_both_sides_a_comment_is_still_the_same() {
+    let part = "<< /Type /Annot /Subtype /Square /Contents (part) /Rect [20 20 40 40] /C [1 0 0] /IRT 10 0 R /RT /Group >>";
+    let nameless = |s: &str| s.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "").replace("/NM (6f0c5a6e-0002-4b6e-9a51-aaaaaaaaaaaa)", "");
+    for copy in [sheet(&[CLOUD, NOTE, REPLY]), sheet(&[CLOUD, part, NOTE]), sheet(&[&nameless(CLOUD), &nameless(NOTE)])] {
+        let mut plain = sheet(&[]);
+        let all = merge(&mut plain, &copy).0;
+        let (cool, warm) = (coloured(&sheet(&[]), &copy, COOL), coloured(&sheet(&[]), &copy, WARM));
+        for (onto, what) in [(&saved(&plain), "a plain merge"), (&copy, "the copy itself"), (&warm, "a merge in other colours")] {
+            assert_eq!(merge(&mut onto.clone(), &cool), (0, all, 0, 0), "a coloured merge into {what}");
+        }
+        // Through a third drawing, with and without colours there.
+        let (mut third, again) = (sheet(&[]), coloured(&sheet(&[]), &cool, WARM));
+        assert_eq!(merge(&mut third, &cool), (all, 0, 0, 0));
+        assert_eq!(merge(&mut saved(&third), &copy), (0, all, 0, 0));
+        assert_eq!(merge(&mut again.clone(), &copy), (0, all, 0, 0));
+    }
+}
+
+#[test]
+fn a_change_made_in_a_copy_after_a_coloured_merge_is_an_edit() {
+    let text = "<< /Type /Annot /Subtype /FreeText /NM (6f0c5a6e-0005-4b6e-9a51-aaaaaaaaaaaa) /T (Ana) /Contents (see note) /M (D:20260301100000Z) /Rect [10 10 90 40] /DA (/Helv 12 Tf 1 0 0 rg) /RC (<p>see note</p>) >>";
+    let changes = [
+        (CLOUD, "/C [1 0 0]", "/C [0 0.6 0]"),
+        (CLOUD, "/C [1 0 0]", "/C [1 0 0] /IC [1 1 0]"),
+        (CLOUD, "/C [1 0 0]", "/C [1 0 0] /CA 0.4"),
+        (text, "<p>see note</p>", "<p><b>see</b> note</p>"),
+        (text, "/Rect [10 10 90 40]", "/Rect [10 10 90 40] /Rotate 90"),
+        (text, "/Rect [10 10 90 40]", "/Rect [10 10 90 40] /RD [8 0 0 0]"),
+    ];
+    for (comment, from, to) in changes {
+        let (before, after) = (sheet(&[comment]), sheet(&[&comment.replace(from, to)]));
+        for mut dst in [before.clone(), coloured(&sheet(&[]), &before, COOL)] {
+            assert_eq!(merge(&mut dst, &after), (1, 0, 1, 0), "{to}");
+            assert_eq!(merge(&mut saved(&dst), &after), (0, 1, 0, 0), "{to}, again");
+        }
+        // The same change, made in the coloured drawing: it comes back as an edit.
+        let mut back = coloured(&sheet(&[]), &before, COOL);
+        let (at, _) = on_page(&back, 0)[0].clone();
+        let changed = on_page(&after, 0)[0].1.clone();
+        back.update_dict(at, |d| {
+            for key in [b"C".as_slice(), b"IC", b"CA", b"RC", b"Rotate", b"RD"] {
+                changed.get(key).map(|v| d.set(key.to_vec(), v.clone()));
+            }
+        })
+        .expect("sets");
+        assert_eq!(merge(&mut before.clone(), &saved(&back)), (1, 0, 1, 0), "{to}, made after colouring");
+    }
+}
+
+#[test]
+fn a_turned_text_box_reads_the_same_however_its_turn_is_written() {
+    let text = |turn: &str| {
+        sheet(&[&format!("<< /Type /Annot /Subtype /FreeText /NM (6f0c5a6e-0005-4b6e) /T (Ana) /Contents (a) /Rect [10 10 90 40] {turn} >>")])
+    };
+    for (a, b) in [("", "/Rotate 0 /RD [0 0 0 0]"), ("/Rotate 270", "/Rotate -90")] {
+        assert_eq!(merge(&mut text(a), &text(b)), (0, 1, 0, 0), "{a} and {b}");
+    }
+}
+
+#[test]
+fn a_merged_comment_changed_here_is_not_brought_in_again() {
+    for copy in [sheet(&[CLOUD]), coloured(&sheet(&[]), &sheet(&[CLOUD]), COOL)] {
+        for colours in [None, Some(WARM)] {
+            let mut dst = sheet(&[]);
+            let merged = merge_comments(&mut dst, &copy).expect("merges");
+            if let Some(colours) = colours {
+                colour(&mut dst, &merged, colours);
+            }
+            dst.update_dict(merged.added[0].object, |d| d.set(b"Contents".to_vec(), PdfString::text("done"))).expect("sets");
+            assert_eq!(merge(&mut saved(&dst), &copy), (0, 1, 0, 0), "the copy says nothing new");
+        }
+    }
+}
+
+#[test]
+fn a_reply_to_a_redaction_mark_comes_once_as_a_comment_of_its_own() {
+    let redact = "<< /Type /Annot /Subtype /Redact /T (Ana) /Contents (hide) /Rect [0 0 10 10] >>";
+    let reply = "<< /Type /Annot /Subtype /Text /T (Ben) /Contents (why) /Rect [900 900 920 920] /C [1 1 0] /IRT 10 0 R >>";
+    let copy = sheet(&[redact, reply]);
     let mut dst = sheet(&[]);
     let merged = merge_comments(&mut dst, &copy).expect("merges");
-    for (added, colour) in merged.added.iter().zip([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]) {
-        note_colour(&mut dst, added.object, colour).expect("notes");
-        dst.update_dict(added.object, |d| d.set(b"C".to_vec(), Object::Array(colour.map(Object::Real).to_vec()))).expect("sets");
+    assert_eq!(counts(&merged, &copy), (1, 0, 0, 1));
+    assert!(!merged.added[0].reply, "it answers nothing here, so it is coloured like any comment");
+    assert_eq!(merged.off_page, 1);
+    for _ in 0..2 {
+        assert_eq!(merge(&mut dst, &copy), (0, 1, 0, 1));
+        dst = saved(&dst);
     }
-    let mut dst = saved(&dst);
-    assert_eq!(given_colours(&dst), [("Ana".to_owned(), [0.0, 0.0, 1.0]), ("Ben".to_owned(), [0.0, 1.0, 0.0])]);
-    assert_eq!(merge(&mut dst, &copy), (0, 2, 0, 0));
-    // A third person's copy of the merged and recoloured drawing.
-    let mut first = sheet(&[CLOUD]);
-    assert_eq!(merge(&mut first, &copy), (1, 1, 0, 0));
+    // Here the mark is there too, and its reply with it.
+    assert_eq!(merge(&mut copy.clone(), &copy), (0, 1, 0, 1));
+    // Grouped with the mark, it is still a comment that has to be counted.
+    let part = reply.replace("/IRT 10 0 R", "/IRT 10 0 R /RT /Group");
+    let copy = sheet(&[redact, &part]);
+    let mut dst = sheet(&[]);
+    assert_eq!(merge(&mut dst, &copy), (1, 0, 0, 1));
+    assert_eq!(merge(&mut dst, &copy), (0, 1, 0, 1));
+}
+
+#[test]
+fn comments_that_a_damaged_copy_lost_are_counted_and_the_damage_is_told() {
+    let whole = sheet(&[CLOUD, NOTE, REPLY]);
+    assert!(!survey(&sheet(&[]), &whole).expect("surveys").damaged);
+    let bytes = whole.bytes().to_vec();
+    let find = |text: &[u8]| bytes.windows(text.len()).position(|w| w == text).expect("is there");
+    // The end of the file is gone, with two of the three comments its page still lists.
+    let cut = Document::open(Arc::new(bytes[..find(b"11 0 obj")].to_vec())).expect("opens");
+    assert!(survey(&sheet(&[]), &cut).expect("surveys").damaged);
+    let merged = merge_comments(&mut sheet(&[]), &cut).expect("merges");
+    assert_eq!(counts(&merged, &cut), (1, 0, 0, 2));
+    assert!(merged.refused.iter().all(|(_, why)| matches!(why, Refusal::Unreadable(_))));
+    // Deleted properly, a comment that is still listed is no loss.
+    let deleted = sheet(&[CLOUD, "null"]);
+    assert_eq!(merge(&mut sheet(&[]), &deleted), (1, 0, 0, 0));
+    // The page's whole list is gone.
+    let mut listless = sheet(&[CLOUD]);
+    let page = walk(&listless).expect("pages")[0].0;
+    listless.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Ref(ObjRef { num: 900, generation: 0 }))).expect("sets");
+    assert_eq!(merge(&mut sheet(&[]), &listless).3, 1);
 }
 
 #[test]

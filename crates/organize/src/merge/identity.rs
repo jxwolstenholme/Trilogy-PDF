@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use super::MERGED_FROM;
 
@@ -28,16 +28,66 @@ pub(super) struct Look {
     words: Vec<u8>,
     /// Coordinates and widths, in points.
     coords: Vec<f64>,
-    /// Colours and opacity.
-    shades: Vec<f64>,
+    /// Its colours and the formatting of its text.
+    face: Face,
     /// Scales and the like, compared by proportion.
     fine: Vec<f64>,
-    /// The formatted text, when it is given: a program that keeps only plain text drops it.
-    rich: Option<u128>,
     /// The picture of a stamp, or the content of an attached file.
     art: Option<u128>,
     /// `/M` as written.
     modified: Option<String>,
+}
+
+/// The part of a [`Look`] that giving a markup another colour changes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Face {
+    /// Colours and opacity.
+    shades: Vec<f64>,
+    /// The formatted text, when it is given: a program that keeps only plain text drops it.
+    rich: Option<u128>,
+}
+
+impl Face {
+    fn read(doc: &Document, d: &Dict) -> Self {
+        let mut look = Look::default();
+        look.read_drawing(doc, d);
+        look.read_formatting(doc, d);
+        look.face
+    }
+
+    /// `dated`: whether both have the same date of change; `None` when one has none.
+    fn same(&self, other: &Self, dated: Option<bool>) -> bool {
+        near(&self.shades, &other.shades, SHADE)
+            && match (self.rich, other.rich) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => true,
+                // A program may write formatting out where there was none, or keep only the plain
+                // text; a person who formats the text changes its date.
+                (Some(_), None) => dated == Some(true),
+                (None, Some(_)) => dated != Some(false),
+            }
+    }
+
+    fn object(&self) -> Object {
+        let mut d = Dict::new();
+        d.set(b"Shades".to_vec(), Object::Array(self.shades.iter().map(|v| Object::Real(*v)).collect()));
+        if let Some(rich) = self.rich {
+            d.set(b"Text".to_vec(), PdfString::literal(format!("{rich:032x}").into_bytes()));
+        }
+        Object::Dict(d)
+    }
+
+    fn noted(doc: &Document, origin: &Dict, key: &[u8]) -> Option<Self> {
+        let held = doc.resolve(origin.get(key)?);
+        let d = held.as_dict()?;
+        let mut shades = Vec::new();
+        numbers(doc, d.get(b"Shades")?, 1, &mut shades);
+        Some(Self { shades, rich: text(doc, d, b"Text").and_then(|k| u128::from_str_radix(&k, 16).ok()) })
+    }
+}
+
+fn near(a: &[f64], b: &[f64], by: f64) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by)
 }
 
 /// 128-bit FNV-1a: stable between versions, as it is saved in the document.
@@ -226,8 +276,14 @@ impl Look {
         look.words.push(0);
         look.read_place(doc, d, subtype);
         look.read_drawing(doc, d);
+        look.read_turn(doc, d, subtype);
         look.art = art.of(doc, d, subtype);
-        look.rich = d.get(b"RC").map(|o| doc.resolve(o)).and_then(|rc| {
+        look.read_formatting(doc, d);
+        look
+    }
+
+    fn read_formatting(&mut self, doc: &Document, d: &Dict) {
+        self.face.rich = d.get(b"RC").map(|o| doc.resolve(o)).and_then(|rc| {
             let rc = match &*rc {
                 Object::String(s) => s.to_text(),
                 Object::Stream(s) => String::from_utf8_lossy(&s.decoded_within(1 << 20).ok()?).into_owned(),
@@ -239,7 +295,6 @@ impl Look {
             }
             Some(hash.0)
         });
-        look
     }
 
     /// Where it is: its own points when it has them, as `/Rect` then only surrounds them.
@@ -266,6 +321,20 @@ impl Look {
         }
     }
 
+    /// How far it is turned, and how far inside `/Rect` it is drawn.
+    fn read_turn(&mut self, doc: &Document, d: &Dict, subtype: &[u8]) {
+        let turn = d.get(b"Rotate").and_then(|v| doc.resolve(v).as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0);
+        self.coords.push(turn.rem_euclid(360.0));
+        if matches!(subtype, b"FreeText" | b"Square" | b"Circle" | b"Caret") {
+            let mut inset = Vec::new();
+            if let Some(v) = d.get(b"RD") {
+                numbers(doc, v, 1, &mut inset);
+            }
+            inset.resize(4, 0.0);
+            self.coords.append(&mut inset);
+        }
+    }
+
     /// Its colours, opacity and line.
     fn read_drawing(&mut self, doc: &Document, d: &Dict) {
         for key in [b"C".as_slice(), b"IC"] {
@@ -274,12 +343,12 @@ impl Look {
                 numbers(doc, v, 1, &mut colour);
             }
             // How many numbers there are says which colour space they are in.
-            self.shades.push(colour.len() as f64);
-            self.shades.extend(colour);
+            self.face.shades.push(colour.len() as f64);
+            self.face.shades.extend(colour);
         }
         let number = |key: &[u8]| d.get(key).and_then(|v| doc.resolve(v).as_f64()).filter(|v| v.is_finite());
         let opacity = number(b"CA").unwrap_or(1.0);
-        self.shades.extend([opacity, number(b"ca").unwrap_or(opacity)]);
+        self.face.shades.extend([opacity, number(b"ca").unwrap_or(opacity)]);
         // The text's font, size and colour, in whatever order: "/Helv 12 Tf 1 0 0 rg".
         let mut size = Vec::new();
         for token in text(doc, d, b"DA").unwrap_or_default().split_whitespace() {
@@ -287,7 +356,7 @@ impl Look {
                 Ok(v) if v.is_finite() => size.push(v),
                 _ if token.starts_with('/') => self.words.extend_from_slice(token.as_bytes()),
                 _ if token == "Tf" => self.coords.append(&mut size),
-                _ => self.shades.append(&mut size),
+                _ => self.face.shades.append(&mut size),
             }
         }
         let style = d.get(b"BS").map(|v| doc.resolve(v));
@@ -305,19 +374,20 @@ impl Look {
         }
     }
 
-    /// Whether both say and show the same. `recoloured`: `other` was given another colour here,
-    /// so its colour and the formatting of its text say nothing.
-    pub(super) fn same(&self, other: &Look, recoloured: bool) -> bool {
-        let near = |a: &[f64], b: &[f64], by: f64| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by);
-        let alike = |a: Option<u128>, b: Option<u128>| a.is_none() || b.is_none() || a == b;
+    /// Whether both say and show the same, but for their colours and the formatting of their text.
+    pub(super) fn same_but_face(&self, other: &Look) -> bool {
         let fine = self.fine.len() == other.fine.len()
             && self.fine.iter().zip(&other.fine).all(|(a, b)| (a - b).abs() <= 1e-9_f64.max(a.abs().max(b.abs()) * 1e-5));
         self.words == other.words
             && near(&self.coords, &other.coords, NEAR)
             && fine
-            && (recoloured || (near(&self.shades, &other.shades, SHADE) && alike(self.rich, other.rich)))
             // Saved again, a picture may be stored another way: the same date says it is the same.
-            && (alike(self.art, other.art) || (self.modified.is_some() && self.modified == other.modified))
+            && (self.art.is_none() || other.art.is_none() || self.art == other.art || self.same_date(other))
+    }
+
+    /// [`Self::same_date`], or `None` when one of them has no date.
+    fn dated(&self, other: &Look) -> Option<bool> {
+        self.modified.as_ref().zip(other.modified.as_ref()).map(|(a, b)| a == b)
     }
 
     /// Both have the same date of change, and have one.
@@ -325,11 +395,13 @@ impl Look {
         self.modified.is_some() && self.modified == other.modified
     }
 
-    /// The content as a number that is the same whenever the same file is read.
-    pub(super) fn key(&self) -> u128 {
+    /// The content as a number that is the same whenever the same file is read. `was`: with this
+    /// face instead of its own.
+    fn key(&self, was: Option<&Face>) -> u128 {
+        let face = was.unwrap_or(&self.face);
         let mut hash = Fnv::new();
         hash.write(&self.words);
-        for (values, places) in [(&self.coords, 2), (&self.shades, 3)] {
+        for (values, places) in [(&self.coords, 2), (&face.shades, 3)] {
             hash.write(b"|");
             for v in values {
                 // `+ 0.0` reads -0 as 0.
@@ -339,7 +411,7 @@ impl Look {
         for v in &self.fine {
             hash.write(format!("{v:.6e} ").as_bytes());
         }
-        hash.write(&self.rich.unwrap_or_default().to_le_bytes());
+        hash.write(&face.rich.unwrap_or_default().to_le_bytes());
         hash.write(&self.art.unwrap_or_default().to_le_bytes());
         hash.0
     }
@@ -364,21 +436,64 @@ pub(super) struct Origin {
     pub(super) key: Option<u128>,
     /// Its `/NM` there, when it could not be kept.
     pub(super) name: Option<String>,
-    pub(super) colour: Option<[f64; 3]>,
+    /// Its colours before a merge gave it its person's, and those it was given. `None` when it has
+    /// been given other colours since, as those are then somebody's own choice.
+    recoloured: Option<(Face, Face)>,
 }
 
 impl Origin {
-    pub(super) fn read(doc: &Document, d: &Dict) -> Self {
+    /// What is noted on `d`, which shows `look`.
+    pub(super) fn read(doc: &Document, d: &Dict, look: &Look) -> Self {
         let held = d.get(MERGED_FROM).map(|o| doc.resolve(o));
         let Some(o) = held.as_deref().and_then(Object::as_dict) else { return Self::default() };
-        let mut colour = Vec::new();
-        if let Some(c) = o.get(b"Colour") {
-            numbers(doc, c, 1, &mut colour);
+        let recoloured = Face::noted(doc, o, b"Was").zip(Face::noted(doc, o, b"Given"));
+        Self {
+            key: text(doc, o, b"Key").and_then(|k| u128::from_str_radix(&k, 16).ok()),
+            name: text(doc, o, b"NM"),
+            // A program that keeps only plain text may have dropped the formatting since.
+            recoloured: recoloured.filter(|(_, given)| {
+                look.face.same(given, Some(false)) || (look.face.rich.is_none() && near(&look.face.shades, &given.shades, SHADE))
+            }),
         }
-        let colour = match colour[..] {
-            [r, g, b] => Some([r, g, b].map(|v| v.clamp(0.0, 1.0))),
-            _ => None,
-        };
-        Self { key: text(doc, o, b"Key").and_then(|k| u128::from_str_radix(&k, 16).ok()), name: text(doc, o, b"NM"), colour }
     }
+
+    /// Note on `o` the colours it had and was given, for a comment that goes on to another document.
+    pub(super) fn carry(&self, o: &mut Dict) {
+        if let Some((was, given)) = &self.recoloured {
+            o.set(b"Was".to_vec(), was.object());
+            o.set(b"Given".to_vec(), given.object());
+        }
+    }
+}
+
+/// The colour that the note `o` says a person was given.
+pub(super) fn given(doc: &Document, o: &Dict) -> Option<[f64; 3]> {
+    let mut colour = Vec::new();
+    numbers(doc, o.get(b"Colour")?, 1, &mut colour);
+    let [r, g, b] = colour[..] else { return None };
+    Some([r, g, b].map(|v| v.clamp(0.0, 1.0)))
+}
+
+/// Note on `d`, a merged comment that was `was` and has just been given `colour`, what it was.
+pub(super) fn note_colour(doc: &Document, d: &Dict, was: &Dict, colour: [f64; 3]) -> Option<Dict> {
+    let mut origin = doc.resolve(d.get(MERGED_FROM)?).as_dict()?.clone();
+    let mut look = Look::default();
+    look.face = Face::read(doc, was);
+    // Recoloured before and left so: what it was before that is still what it was.
+    let first = Origin::read(doc, was, &look).recoloured.map_or(look.face, |(first, _)| first);
+    origin.set(b"Colour".to_vec(), Object::Array(colour.iter().map(|v| Object::Real(*v)).collect()));
+    origin.set(b"Was".to_vec(), first.object());
+    origin.set(b"Given".to_vec(), Face::read(doc, d).object());
+    Some(origin)
+}
+
+/// Whether two markups say and show the same, whatever colour a merge gave either of them.
+pub(super) fn same((a, a_from): (&Look, &Origin), (b, b_from): (&Look, &Origin)) -> bool {
+    let faces = |look, from: &'_ Origin| [Some(look), from.recoloured.as_ref().map(|(was, _)| was)].map(|f: Option<&Face>| f.cloned());
+    a.same_but_face(b) && faces(&a.face, a_from).iter().flatten().any(|x| faces(&b.face, b_from).iter().flatten().any(|y| x.same(y, a.dated(b))))
+}
+
+/// The content as a number, with the colours it had before a merge gave it its person's.
+pub(super) fn key(look: &Look, from: &Origin) -> u128 {
+    look.key(from.recoloured.as_ref().map(|(was, _)| was))
 }

@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, XrefEntry};
 
 use crate::comments::{COMMENTS, PageAnnots, irt_parent, place};
 use crate::import::Copier;
@@ -19,7 +19,8 @@ use identity::{Art, Look, Origin, text};
 
 /// The private entry a merge puts on what it adds: `/Key`, what the comment was in the copy it came
 /// from, so that it is known again after it was given another colour here; `/NM`, its name there
-/// when that was taken; and `/Colour`, the colour it was given.
+/// when that was taken; `/Colour`, the colour of its person that it was given here; and `/Was` and
+/// `/Given`, its colours before and after that.
 pub const MERGED_FROM: &[u8] = b"PCMergedFrom";
 
 /// How many comments of the same page, kind and words one is compared with. Past this it is taken
@@ -81,6 +82,9 @@ pub struct Survey {
     pub own_pages: usize,
     /// The pages (0-based) whose size, or place on the sheet, is another in the copy.
     pub sizes_differ: Vec<usize>,
+    /// The copy's file is damaged and was repaired to be read, or parts of it can't be: comments
+    /// may be missing from it without a trace.
+    pub damaged: bool,
     pub people: Vec<Person>,
 }
 
@@ -101,6 +105,8 @@ pub struct Added {
     pub author: String,
     /// It answers another comment, so it draws nothing of its own on the page.
     pub reply: bool,
+    /// A part of a group that is counted with the group's first.
+    pub part: bool,
 }
 
 /// What a merge did.
@@ -145,6 +151,20 @@ struct Item {
 }
 
 impl Item {
+    /// It is of a kind that is merged.
+    fn mergeable(&self) -> bool {
+        COMMENTS.contains(&self.subtype.as_slice())
+    }
+
+    /// Whether both say and show the same, whatever colour a merge gave either of them.
+    fn same(&self, other: &Item) -> bool {
+        self.subtype == other.subtype && identity::same((&self.look, &self.origin), (&other.look, &other.origin))
+    }
+
+    fn key(&self) -> u128 {
+        identity::key(&self.look, &self.origin)
+    }
+
     fn is_status(&self) -> bool {
         self.dict.contains(b"State") || self.dict.contains(b"StateModel")
     }
@@ -196,8 +216,8 @@ impl Book {
                 let unreadable = Dict::new();
                 let dict = match held.as_dict() {
                     Some(dict) => dict,
-                    // The file has it but it can't be parsed: a comment for all anyone can tell.
-                    None if entry.as_ref().is_some_and(|r| doc.xref_entry(r.num).is_some() && doc.try_get(r.num).is_err()) => &unreadable,
+                    // Listed but lost, or it can't be parsed: a comment for all anyone can tell.
+                    None if entry.as_ref().is_some_and(|r| lost(doc, r)) => &unreadable,
                     None => continue,
                 };
                 let subtype = dict.get(b"Subtype").map(|s| doc.resolve(s)).and_then(|s| s.as_name().map(<[u8]>::to_vec)).unwrap_or_default();
@@ -209,10 +229,11 @@ impl Book {
                 if let Some(r) = entry.as_ref() {
                     at.insert(r, items.len());
                 }
+                let look = Look::read(doc, dict, &subtype, &mut art);
                 items.push(Item {
                     page,
-                    look: Look::read(doc, dict, &subtype, &mut art),
-                    origin: Origin::read(doc, dict),
+                    origin: Origin::read(doc, dict, &look),
+                    look,
                     author: text(doc, dict, b"T").unwrap_or_default(),
                     name: text(doc, dict, b"NM"),
                     created: text(doc, dict, b"CreationDate"),
@@ -235,7 +256,9 @@ impl Book {
             }
         }
         let mut groups: Vec<(usize, usize)> = Vec::new();
-        let places: Vec<usize> = items.iter().map(|i| i.page).collect();
+        // The page of each that can be the first of a group. What a mark that isn't merged groups
+        // are comments of their own.
+        let places: Vec<Option<usize>> = items.iter().map(|i| (i.mergeable() && !i.is_status()).then_some(i.page)).collect();
         for (i, item) in items.iter_mut().enumerate() {
             item.repeated = item.name.as_ref().is_some_and(|n| names.get(&(item.page, n.clone())).is_some_and(|c| *c > 1));
             match irt_parent(doc, &item.dict) {
@@ -246,7 +269,7 @@ impl Book {
                         item.parent = Some(p);
                         let group = item.dict.get(b"RT").is_some_and(|v| doc.resolve(v).as_name() == Some(b"Group".as_slice()));
                         // A group is one page's; a part on another page is a comment of its own.
-                        item.member = group && places.get(p) == Some(&item.page);
+                        item.member = group && places.get(p) == Some(&Some(item.page));
                         if item.member {
                             groups.push((p, i));
                         }
@@ -281,7 +304,22 @@ impl Book {
 
     /// The content of a comment and the parts of its group, as one number.
     fn key(&self, item: &Item) -> u128 {
-        self.members(item).fold(item.look.key(), |key, m| key.rotate_left(1) ^ m.look.key())
+        self.members(item).fold(item.key(), |key, m| key.rotate_left(1) ^ m.key())
+    }
+
+    /// Whether `item` answers a comment of a kind that is merged.
+    fn answers(&self, item: &Item) -> bool {
+        item.parent.and_then(|p| self.items.get(p)).is_some_and(Item::mergeable)
+    }
+}
+
+/// Whether `r` leads to nothing in the file, or to what can't be parsed. An object the file says
+/// was deleted, or is null, is not lost.
+fn lost(doc: &Document, r: ObjRef) -> bool {
+    match doc.xref_entry(r.num) {
+        None => matches!(&*doc.get(r), Object::Null),
+        Some(XrefEntry::Free { .. }) => false,
+        Some(_) => doc.try_get(r.num).is_err(),
     }
 }
 
@@ -299,7 +337,13 @@ fn entries(doc: &Document, page: ObjRef) -> Vec<Object> {
 }
 
 fn read_all(doc: &Document, pages: &[(ObjRef, Dict)]) -> Book {
-    Book::read(doc, pages.iter().enumerate().map(|(i, (r, _))| (i, entries(doc, *r))))
+    let listed = |page: ObjRef| {
+        let held = doc.get(page);
+        let list = held.as_dict().and_then(|p| p.reference(b"Annots"));
+        // A list that is lost reads as one comment that is: how many there were nobody can tell.
+        list.filter(|r| lost(doc, *r)).map_or_else(|| entries(doc, page), |r| vec![Object::Ref(r)])
+    };
+    Book::read(doc, pages.iter().enumerate().map(|(i, (r, _))| (i, listed(*r))))
 }
 
 /// The people of `book` in the order they are met, and which of them each item is by.
@@ -313,9 +357,10 @@ fn people_of(book: &Book) -> (Vec<Person>, Vec<usize>) {
             people.len().saturating_sub(1)
         });
         by.push(who);
-        if let Some(p) = people.get_mut(who) {
+        // A group is one comment, as in the Comments panel.
+        if let Some(p) = people.get_mut(who).filter(|_| !item.member) {
             p.markups = p.markups.saturating_add(1);
-            if !item.member && (item.parent.is_some() || (item.orphan && item.is_status())) {
+            if book.answers(item) || (item.orphan && item.is_status()) {
                 p.replies = p.replies.saturating_add(1);
             }
         }
@@ -339,7 +384,10 @@ pub fn survey(dst: &Document, src: &Document) -> Result<Survey, OrganizeError> {
         a.iter().zip(&b).any(|(a, b)| (a - b).abs() > 1.0) || (a_unit - b_unit).abs() > 1e-6
     };
     let sizes_differ = own.iter().zip(&theirs).enumerate().filter(|(_, pair)| differs(*pair)).map(|(i, _)| i).collect();
-    Ok(Survey { pages: theirs.len(), own_pages: own.len(), sizes_differ, people: people_of(&read_all(src, &theirs)).0 })
+    let people = people_of(&read_all(src, &theirs)).0;
+    // Asked once all is read: what can't be is only known then.
+    let damaged = src.structure_repaired() || !src.unreadable_objects().is_empty();
+    Ok(Survey { pages: theirs.len(), own_pages: own.len(), sizes_differ, damaged, people })
 }
 
 /// What becomes of a comment of the copy. The number is the comment here.
@@ -422,11 +470,9 @@ impl<'a> Match<'a> {
 
     /// Whether the comment `b` here says and shows what `a` of the copy does.
     fn same_content(&self, a: &Item, key: u128, b: &Item) -> bool {
-        let same = |a: &Item, b: &Item| a.look.same(&b.look, b.origin.colour.is_some());
+        // Merged from it and changed here since, it is what the copy has nothing new for.
         (b.origin.key == Some(key) && a.subtype == b.subtype)
-            || (same(a, b)
-                && a.members.len() == b.members.len()
-                && self.copy.members(a).zip(self.here.members(b)).all(|(a, b)| a.subtype == b.subtype && same(a, b)))
+            || (a.same(b) && a.members.len() == b.members.len() && self.copy.members(a).zip(self.here.members(b)).all(|(a, b)| a.same(b)))
     }
 
     /// Whether both answer the same comment, or none.
@@ -434,6 +480,12 @@ impl<'a> Match<'a> {
         match (a.parent, b.parent) {
             // A comment of its own here may have been an answer to one that is gone.
             (None, None) => true,
+            // What it answers doesn't come along, so it is a comment of its own here, unless the
+            // same mark is here with its answers.
+            (Some(a), b) if matches!(self.fates.get(a), Some(Some(Fate::Refused(_)))) => {
+                let Some(b) = b.and_then(|b| self.here.items.get(b)) else { return b.is_none() };
+                !b.mergeable() && self.copy.items.get(a).is_some_and(|a| a.same(b))
+            }
             (Some(a), Some(b)) => {
                 let Some(Some(Fate::Duplicate(to) | Fate::Edited(to))) = self.fates.get(a) else { return false };
                 let (Some(to_item), Some(b_item)) = (self.here.items.get(*to), self.here.items.get(b)) else { return false };
@@ -472,7 +524,7 @@ impl<'a> Match<'a> {
         let created = a.created.clone()?;
         let mut born = self.index.born.get(&(a.page, created))?.iter().take(MAX_COMPARED).copied().filter(|i| {
             self.here.items.get(*i).is_some_and(|b| {
-                !self.claimed.contains(i) && self.names(a, b) == Names::Unknown && a.born_with(b) && a.parent.is_none() == b.parent.is_none()
+                !self.claimed.contains(i) && self.names(a, b) == Names::Unknown && a.born_with(b) && self.copy.answers(a) == self.here.answers(b)
             })
         });
         // Two made in the same second can't be told apart.
@@ -539,7 +591,7 @@ impl<'a> Match<'a> {
                 Some(Refusal::Unreadable("it is damaged".into()))
             } else if item.subtype.is_empty() {
                 Some(Refusal::Unreadable("it doesn't say what kind of comment it is".into()))
-            } else if !COMMENTS.contains(&item.subtype.as_slice()) {
+            } else if !item.mergeable() {
                 Some(Refusal::Kind)
             } else if item.orphan && item.is_status() {
                 Some(Refusal::AnswersNothing)
@@ -674,12 +726,13 @@ pub fn merge_comments(dst: &mut Document, src: &Document) -> Result<Merged, Orga
             _ => {}
         }
     }
+    // One whose parent stays behind is a comment of its own.
+    let answers = |item: &Item| item.parent.is_some_and(|p| !matches!(fates.get(p), Some(Some(Fate::Refused(_)))));
     for (&i, (page, _, dict)) in plan.iter().zip(planned.iter_mut()) {
         let Some(item) = copy.items.get(i) else { continue };
         let actions = [b"A".as_slice(), b"AA"].iter().filter(|k| dict.remove(k).is_some()).count();
         out.actions_dropped = out.actions_dropped.saturating_add(usize::from(actions > 0));
-        let answers = item.parent.is_some_and(|p| !matches!(fates.get(p), Some(Some(Fate::Refused(_)))));
-        if answers {
+        if answers(item) {
             // Named directly, as an answer through a reference to a reference isn't followed.
             if let Some(p) = item.parent.and_then(|p| copy.items.get(p)).and_then(|p| p.entry.as_ref()) {
                 dict.set(b"IRT".to_vec(), Object::Ref(p));
@@ -689,7 +742,7 @@ pub fn merge_comments(dst: &mut Document, src: &Document) -> Result<Merged, Orga
             dict.remove(b"RT");
         }
         let mut origin = Dict::new();
-        let key = if item.member { item.look.key() } else { copy.key(item) };
+        let key = if item.member { item.key() } else { copy.key(item) };
         origin.set(b"Key".to_vec(), PdfString::literal(format!("{key:032x}").into_bytes()));
         if let Some(name) = &item.name {
             let known_as = item.origin.name.as_ref().unwrap_or(name);
@@ -703,6 +756,7 @@ pub fn merge_comments(dst: &mut Document, src: &Document) -> Result<Merged, Orga
             }
             names.insert((*page, named));
         }
+        item.origin.carry(&mut origin);
         dict.set(MERGED_FROM.to_vec(), Object::Dict(origin));
     }
     let placed: Vec<(usize, ObjRef)> = planned.iter().map(|(page, target, _)| (*page, *target)).collect();
@@ -719,39 +773,58 @@ pub fn merge_comments(dst: &mut Document, src: &Document) -> Result<Merged, Orga
     for (n, (&i, (_, target))) in plan.iter().zip(&placed).enumerate() {
         came.insert(i, (*target, failed.get(&n)));
     }
-    for (i, (item, fate)) in copy.items.iter().zip(fates).enumerate() {
+    // What became of one, to tell whether a part of a group shared the fate of its first.
+    let outcome = |i: usize| (fates.get(i).and_then(Option::as_ref).map(std::mem::discriminant), came.get(&i).is_some_and(|(_, why)| why.is_some()));
+    // By the comment they are, or are a part of.
+    let (mut off_page, mut on_hidden) = (HashSet::new(), HashSet::new());
+    for (i, (item, fate)) in copy.items.iter().zip(&fates).enumerate() {
         let Some(person) = by.get(i).and_then(|p| people.get_mut(*p)) else { continue };
+        let first = item.parent.filter(|_| item.member);
+        let part = first.is_some_and(|p| outcome(p) == outcome(i));
+        if part && !matches!(fate, Some(Fate::New | Fate::Edited(_))) {
+            continue;
+        }
+        if item.member && !part {
+            count(&mut person.markups);
+        }
         let refusal = match (fate, came.get(&i)) {
             (Some(Fate::Duplicate(_)), _) => {
                 count(&mut person.duplicates);
                 continue;
             }
-            (Some(Fate::Refused(why)), _) => why,
+            (Some(Fate::Refused(why)), _) => why.clone(),
             (_, Some((_, Some(why)))) => Refusal::Unreadable((*why).clone()),
             (_, None) => Refusal::Unreadable("it could not be placed".into()),
             (fate, Some((target, None))) => {
-                count(&mut person.added);
-                if matches!(fate, Some(Fate::Edited(_))) {
-                    count(&mut person.edited);
-                    out.edited.push(item.listed(src));
+                if !part {
+                    count(&mut person.added);
+                    if matches!(fate, Some(Fate::Edited(_))) {
+                        count(&mut person.edited);
+                        out.edited.push(item.listed(src));
+                    }
                 }
-                let reply = item.parent.is_some() && !item.member;
-                out.added.push(Added { source: item.entry.as_ref(), object: *target, author: item.author.clone(), reply });
+                let reply = answers(item) && !item.member;
+                out.added.push(Added { source: item.entry.as_ref(), object: *target, author: item.author.clone(), reply, part });
                 let placed = dst.get(*target);
                 if let Some(d) = placed.as_dict().filter(|_| !reply) {
+                    let whole = first.unwrap_or(i);
                     if to.get(item.page).is_some_and(|page| outside(dst, d, sheet(dst, page).0)) {
-                        count(&mut out.off_page);
+                        off_page.insert(whole);
                     }
                     if d.reference(b"OC").is_some_and(|l| hidden.contains(&l)) {
-                        count(&mut out.hidden);
+                        on_hidden.insert(whole);
                     }
                 }
                 continue;
             }
         };
+        if part {
+            continue;
+        }
         count(&mut person.refused);
         out.refused.push((item.listed(src), refusal));
     }
+    (out.off_page, out.hidden) = (off_page.len(), on_hidden.len());
     out.people = people;
     Ok(out)
 }
@@ -828,7 +901,7 @@ pub fn given_colours(doc: &Document) -> Vec<(String, [f64; 3])> {
             // A part of a group is given the colour of whoever the group is by.
             if d.contains(MERGED_FROM)
                 && !d.contains(b"IRT")
-                && let Some(colour) = Origin::read(doc, d).colour
+                && let Some(colour) = d.get(MERGED_FROM).and_then(|o| doc.resolve(o).as_dict().and_then(|o| identity::given(doc, o)))
                 && let author = text(doc, d, b"T").unwrap_or_default()
                 && known.insert(author.clone())
             {
@@ -839,13 +912,14 @@ pub fn given_colours(doc: &Document) -> Vec<(String, [f64; 3])> {
     out
 }
 
-/// Note on the merged comment `object` that it was given `colour`, its person's.
-pub fn note_colour(doc: &mut Document, object: ObjRef, colour: [f64; 3]) -> Result<(), OrganizeError> {
-    doc.update_dict(object, |d| {
-        if let Some(origin) = d.get_mut(MERGED_FROM).and_then(Object::as_dict_mut) {
-            origin.set(b"Colour".to_vec(), Object::Array(colour.iter().map(|v| Object::Real(*v)).collect()));
-        }
-    })?;
+/// Note on the merged comment `object` that it was given `colour`, its person's, once it has it.
+/// `was` is the comment before: a copy that still has it in those colours is known by them, while
+/// one where a person chose other colours is an edit.
+pub fn note_colour(doc: &mut Document, object: ObjRef, colour: [f64; 3], was: &Dict) -> Result<(), OrganizeError> {
+    let noted = doc.dict(&Object::Ref(object)).and_then(|d| identity::note_colour(doc, &d, was, colour));
+    if let Some(origin) = noted {
+        doc.update_dict(object, |d| d.set(MERGED_FROM.to_vec(), Object::Dict(origin)))?;
+    }
     Ok(())
 }
 
