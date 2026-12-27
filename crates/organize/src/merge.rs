@@ -158,9 +158,10 @@ impl Item {
         COMMENTS.contains(&self.subtype.as_slice())
     }
 
-    /// Whether both say and show the same, whatever colour a merge gave either of them.
-    fn same(&self, other: &Item) -> bool {
-        self.subtype == other.subtype && identity::same((&self.look, &self.origin), (&other.look, &other.origin))
+    /// Whether both say and show the same, as far as `by` asks.
+    fn same(&self, other: &Item, by: By) -> bool {
+        let (a, b) = ((&self.look, &self.origin), (&other.look, &other.origin));
+        self.subtype == other.subtype && if by == By::Shown { identity::same_as_shown(a, b) } else { identity::same_at_first(a, b) }
     }
 
     fn key(&self) -> u128 {
@@ -438,6 +439,8 @@ enum Fate {
 
 /// The comments here, by what a comment of the copy can be known by.
 struct Index {
+    /// What each says and shows, by its number.
+    content: Vec<u128>,
     names: HashMap<(usize, String), Vec<usize>>,
     keys: HashMap<(usize, u128), Vec<usize>>,
     words: HashMap<(usize, u128, (i64, i64)), Vec<usize>>,
@@ -446,7 +449,8 @@ struct Index {
 
 impl Index {
     fn new(book: &Book) -> Self {
-        let mut index = Self { names: HashMap::new(), keys: HashMap::new(), words: HashMap::new(), born: HashMap::new() };
+        let content = book.items.iter().map(|item| book.key(item)).collect();
+        let mut index = Self { content, names: HashMap::new(), keys: HashMap::new(), words: HashMap::new(), born: HashMap::new() };
         for (i, item) in book.items.iter().enumerate().filter(|(_, i)| !i.member) {
             for name in item.names() {
                 index.names.entry((item.page, name.clone())).or_default().push(i);
@@ -484,6 +488,19 @@ enum Names {
     Unknown,
 }
 
+/// What tells that a comment of the copy is one here, the strongest first.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// Their content, in the colours they had before any merge, is the same to the digit.
+    Exact,
+    /// The same, but for what another program rounds when it saves.
+    First,
+    /// They say the same, in the colours that either shows.
+    Shown,
+    /// The one here was merged from it and has been changed since.
+    Since,
+}
+
 /// Decides the fate of every comment of a copy.
 struct Match<'a> {
     here: &'a Book,
@@ -491,6 +508,8 @@ struct Match<'a> {
     index: Index,
     /// The comments here that one of the copy is already known to be.
     claimed: HashSet<usize>,
+    /// Those that one of the copy is known to be an earlier version of. The copy may have both.
+    outdated: HashSet<usize>,
     fates: Vec<Option<Fate>>,
 }
 
@@ -506,10 +525,19 @@ impl<'a> Match<'a> {
     }
 
     /// Whether the comment `b` here says and shows what `a` of the copy does.
-    fn same_content(&self, a: &Item, key: u128, b: &Item) -> bool {
-        // Merged from it and changed here since, it is what the copy has nothing new for.
-        (b.origin.key == Some(key) && a.subtype == b.subtype)
-            || (a.same(b) && a.members.len() == b.members.len() && self.copy.members(a).zip(self.here.members(b)).all(|(a, b)| a.same(b)))
+    fn same_content(&self, a: &Item, b: &Item, by: By) -> bool {
+        a.same(b, by) && a.members.len() == b.members.len() && self.copy.members(a).zip(self.here.members(b)).all(|(a, b)| a.same(b, by))
+    }
+
+    /// Whether the comment `b` here, number `i`, is free to be `a`, whose content is `key`, `by`
+    /// what tells it.
+    fn is(&self, a: &Item, key: u128, (i, b): (usize, &Item), by: By) -> bool {
+        match by {
+            By::Exact => !self.claimed.contains(&i) && a.subtype == b.subtype && self.index.content.get(i) == Some(&key),
+            By::First | By::Shown => !self.claimed.contains(&i) && self.same_content(a, b, by),
+            // One that still says the same is not an earlier version, but another just like it.
+            By::Since => !self.outdated.contains(&i) && b.origin.key == Some(key) && a.subtype == b.subtype && !self.same_content(a, b, By::Shown),
+        }
     }
 
     /// Whether both answer the same comment, or none.
@@ -521,27 +549,30 @@ impl<'a> Match<'a> {
             // same mark is here with its answers.
             (Some(a), b) if matches!(self.fates.get(a), Some(Some(Fate::Refused(_)))) => {
                 let Some(b) = b.and_then(|b| self.here.items.get(b)) else { return b.is_none() };
-                !b.mergeable() && self.copy.items.get(a).is_some_and(|a| a.same(b))
+                !b.mergeable() && self.copy.items.get(a).is_some_and(|a| a.same(b, By::Shown))
             }
             (Some(a), Some(b)) => {
-                let Some(Some(Fate::Duplicate(to) | Fate::Edited(to))) = self.fates.get(a) else { return false };
-                let (Some(to_item), Some(b_item)) = (self.here.items.get(*to), self.here.items.get(b)) else { return false };
-                *to == b || to_item.shares_name(b_item) || to_item.born_with(b_item)
+                let Some(b_item) = self.here.items.get(b) else { return false };
+                let it_is = |to: usize| to == b || self.here.items.get(to).is_some_and(|to| to.shares_name(b_item) || to.born_with(b_item));
+                // One more version of it that comes along, as an answer to any of them is one to it.
+                let version = || self.copy.items.get(a).is_some_and(|a| a.born_with(b_item));
+                matches!(self.fates.get(a), Some(Some(Fate::Duplicate(to) | Fate::Edited(to))) if it_is(*to)) || version()
             }
             _ => false,
         }
     }
 
-    /// The comment here that `a` is, unchanged. `sure`: only one of the same name.
-    fn unchanged(&self, a: &Item, key: u128, sure: bool) -> Option<usize> {
+    /// The comment here that `a` is, or was. `sure`: only one of the same name.
+    fn known(&self, a: &Item, key: u128, by: By, sure: bool) -> Option<usize> {
         let fits = |i: &usize| {
-            let Some(b) = self.here.items.get(*i).filter(|_| !self.claimed.contains(i)) else { return false };
-            match self.names(a, b) {
-                Names::Same => self.same_content(a, key, b),
+            let Some(b) = self.here.items.get(*i) else { return false };
+            let told = match self.names(a, b) {
+                Names::Same => true,
                 _ if sure => false,
-                Names::Unknown => self.same_content(a, key, b) && self.same_parent(a, b),
-                Names::Different => a.look.same_date(&b.look) && self.same_content(a, key, b) && self.same_parent(a, b),
-            }
+                Names::Unknown => self.same_parent(a, b),
+                Names::Different => a.look.same_date(&b.look) && self.same_parent(a, b),
+            };
+            told && self.is(a, key, (*i, b), by)
         };
         if sure { self.index.named(a).take(MAX_COMPARED).find(fits) } else { self.index.alike(a, key).take(MAX_COMPARED).find(fits) }
     }
@@ -561,7 +592,11 @@ impl<'a> Match<'a> {
         let created = a.created.clone()?;
         let mut born = self.index.born.get(&(a.page, created))?.iter().take(MAX_COMPARED).copied().filter(|i| {
             self.here.items.get(*i).is_some_and(|b| {
-                !self.claimed.contains(i) && self.names(a, b) == Names::Unknown && a.born_with(b) && self.copy.answers(a) == self.here.answers(b)
+                !self.claimed.contains(i)
+                    && !self.outdated.contains(i)
+                    && self.names(a, b) == Names::Unknown
+                    && a.born_with(b)
+                    && self.copy.answers(a) == self.here.answers(b)
             })
         });
         // Two made in the same second can't be told apart.
@@ -582,16 +617,14 @@ impl<'a> Match<'a> {
                 *slot = Some(fate);
             }
         }
-        if let Fate::Duplicate(at) = fate {
-            self.claimed.insert(at);
-        }
         if let Some(slot) = self.fates.get_mut(i) {
             *slot = Some(fate);
         }
     }
 
-    /// Settle `level`, comments whose parents are settled. Those that are surely here first, so one
-    /// that is only like them can't take their place.
+    /// Settle `level`, comments whose parents are settled. All are looked for by what tells the most
+    /// before any is by less, and by name first, so one that is only like another, or an earlier
+    /// version of it, can't take its place.
     fn level(&mut self, level: &[usize]) {
         let copy = self.copy;
         let mut open: Vec<(usize, &Item, u128)> = Vec::new();
@@ -603,14 +636,15 @@ impl<'a> Match<'a> {
                 open.push((i, item, copy.key(item)));
             }
         }
-        for sure in [true, false] {
-            open.retain(|(i, item, key)| match self.unchanged(item, *key, sure) {
-                Some(at) => {
+        for by in [By::Exact, By::First, By::Shown, By::Since] {
+            for sure in [true, false] {
+                open.retain(|(i, item, key)| {
+                    let Some(at) = self.known(item, *key, by, sure) else { return true };
+                    if by == By::Since { &mut self.outdated } else { &mut self.claimed }.insert(at);
                     self.settle(*i, Fate::Duplicate(at));
                     false
-                }
-                None => true,
-            });
+                });
+            }
         }
         for (i, item, _) in open {
             let fate = self.changed(item).map_or(Fate::New, Fate::Edited);
@@ -727,7 +761,7 @@ pub fn merge_comments(dst: &mut Document, src: &Document) -> Result<Merged, Orga
     }
     let here = Book::read(dst, lists.iter().enumerate().filter_map(|(i, l)| Some((i, l.as_ref()?.list.clone()))));
     let fates = vec![None; copy.items.len()];
-    let fates = Match { here: &here, copy: &copy, index: Index::new(&here), claimed: HashSet::new(), fates }.run(to.len());
+    let fates = Match { here: &here, copy: &copy, index: Index::new(&here), claimed: HashSet::new(), outdated: HashSet::new(), fates }.run(to.len());
 
     let pages: Vec<(ObjRef, ObjRef)> = from.iter().zip(&to).map(|((s, _), (d, _))| (*s, *d)).collect();
     let mut copier = Copier::new(src, pages.iter().copied().collect(), pages.iter().copied().collect());

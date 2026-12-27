@@ -79,6 +79,8 @@ fn merge(dst: &mut Document, copy: &Document) -> (usize, usize, usize, usize) {
     counts(&merged, copy)
 }
 
+mod circulate;
+
 const CLOUD: &str = "<< /Type /Annot /Subtype /Polygon /NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa) /T (Ana) /Contents (move this wall) /M (D:20260301100000Z) /CreationDate (D:20260301090000Z) /Rect [10 10 90 90] /Vertices [20 20 80 20 80 80 20 80] /C [1 0 0] /BE << /S /C /I 1 >> >>";
 const NOTE: &str = "<< /Type /Annot /Subtype /Text /NM (6f0c5a6e-0002-4b6e-9a51-aaaaaaaaaaaa) /T (Ben) /Contents (check level) /M (D:20260302100000Z) /Rect [100 100 120 120] /C [1 1 0] >>";
 const REPLY: &str = "<< /Type /Annot /Subtype /Text /NM (6f0c5a6e-0003-4b6e-9a51-aaaaaaaaaaaa) /T (Ana) /Contents (agreed) /M (D:20260303100000Z) /Rect [10 10 90 90] /IRT 10 0 R >>";
@@ -561,4 +563,123 @@ fn an_older_status_in_a_copy_does_not_undo_a_newer_one_here() {
     let mut dst = sheet(&[CLOUD, &older]);
     assert_eq!(merge(&mut dst, &sheet(&[CLOUD, &newer])), (1, 1, 0, 0));
     assert_eq!(states(&dst), ["Rejected", "Completed"]);
+}
+
+#[test]
+fn a_comment_changed_here_and_its_old_version_come_back_as_what_is_here() {
+    let nameless = CLOUD.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "");
+    for comment in [CLOUD, &nameless] {
+        for colours in [false, true] {
+            let ana = sheet(&[comment, REPLY]);
+            let take = |onto: &Document, copy: &Document| {
+                let mut dst = onto.clone();
+                let merged = merge_comments(&mut dst, copy).expect("merges");
+                if colours {
+                    colour(&mut dst, &merged, COOL);
+                }
+                (counts(&merged, copy), saved(&dst))
+            };
+            let (_, mut owner) = take(&sheet(&[]), &ana);
+            let at = find(&owner, "move this wall").0;
+            owner.update_dict(at, |d| d.set(b"Contents".to_vec(), PdfString::text("done"))).expect("sets");
+            let answer = REPLY.replace("agreed", "thanks").replace("-0003-", "-0009-");
+            let mut extra = find(&sheet(&[comment, &answer]), "thanks").1;
+            extra.set(b"IRT".to_vec(), Object::Ref(at));
+            let extra = owner.add(Object::Dict(extra));
+            let page = walk(&owner).expect("pages")[0].0;
+            let mut list = entries(&owner, page);
+            list.push(Object::Ref(extra));
+            owner.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(list))).expect("sets");
+            let owner = saved(&owner);
+            // Dan has Ana's comment as it was, and gets the owner's version beside it.
+            let (_, dan) = take(&ana, &owner);
+            assert_eq!(find(&dan, "thanks").1.reference(b"IRT"), Some(find(&dan, "done").0), "the answer is to the changed one");
+            let (what, back) = take(&owner, &dan);
+            assert_eq!(what.0, 0, "both versions are known here: {what:?}");
+            assert_eq!(said(&back), said(&owner));
+        }
+    }
+}
+
+#[test]
+fn versions_that_differ_only_in_colour_are_not_taken_for_one_another() {
+    let (red, green) = (CLOUD.to_owned(), CLOUD.replace("/C [1 0 0]", "/C [0 0.6 0]").replace("20260301100000Z", "20260305100000Z"));
+    // Given the same colour in two files, neither is lost for the other.
+    let alone = |s: &str| coloured(&sheet(&[]), &sheet(&[s]), COOL);
+    assert_eq!(merge(&mut alone(&red), &alone(&green)), (1, 0, 1, 0));
+    // Both given their person's colour, they look the same.
+    let both = |a: &str, b: &str| {
+        let mut dst = sheet(&[]);
+        for copy in [a, b] {
+            let merged = merge_comments(&mut dst, &sheet(&[copy])).expect("merges");
+            colour(&mut dst, &merged, COOL);
+        }
+        saved(&dst)
+    };
+    let one_plain = |a: &str, b: &str| {
+        let mut dst = coloured(&sheet(&[]), &sheet(&[a]), COOL);
+        assert_eq!(merge(&mut dst, &sheet(&[b])), (1, 0, 1, 0));
+        saved(&dst)
+    };
+    let all = [both(&red, &green), both(&green, &red), one_plain(&red, &green), one_plain(&green, &red), sheet(&[&red, &green])];
+    for (i, onto) in all.iter().enumerate() {
+        for (j, copy) in all.iter().enumerate() {
+            assert_eq!(merge(&mut onto.clone(), copy).0, 0, "{j} into {i}");
+        }
+        // Only the other version is here: it is another, though it looks the same.
+        assert_eq!(merge(&mut coloured(&sheet(&[]), &sheet(&[&red]), COOL), onto).0, 1, "{i}");
+    }
+}
+
+/// The colours a comment had are part of what it is known by, and go with it from file to file.
+#[test]
+fn a_comment_coloured_twice_over_is_known_by_the_colours_it_had_at_first() {
+    let first = sheet(&[CLOUD]);
+    let origin =
+        |doc: &Document| doc.resolve(find(doc, "move this wall").1.get(MERGED_FROM).expect("a note")).as_dict().cloned().expect("a dictionary");
+    let was = |doc: &Document| -> Vec<f64> {
+        let shades = origin(doc).get(b"Was").and_then(Object::as_dict).and_then(|w| w.get(b"Shades").cloned()).expect("its colours");
+        shades.as_array().expect("a list").iter().filter_map(Object::as_f64).collect()
+    };
+    let once = coloured(&sheet(&[]), &first, COOL);
+    let mut plain = sheet(&[]);
+    merge(&mut plain, &once);
+    let further = coloured(&sheet(&[]), &saved(&plain), WARM);
+    for doc in [&plain, &further] {
+        assert_eq!(origin(doc).get(b"Key"), origin(&once).get(b"Key"), "the key is that of the comment as it was first");
+        assert_eq!(was(doc), was(&once), "so do its first colours");
+    }
+    // Changed here since, only that key still tells.
+    let at = find(&further, "move this wall").0;
+    let mut changed = further.clone();
+    changed.update_dict(at, |d| d.set(b"Contents".to_vec(), PdfString::text("done"))).expect("sets");
+    for copy in [&first, &once, &plain, &further] {
+        assert_eq!(merge(&mut saved(&changed), copy), (0, 1, 0, 0));
+    }
+}
+
+#[test]
+fn shades_that_are_nearly_the_same_are_not_swapped_and_a_person_can_see_the_rest_apart() {
+    let shade = |ca: &str| CLOUD.replace("/C [1 0 0]", &format!("/C [1 0 0] /CA {ca}"));
+    // As close as rounding brings two, each is still known as itself, in any order.
+    let (here, both) = (sheet(&[&shade("0.6")]), sheet(&[&shade("0.604"), &shade("0.6")]));
+    let mut dst = here.clone();
+    let merged = merge_comments(&mut dst, &both).expect("merges");
+    let shades = |doc: &Document| on_page(doc, 0).iter().filter_map(|(_, d)| d.get(b"CA").and_then(Object::as_f64)).collect::<Vec<_>>();
+    assert_eq!((merged.added.len(), shades(&dst)), (1, vec![0.6, 0.604]));
+    assert_eq!(merge(&mut here.clone(), &sheet(&[&shade("0.609")])).0, 1, "a person set another opacity");
+}
+
+#[test]
+fn an_answer_without_a_name_comes_once_to_a_comment_with_several_versions() {
+    let bare = |s: &str| s.replace("/NM (6f0c5a6e-0001-4b6e-9a51-aaaaaaaaaaaa)", "").replace("/NM (6f0c5a6e-0003-4b6e-9a51-aaaaaaaaaaaa)", "");
+    let (comment, answer) = (bare(CLOUD), bare(REPLY));
+    assert!(!answer.contains("/NM") && comment.contains("/CreationDate"));
+    let moved = comment.replace("move this wall", "move it back");
+    let here = sheet(&[&comment, &answer]);
+    // The copy has the comment as it is here too, and the answer is to its other version.
+    let copy = sheet(&[&moved, &answer, &comment]);
+    let mut dst = here.clone();
+    let (added, _, _, _) = merge(&mut dst, &copy);
+    assert_eq!((added, said(&dst).iter().filter(|s| s.contains("agreed")).count()), (1, 1));
 }

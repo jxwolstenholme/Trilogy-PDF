@@ -98,12 +98,79 @@ fn a_copy_with_other_pages_waits_for_the_persons_word() {
     assert!(says(&h, "Number of pages") && !can_merge(&h), "flagged, and held back");
     assert!(says(&h, "It will be left out unless you tick this"));
     shot(&mut h, "merge-held.png");
-    h.get_by_role_and_label(Role::CheckBox, "Merge long.pdf all the same").click();
+    h.get_by_role_and_label(Role::CheckBox, "It will be left out unless you tick this: merge long.pdf all the same").click();
     h.steps(4);
     assert!(can_merge(&h) && !says(&h, "It will be left out"));
+    h.get_by_role_and_label(Role::CheckBox, "Merge long.pdf all the same");
     press(&mut h, "Merge");
     h.steps(2);
     assert_eq!(authors(h.state()), ["Ana"]);
+}
+
+/// Of several copies in a list that scrolls, each says beside its own tick that it is left out.
+#[test]
+fn each_copy_that_is_left_out_says_so_in_its_own_tick_and_keeps_the_keyboard() {
+    let names: Vec<String> = (0..6).map(|i| format!("/copies/level-{i}.pdf")).collect();
+    let files: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), copy(2, &["Ana"]))).collect();
+    let mut h = window(&files);
+    shot(&mut h, "merge-held-many.png");
+    for i in 0..files.len() {
+        h.get_by_role_and_label(Role::CheckBox, &format!("It will be left out unless you tick this: merge level-{i}.pdf all the same"));
+    }
+    h.get_by_role_and_label(Role::CheckBox, "It will be left out unless you tick this: merge level-0.pdf all the same").focus();
+    h.steps(2);
+    h.key_press(egui::Key::Space);
+    h.steps(4);
+    let ticked = h.get_by_role_and_label(Role::CheckBox, "Merge level-0.pdf all the same");
+    assert!(ticked.is_focused(), "its new words don't lose it the keyboard");
+    assert!(can_merge(&h) && says(&h, "merge level-1.pdf all the same"));
+}
+
+/// A drawing of one page for each of `sheets`, which are its words, with a note by `who` on the first.
+fn set(who: &str, sheets: &[&str]) -> Vec<u8> {
+    let n = sheets.len();
+    let kids: String = (0..n).map(|i| format!("{} 0 R ", 5 + 2 * i)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{kids}] /Count {n} /MediaBox [0 0 200 300] /Resources << /Font << /F1 3 0 R >> >> >>"))
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .obj(format!("<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /T ({who}) /Contents (by {who}) >>"));
+    for (i, words) in sheets.iter().enumerate() {
+        let notes = if i == 0 { "/Annots [4 0 R]" } else { "" };
+        let content = format!("BT /F1 12 Tf 20 100 Td ({words}) Tj ET");
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R {notes} >>", 6 + 2 * i))
+            .obj(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()));
+    }
+    pdf.build()
+}
+
+#[test]
+fn a_copy_of_other_sheets_and_one_with_reordered_sheets_are_told_apart() {
+    const PLAN: &str = "A-101 ground floor plan";
+    const ROOF: &str = "A-109 roof drainage layout";
+    let files = [
+        ("/copies/turned.pdf", set("Ana", &[ROOF, PLAN])),
+        ("/copies/other.pdf", set("Ben", &["E-201 lighting level two", ROOF])),
+        ("/copies/good.pdf", set("Cat", &[PLAN, ROOF])),
+    ];
+    let scripted = files.iter().fold(ScriptedFiles::held(), |s, (name, bytes)| s.with_file(*name, bytes.clone()));
+    let mut h = rig(&[1], scripted);
+    h.h.state_mut().open_bytes(&egui::Context::default(), "plan.pdf", None, set("Owner", &[PLAN, ROOF])).unwrap();
+    let last = h.state().views.len() - 1;
+    h.h.state_mut().active = Some(last);
+    h.steps(2);
+    let mut h = add_to(h, &files);
+    shot(&mut h, "merge-doubts.png");
+    for told in ["The pages of this copy look reordered", "This may be a copy of another drawing"] {
+        let lines: Vec<String> = h.query_all_by_label_contains(told).filter_map(|n| n.accesskit_node().label()).collect();
+        assert_eq!(lines.len(), 1, "{told}: of one copy alone: {lines:?}");
+        assert!(lines[0].contains(": 1."), "it names the page: {lines:?}");
+    }
+    assert!(can_merge(&h), "it warns and doesn't stop anybody");
+    press(&mut h, "Merge");
+    h.steps(2);
+    assert!(says(&h, "turned.pdf: The pages of this copy look reordered") && says(&h, "other.pdf: This may be a copy of another drawing"));
 }
 
 #[test]

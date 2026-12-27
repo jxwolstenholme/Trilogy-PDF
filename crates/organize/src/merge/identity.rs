@@ -10,8 +10,9 @@ use super::MERGED_FROM;
 
 /// How far apart, in points, two coordinates of the same markup may be.
 const NEAR: f64 = 0.05;
-/// How far apart two colour values, 0 to 1, may be: programs round them to 8 bits.
-const SHADE: f64 = 0.01;
+/// How far apart two colour values or opacities, 0 to 1, may be: programs round them to 8 bits or
+/// to whole percents.
+const SHADE: f64 = 0.0055;
 /// The side of the squares that markups are looked up by, in points.
 const CELL: f64 = 16.0;
 /// How deep and how many values of an entry are read. One past this reads as far as it goes.
@@ -489,6 +490,11 @@ impl Origin {
         }
     }
 
+    /// The colours of `look` before a merge gave it its person's.
+    fn first<'a>(&'a self, look: &'a Look) -> &'a Face {
+        self.recoloured.as_ref().map_or(&look.face, |(was, _)| was)
+    }
+
     /// Note on `o` the colours it had and was given, for a comment that goes on to another document.
     pub(super) fn carry(&self, o: &mut Dict) {
         if let Some((was, given)) = &self.recoloured {
@@ -518,13 +524,22 @@ pub(super) fn note_colour(doc: &Document, d: &Dict, was: &Dict, colour: [f64; 3]
     Some(origin)
 }
 
-/// Whether two markups say and show the same, whatever colour a merge gave either of them.
-pub(super) fn same((a, a_from): (&Look, &Origin), (b, b_from): (&Look, &Origin)) -> bool {
-    let faces = |look, from: &'_ Origin| [Some(look), from.recoloured.as_ref().map(|(was, _)| was)].map(|f: Option<&Face>| f.cloned());
-    a.same_but_face(b) && faces(&a.face, a_from).iter().flatten().any(|x| faces(&b.face, b_from).iter().flatten().any(|y| x.same(y, a.dated(b))))
+/// Whether two markups say the same and had the same colours before a merge gave either of them its
+/// person's.
+pub(super) fn same_at_first((a, a_from): (&Look, &Origin), (b, b_from): (&Look, &Origin)) -> bool {
+    a.same_but_face(b) && a_from.first(a).same(b_from.first(b), a.dated(b))
+}
+
+/// Whether two markups say the same and one shows, or had, the colours of the other. Two that both
+/// were given a colour are told apart by those they had: that they look alike now is the merge's
+/// doing.
+pub(super) fn same_as_shown((a, a_from): (&Look, &Origin), (b, b_from): (&Look, &Origin)) -> bool {
+    let dated = a.dated(b);
+    let both = a_from.recoloured.is_some() && b_from.recoloured.is_some();
+    a.same_but_face(b) && (a_from.first(a).same(&b.face, dated) || a.face.same(b_from.first(b), dated) || (!both && a.face.same(&b.face, dated)))
 }
 
 /// The content as a number, with the colours it had before a merge gave it its person's.
 pub(super) fn key(look: &Look, from: &Origin) -> u128 {
-    look.key(from.recoloured.as_ref().map(|(was, _)| was))
+    look.key(Some(from.first(look)))
 }

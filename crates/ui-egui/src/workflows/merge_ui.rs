@@ -54,6 +54,9 @@ struct Choices {
 struct Offered {
     name: String,
     source: Source,
+    /// What the last preview with it said of it. It stays while the next is made, so that what is
+    /// ticked beside it doesn't go away under the keyboard.
+    report: Option<CopyReport>,
 }
 
 #[derive(Clone)]
@@ -96,7 +99,7 @@ impl MergeDialog {
     }
 
     fn offer(&mut self, name: String, source: Source, merge: bool) {
-        self.offered.push(Offered { name, source });
+        self.offered.push(Offered { name, source, report: None });
         self.choices.copies.push(Tick { merge, even_if_different: false });
     }
 
@@ -109,6 +112,12 @@ impl MergeDialog {
                 }
             }
             if finished.key == self.serial {
+                if let (Ok(ready), Some(asked)) = (&finished.result.merge, &self.asked) {
+                    let ticked = self.offered.iter_mut().zip(&asked.copies).filter(|(_, tick)| tick.merge);
+                    for ((o, _), report) in ticked.zip(&ready.report.copies) {
+                        o.report = Some(report.clone());
+                    }
+                }
                 self.shown = Some(finished.result.merge);
             }
         }
@@ -338,13 +347,14 @@ fn copy(ui: &mut Ui, name: &str, tick: &mut Tick, report: Option<&CopyReport>) {
             notice(ui, Tone::Warn, line);
         }
         if report.survey.differs() {
-            let mut line = differences(report);
-            if !tick.even_if_different {
-                line = format!("{line} {}", tl!("It will be left out unless you tick this:"));
-            }
-            notice(ui, Tone::Warn, line);
-            let label = fmt(tl!("Merge {name} all the same"), &[("name", name)]);
-            Checkbox::new(Bind::bound(&mut tick.even_if_different)).label(label).show(ui);
+            notice(ui, Tone::Warn, differences(report));
+            // One control says both, so that the list can't scroll one of them out of sight.
+            let label = if tick.even_if_different {
+                tl!("Merge {name} all the same")
+            } else {
+                tl!("It will be left out unless you tick this: merge {name} all the same")
+            };
+            Checkbox::new(Bind::bound(&mut tick.even_if_different)).label(fmt(label, &[("name", name)])).show(ui);
         }
     });
 }
@@ -359,10 +369,8 @@ fn choosing(ui: &mut Ui, offered: &[Offered], choices: &mut Choices, add_files: 
             if offered.is_empty() {
                 caption(ui, tl!("Open the copies first, or add their files here.").to_string());
             }
-            let mut reports = report.map(|r| r.copies.iter());
             for (o, tick) in offered.iter().zip(&mut choices.copies) {
-                let its = if tick.merge { reports.as_mut().and_then(Iterator::next) } else { None };
-                copy(ui, &o.name, tick, its);
+                copy(ui, &o.name, tick, o.report.as_ref());
             }
         });
     });

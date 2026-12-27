@@ -138,6 +138,38 @@ fn a_damaged_or_wrong_copy_and_a_broken_signature_are_told() {
 }
 
 #[test]
+fn pages_that_look_reordered_are_named() {
+    let dir = folder("reordered");
+    let set = |kids: &str| {
+        let words = |w: &str| format!("<< /Length {} >>\nstream\nBT /F1 12 Tf 20 100 Td ({w}) Tj ET\nendstream", w.len() + 31);
+        let page = |content: usize, note: usize| {
+            format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R /Resources << /Font << /F1 9 0 R >> >> /Annots [{note} 0 R] >>")
+        };
+        let note = |who: &str| format!("<< /Type /Annot /Subtype /Text /T ({who}) /Contents (by {who}) /Rect [20 20 40 40] >>");
+        Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj(format!("<< /Type /Pages /Kids [{kids}] /Count 2 /MediaBox [0 0 400 300] >>"))
+            .obj(page(5, 7))
+            .obj(page(6, 8))
+            .obj(words("A-101 ground floor plan"))
+            .obj(words("A-109 roof drainage layout"))
+            .obj(note("Ana"))
+            .obj(note("Ben"))
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .build()
+    };
+    std::fs::write(dir.join("set.pdf"), set("3 0 R 4 0 R")).unwrap();
+    std::fs::write(dir.join("turned.pdf"), set("4 0 R 3 0 R")).unwrap();
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "set.pdf");
+    let seen = ok(&mut a, "comments_merge", json!({ "doc": doc, "paths": ["set.pdf", "turned.pdf"], "preview": true }));
+    assert!(seen["copies"][0].get("looks_reordered").is_none(), "{seen}");
+    assert_eq!(seen["copies"][1]["looks_reordered"], json!([1, 2]), "{seen}");
+    assert!(seen["copies"][1].get("other_text").is_none(), "{seen}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn what_cannot_be_merged_is_said() {
     let dir = folder("refuses");
     std::fs::write(dir.join("junk.pdf"), b"no pdf").unwrap();
