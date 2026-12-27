@@ -8,9 +8,12 @@ use craft::behavior::{ColumnKey, ColumnWidth, Selection};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, ColumnSpec, EditResponse, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, ColumnSpec, EditResponse, Entry, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
@@ -54,6 +57,8 @@ pub(crate) struct Draft {
     was: Fields,
     /// Which of the name, the floor and the use differ between the areas.
     several: [bool; 3],
+    /// What the areas had before the change that has been asked for and not yet made.
+    asked: Option<Fields>,
 }
 
 impl Draft {
@@ -74,7 +79,7 @@ impl Draft {
             usage: shared(|m| &m.details.usage, usage),
             basis: if areas.iter().all(|m| basis(m) == first) { first } else { Pick::Several },
         };
-        Draft { areas: areas.iter().map(|m| (m.page, m.index)).collect(), generation, shown: was.clone(), was, several }
+        Draft { areas: areas.iter().map(|m| (m.page, m.index)).collect(), generation, shown: was.clone(), was, several, asked: None }
     }
 
     /// The edit that gives the areas what has been typed, if anything has. What it asks for counts as done.
@@ -91,8 +96,27 @@ impl Draft {
                 Pick::Of(basis) => Some(Some(basis)),
             },
         };
-        self.was = self.shown.clone();
-        (!change.is_empty()).then(|| Edit::SetAreaDetails { items: self.areas.clone(), change })
+        let before = std::mem::replace(&mut self.was, self.shown.clone());
+        if change.is_empty() {
+            return None;
+        }
+        self.asked = Some(before);
+        Some(Edit::SetAreaDetails { items: self.areas.clone(), change })
+    }
+
+    /// The change asked for was not made: the fields show what the areas have, but for what has been typed since.
+    fn refused(&mut self) {
+        let Some(before) = self.asked.take() else { return };
+        fn back<T: Clone + PartialEq>(shown: &mut T, was: &mut T, before: T) {
+            if shown == was {
+                *shown = before.clone();
+            }
+            *was = before;
+        }
+        back(&mut self.shown.name, &mut self.was.name, before.name);
+        back(&mut self.shown.floor, &mut self.was.floor, before.floor);
+        back(&mut self.shown.usage, &mut self.was.usage, before.usage);
+        back(&mut self.shown.basis, &mut self.was.basis, before.basis);
     }
 }
 
@@ -105,8 +129,8 @@ pub(super) struct Asked {
 }
 
 /// The name, floor, use and basis of the selected areas, and the way to the schedule. A field is saved on Enter or when
-/// it is left.
-pub(super) fn details_section(ui: &mut egui::Ui, state: &mut MeasureView, selected: &[(usize, usize)], editable: bool) -> Asked {
+/// it is left. `queued`: an edit still waits to be made.
+pub(super) fn details_section(ui: &mut egui::Ui, state: &mut MeasureView, selected: &[(usize, usize)], editable: bool, queued: bool) -> Asked {
     let mut asked = Asked::default();
     let Some((generation, Ok(listing))) = state.listing.as_ref() else { return asked };
     let areas: Vec<&Measurement> = listing.measurements.iter().filter(|m| m.reading.kind == Kind::Area).collect();
@@ -119,6 +143,9 @@ pub(super) fn details_section(ui: &mut egui::Ui, state: &mut MeasureView, select
             asked.edit = draft.take();
         }
         *draft = Draft::of(&chosen, *generation);
+    } else if !queued {
+        // Still the file it was, with nothing left to do: the change was refused.
+        draft.refused();
     }
     if chosen.is_empty() {
         Notice::new(Tone::Neutral, tl!("Select one or more measured areas to give them a name, floor, use and basis.")).show(ui);
@@ -200,13 +227,27 @@ const KEYS: [ColumnKey; schedule::COLUMNS.len()] = [
     ColumnKey::new("notes"),
 ];
 
+/// The narrowest the table gets before it scrolls sideways: its figures and some of each text.
+const LEAST_TABLE: u16 = 600;
+
+/// The most of the table's width the page numbers take.
+const PAGE_SHARE: f32 = 0.08;
+
+/// The figures take the width they need; the texts share what is left, and are cut to it.
 fn columns() -> Vec<ColumnSpec> {
     let names = [tl!("Page"), tl!("Name"), tl!("Floor"), tl!("Use"), tl!("Basis"), tl!("m²"), tl!("sq ft"), tl!("Net to gross"), tl!("Notes")];
     KEYS.into_iter()
         .zip(names)
         .enumerate()
         .map(|(at, (key, name))| {
-            let column = ColumnSpec::new(key, name, ColumnWidth::Content);
+            let width = match at {
+                1 => ColumnWidth::fill(3.0),
+                8 => ColumnWidth::fill(2.0),
+                2 | 3 => ColumnWidth::fill(1.0),
+                _ => ColumnWidth::Content,
+            };
+            let column = ColumnSpec::new(key, name, width);
+            let column = if at == 0 { column.at_most(PAGE_SHARE) } else { column };
             if matches!(at, 5..=7) { column.numeric() } else { column }
         })
         .collect()
@@ -228,7 +269,7 @@ fn figure(v: f64) -> String {
 }
 
 fn note_text(note: &Note) -> String {
-    i18n::trn(i18n::current(), note.count as u64, note.one, note.many)
+    i18n::trn(i18n::current(), note.count as u64, note.one, note.many).replace("{pages}", &note.pages)
 }
 
 fn shown(cell: &Cell) -> String {
@@ -306,10 +347,21 @@ impl StackDialog for ScheduleDialog {
                     Notice::new(Tone::Info, tl!("No areas have been measured in this file yet.")).layout(NoticeLayout::Inline).show(ui);
                 }
                 for note in schedule::notes(schedule) {
-                    Notice::new(Tone::Warn, note_text(&note)).layout(NoticeLayout::Inline).show(ui);
+                    let tone = if note.aside { Tone::Neutral } else { Tone::Warn };
+                    Notice::new(tone, note_text(&note)).layout(NoticeLayout::Inline).show(ui);
                 }
                 if !empty {
-                    table(ui, lines, selection);
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+                        *selection = Selection::new((0..schedule.rows.len()).collect(), Some(0), Some(0));
+                    }
+                    let narrow = ui.available_width() < f32::from(LEAST_TABLE);
+                    if narrow {
+                        Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+                            Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(LEAST_TABLE))).show(ui, |ui, _| table(ui, lines, selection));
+                        });
+                    } else {
+                        table(ui, lines, selection);
+                    }
                 }
                 true
             });
@@ -334,7 +386,10 @@ fn table(ui: &mut egui::Ui, lines: &[schedule::Line], selection: &mut Selection<
             let mut cells = line.cells.iter().map(shown);
             let row = ListRow::new(cells.next().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
             let row = if line.heading { row.section_heading() } else { row };
-            KEYS.into_iter().skip(1).zip(cells).fold(row, |row, (key, text)| row.cell(key, text))
+            KEYS.into_iter().skip(1).zip(cells).fold(row, |row, (key, text)| {
+                let row = if text.is_empty() { row } else { row.cell_tip(key.clone(), text.clone()) };
+                row.cell(key, text)
+            })
         },
     );
 }

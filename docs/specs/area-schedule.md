@@ -8,4 +8,6 @@
 4. Totals are given by floor, by use and by basis. Net to gross is NIA divided by GIA, overall and per floor, and is left blank when either is missing.
 5. A GIA area and the NIA areas inside it are never added together. Areas with no basis are listed and totalled apart. "Deduct from the total" areas subtract.
 6. Export to Excel (one worksheet, numbers stored as numbers, totals below) and to CSV. Text that looks like a formula stays text.
-7. Areas on a page with no scale are listed as "no scale" and left out of totals, and the schedule says how many.
+7. Areas on a page with no scale are listed as "no scale" and left out of totals, and the schedule says how many. Resizing the page does not give them one.
+8. Net to gross is also blank while an area in the file can't be read. The note names the page.
+9. Copy and paste, and XFDF export and import, keep a measurement's scale, cut-outs, layer and details. A paste goes by the scale of the page it lands on and says when the figure changes. An import never replaces a readable measurement with an unreadable one.

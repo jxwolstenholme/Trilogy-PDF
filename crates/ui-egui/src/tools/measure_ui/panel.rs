@@ -116,9 +116,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Section::new(tl!("Cut-outs")).show(ui, |ui, _| cutouts_section(ui, area, doc.allows_annotation(), &mut asked));
     }
     let chosen = app.views[index].session.comments.selection();
+    let queued = app.views[index].session.pending_edit.is_some();
     let state = &mut app.views[index].session.measure;
-    let details =
-        Section::new(tl!("Area details")).show(ui, |ui, _| super::schedule::details_section(ui, state, &chosen, doc.allows_annotation())).inner;
+    let details = Section::new(tl!("Area details"))
+        .show(ui, |ui, _| super::schedule::details_section(ui, state, &chosen, doc.allows_annotation(), queued))
+        .inner;
     Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
     if doc.info.pages.len() > 1 {
         Section::new(tl!("Scales in this file")).show(ui, |ui, _| scales_section(ui, state, page, &mut asked));

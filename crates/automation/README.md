@@ -399,3 +399,5 @@ areas are for, one or several in one undoable step; what is not passed stays, an
 with the totals by basis, floor and use and `net_to_gross` (null when it can't be given), and
 `measure_schedule_export {doc, out}` writes it as `.xlsx` or `.csv`. Areas without a scale have
 `status: "no_scale"` and no figure, and are counted in `no_scale` and kept out of the totals.
+`notes` says in words what is missing or needs checking. `comments_paste` puts a copied measurement
+under the scale of its new page, and `warnings` says when its figure changed.

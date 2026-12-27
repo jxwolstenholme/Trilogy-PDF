@@ -51,17 +51,21 @@ The area you are cutting is outlined in green. If areas overlap, select the one 
 Turn measured areas into a GIA and NIA table.
 
 1. Select one or more areas on the page. **Area details** in the Measure panel takes a **Name**, **Floor**, **Use** and **Basis** (GIA, NIA, GEA or none). Each is saved when you press Enter or leave the field, and a change is made to every area selected. All are optional and can be changed later.
-2. Choose **Area schedule…**. It lists each area with its page, m² and sq ft, then the totals by basis, floor and use, and net to gross (NIA divided by GIA). To change several areas at once, pick their rows and choose **Edit details of selected**.
-3. **Export to Excel…** or **Export to CSV…** saves the same table.
+2. Choose **Area schedule…**. It lists each area with its page, m² and sq ft, then the totals by basis, floor and use, and net to gross (NIA divided by GIA). To change several areas at once, pick their rows and choose **Edit details of selected**; Ctrl+A picks every area. A long name is cut to its column: rest the pointer on it to read it all.
+3. **Export to Excel…** or **Export to CSV…** saves the same table. The workbook also has the name of the file and the date.
 
 How the figures are made:
 
 - Cut-outs are already off each area, and areas marked **Deduct from the total** subtract.
 - GIA, NIA and GEA are totalled separately and never added together. Areas with no basis have a total of their own.
 - Totals add the exact areas, so they can differ in the last decimal from the rounded figures above them. Sq ft is converted from the exact m² (1 m² = 10.7639 sq ft).
-- Each area uses the scale its page has now. If the drawing still shows an older figure, the schedule says so; **Recalculate measurements** updates the drawing.
-- Areas on a page with no scale are listed as "No scale" and left out of the totals.
-- Net to gross is blank when GIA or NIA is missing, or when a GIA or NIA area had to be left out, because the percentage would be wrong.
+- Each area uses the scale its page has now. If the drawing shows a different figure, the schedule says so. Check which scale is right: **Recalculate measurements** makes the drawing follow the page's scale.
+- Areas on a page with no scale are listed as "No scale" and left out of the totals, also after the page is resized.
+- Net to gross is blank when GIA or NIA is missing, when a GIA or NIA area had to be left out, or when an area in the file could not be read, because the percentage would be wrong. When some floors have only GIA or only NIA, a note beside the overall percentage says so.
+- An area on a hidden layer still counts, with a note.
+- Circles and rectangles measured in another program are not listed. A note says which pages they are on.
+
+Copied and pasted areas, and areas sent through a comment data file (XFDF), keep their scale, cut-outs, layer and details. An area pasted on a page with another scale takes that page's scale, and a message gives the old and the new figure. When a file has an area without a usable scale and the document has the same area with one, the document's is kept.
 
 ## Layers
 

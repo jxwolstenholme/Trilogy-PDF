@@ -4671,7 +4671,7 @@ milestone = "M12"
 status = "shipped"
 commands = ["measure.schedule"]
 tools = ["measure_details", "measure_schedule", "measure_schedule_export"]
-evidence = ["crates/measure/src/schedule_tests.rs::pages_in_different_scales_and_units_add_up_by_hand", "crates/measure/src/schedule_tests.rs::details_stay_with_an_area_that_is_moved_resized_or_cut", "crates/measure/src/schedule_tests.rs::areas_without_a_scale_are_listed_counted_and_kept_out", "crates/automation/tests/it/area_schedule.rs::areas_are_described_scheduled_saved_and_exported", "crates/ui-egui/tests/it/area_schedule.rs::areas_are_described_in_the_panel_and_exported_from_the_schedule"]
+evidence = ["crates/measure/src/schedule_tests.rs::pages_in_different_scales_and_units_add_up_by_hand", "crates/measure/src/schedule_tests.rs::details_stay_with_an_area_that_is_moved_resized_or_cut", "crates/measure/src/schedule_tests.rs::areas_without_a_scale_are_listed_counted_and_kept_out", "crates/automation/tests/it/area_schedule.rs::areas_are_described_scheduled_saved_and_exported", "crates/ui-egui/tests/it/area_schedule.rs::areas_are_described_in_the_panel_and_exported_from_the_schedule", "crates/automation/tests/it/area_schedule.rs::a_copied_area_stays_in_the_schedule_and_a_new_figure_is_said"]
 notes = "A name, floor, use and basis (GIA, NIA, GEA) on measured areas, and a table of them in m2 and sq ft with totals by basis, floor and use and the net to gross ratio, exported to Excel and CSV. The details are private keys on the annotation, so another program keeps the area but doesn't show them."
 
 [[feature]]
