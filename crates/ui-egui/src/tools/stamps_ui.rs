@@ -345,15 +345,27 @@ impl PdfCraftApp {
             self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
             return;
         }
-        let bytes = Arc::new(bytes);
+        let stamp = CustomStamp {
+            category: last_category(&self.custom_stamps),
+            name: file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string(),
+            file,
+            page: 0,
+            data: Arc::new(bytes),
+            line: Some(DEFAULT_LINE.to_owned()),
+            words: None,
+        };
+        // Before the dialog, so nobody fills it in for nothing.
+        if let Err(e) = pdfcraft_engine::company_stamps::room_for(&self.custom_stamps, &stamp) {
+            self.notify_fmt("Couldn't use {file}. {e}", &[("file", &stamp.file), ("e", &crate::stamp_sets_ui::why(&e))]);
+            return;
+        }
+        let CustomStamp { category, name, file, data: bytes, .. } = stamp;
         if let Err(reason) = pdfcraft_engine::mark_source_check(&bytes) {
             let reason = source_problem_notice(&reason);
             self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
             return;
         }
 
-        let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
-        let category = last_category(&self.custom_stamps);
         let existing = categories(&self.custom_stamps);
         let fields = DialogFields::from_pairs([(CATEGORY, category), (NAME, name), (LINE, DEFAULT_LINE.to_owned())]);
         let shown_file = file.clone();

@@ -89,8 +89,8 @@ pub(crate) fn sharing(app: &PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// Why a stamp or a set can't be used, for the person.
-fn why(e: &StampError) -> String {
-    let mb = |bytes: usize| (bytes >> 20).to_string();
+pub(crate) fn why(e: &StampError) -> String {
+    let mb = stamps::megabytes;
     match e {
         StampError::TooLarge => {
             crate::i18n::fmt(tl!("That file is too large to be a stamp set (at most {n} MB)."), &[("n", &mb(stamps::MAX_SET_BYTES))])
@@ -100,9 +100,10 @@ fn why(e: &StampError) -> String {
         StampError::Newer => tl!("That stamp set was made by a newer version of Trilogy PDF.").to_owned(),
         StampError::Empty => tl!("There are no stamps in the set.").to_owned(),
         StampError::TooMany => crate::i18n::fmt(tl!("That would be more than {n} stamps."), &[("n", &stamps::MAX_STAMPS.to_string())]),
-        StampError::TooHeavy => {
-            crate::i18n::fmt(tl!("The stamps' pictures would be more than {n} MB together."), &[("n", &mb(stamps::MAX_LIBRARY_BYTES))])
-        }
+        StampError::TooHeavy(bytes) => crate::i18n::fmt(
+            tl!("Your stamps would take up {size} MB, and there is room for {n} MB. Delete some, or use smaller pictures."),
+            &[("size", &mb(*bytes)), ("n", &mb(stamps::MAX_STORED_BYTES))],
+        ),
         StampError::Stamp { name, reason } => {
             let reason = match reason {
                 StampProblem::Name => tl!("its name or category is missing or too long").to_owned(),
@@ -151,7 +152,10 @@ fn saved(set: &SavedSet) -> String {
         let short: String = name.chars().take(40).collect();
         said.push_str(if i == 0 { " " } else { "; " });
         said.push_str(&match reason {
-            StampError::TooMany | StampError::TooHeavy => crate::i18n::fmt(tl!("\"{name}\" (the set is full)"), &[("name", &short)]),
+            StampError::TooMany | StampError::TooHeavy(_) => crate::i18n::fmt(tl!("\"{name}\" (the set is full)"), &[("name", &short)]),
+            StampError::Stamp { reason: StampProblem::Large | StampProblem::Pixels(..), .. } => {
+                crate::i18n::fmt(tl!("\"{name}\" (its picture is too large)"), &[("name", &short)])
+            }
             _ => crate::i18n::fmt(tl!("\"{name}\" (it can't be used)"), &[("name", &short)]),
         });
     }
@@ -165,9 +169,12 @@ fn saved(set: &SavedSet) -> String {
 }
 
 impl PdfCraftApp {
-    /// Keep `stamp` with the person's own and choose it.
+    /// Keep `stamp` with the person's own and choose it, or say why there is no room for it.
     pub(crate) fn keep_stamp(&mut self, stamp: CustomStamp) {
-        self.quick_tool = QuickTool::CustomStamp(stamps::keep_stamp(&mut self.custom_stamps, stamp));
+        match stamps::keep_stamp(&mut self.custom_stamps, stamp) {
+            Ok(at) => self.quick_tool = QuickTool::CustomStamp(at),
+            Err(e) => self.notify_fmt("The stamp wasn't kept. {e}", &[("e", &why(&e))]),
+        }
     }
 
     /// Open the Create Stamp from Words dialog.
@@ -289,6 +296,140 @@ impl PdfCraftApp {
                 Ok(n) => self.notify(crate::i18n::trn(crate::i18n::current(), n as u64, "Added {n} stamp to yours", "Added {n} stamps to yours")),
                 Err(e) => self.notify_fmt("No stamps were loaded. {e}", &[("e", &why(&e))]),
             },
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::Arc;
+
+    use craft::settings::{Location, OpenOptions};
+
+    use super::*;
+
+    fn store(dir: &tempfile::TempDir) -> crate::settings::Store {
+        crate::settings::Store::open_with(OpenOptions::new(Location::Dir(dir.path().into()))).0
+    }
+
+    /// The app started again over the settings in `dir`.
+    fn started(dir: &tempfile::TempDir) -> PdfCraftApp {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let store = store(dir);
+        app.apply_settings(store.get());
+        app.attach_settings(store);
+        app
+    }
+
+    /// A stamp that shows a picture whose file is `len` bytes long.
+    fn picture(name: &str, len: usize) -> CustomStamp {
+        let mut data = pdfcraft_engine::export::encode_png(1, 1, &[90, 90, 200, 255]).unwrap_or_default();
+        data.resize(len.max(data.len()), 0);
+        let (category, file) = ("Site".to_owned(), "logo.png".to_owned());
+        CustomStamp { category, name: name.into(), file, page: 0, data: Arc::new(data), line: Some("It's {name}'s \\".into()), words: None }
+    }
+
+    /// Pictures that take up the `room` in the settings, to within a kilobyte.
+    fn pictures(room: usize) -> Vec<CustomStamp> {
+        let mut library: Vec<CustomStamp> = Vec::new();
+        while room - stamps::stored_size(&library) > 1000 {
+            let left = room - stamps::stored_size(&library) - 400;
+            library.push(picture(&format!("Plan {}", library.len()), stamps::MAX_PICTURE_BYTES.min(left / 4 * 3)));
+        }
+        library
+    }
+
+    fn said(app: &mut PdfCraftApp) -> String {
+        format!("{:?}", std::mem::take(&mut app.posted_notices))
+    }
+
+    #[test]
+    fn the_largest_set_is_kept_with_the_other_preferences_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = pictures(stamps::MAX_STORED_BYTES);
+        let file = stamps::write_set(&set).unwrap();
+        let mut app = started(&dir);
+        app.stamp_set_done(SetDone::Loaded(stamps::read_set(&file).map_err(|e| why(&e))));
+        assert!(app.custom_stamps == set);
+        app.comment_prefs.author = "Zoë Müller".to_owned();
+        app.save_settings();
+        assert!(!said(&mut app).contains("can't be saved"));
+        let kept = std::fs::metadata(dir.path().join("config.toml")).unwrap().len();
+        assert!(kept < stamps::MAX_STORED_BYTES as u64 + (1 << 16), "the stamps take no more than was counted: {kept}");
+
+        let mut app = started(&dir);
+        assert!(app.custom_stamps == set);
+        assert_eq!(app.comment_prefs.signer(), "Zoë Müller");
+
+        // One picture more is refused with the sizes, whichever way it comes, and nothing changes.
+        let more = picture("One more", 2000);
+        app.stamp_set_done(SetDone::Loaded(Ok(vec![more.clone()])));
+        let refused = said(&mut app);
+        assert!(refused.contains("No stamps were loaded") && refused.contains(&stamps::megabytes(stamps::MAX_STORED_BYTES)), "{refused}");
+        app.start_custom_stamp(&egui::Context::default(), "more.png".into(), more.data.to_vec());
+        let refused = said(&mut app);
+        assert!(refused.contains("more.png") && refused.contains("MB"), "{refused}");
+        assert!(app.stamp_dialog.is_none(), "refused before anything is filled in");
+        app.keep_stamp(more.clone());
+        assert!(said(&mut app).contains("wasn't kept"));
+        assert!(app.custom_stamps == set);
+
+        // Deleting one makes the room.
+        app.custom_stamps.pop();
+        app.keep_stamp(more);
+        assert_eq!(app.custom_stamps.len(), set.len());
+        assert_eq!(said(&mut app), "[]");
+    }
+
+    #[test]
+    fn stamps_already_past_the_limit_are_opened_used_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut over = pictures(stamps::MAX_STORED_BYTES);
+        over.push(picture("Past it", 100_000));
+        let mut app = started(&dir);
+        app.custom_stamps = over.clone();
+        app.save_settings();
+        let mut app = started(&dir);
+        assert!(app.custom_stamps == over);
+        app.stamp_set_done(SetDone::Loaded(Ok(vec![over[0].clone()])));
+        assert!(said(&mut app).contains("already have"), "a set with nothing new needs no room");
+        app.custom_stamps.remove(0);
+        app.save_settings();
+        assert!(started(&dir).custom_stamps == over[1..]);
+    }
+
+    #[test]
+    fn preferences_that_cannot_be_written_are_said_once_until_they_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = started(&dir);
+        let fits = pictures(1 << 20);
+        app.custom_stamps = pictures(usize::try_from(craft::settings::store::MAX_CONFIG_BYTES).unwrap() + (1 << 20));
+        app.save_settings();
+        assert!(said(&mut app).contains("can't be saved"));
+        app.save_settings();
+        assert_eq!(said(&mut app), "[]", "not again every time the app tries");
+        app.custom_stamps = fits.clone();
+        app.save_settings();
+        assert_eq!(said(&mut app), "[]");
+        assert!(started(&dir).custom_stamps == fits);
+        app.custom_stamps = pictures(usize::try_from(craft::settings::store::MAX_CONFIG_BYTES).unwrap() + (1 << 20));
+        app.save_settings();
+        assert!(said(&mut app).contains("can't be saved"), "a new failure is said again");
+    }
+
+    #[test]
+    fn a_stamp_left_out_for_its_size_says_so() {
+        let mut huge = picture("Huge scan", 100);
+        let mut data = huge.data.to_vec();
+        // The header claims 20000 by 20000 pixels.
+        data[16..24].copy_from_slice(&[0, 0, 0x4e, 0x20, 0, 0, 0x4e, 0x20]);
+        huge.data = Arc::new(data);
+        let broken = CustomStamp { data: Arc::new(vec![7; 9]), ..picture("Broken", 100) };
+        let heavy = picture("Heavy file", stamps::MAX_PICTURE_BYTES + 1);
+        let set = write_to(&[picture("Logo", 100), huge, broken, heavy], |_| Ok(())).unwrap();
+        let said = saved(&set);
+        for part in ["\"Huge scan\" (its picture is too large)", "\"Heavy file\" (its picture is too large)", "\"Broken\" (it can't be used)"] {
+            assert!(said.contains(part), "{said}");
         }
     }
 }

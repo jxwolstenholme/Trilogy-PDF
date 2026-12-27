@@ -716,6 +716,8 @@ pub struct PdfCraftApp {
     pub image_import: Option<create_ui::ImageImport>,
     /// The custom stamp library.
     pub custom_stamps: Vec<stamps_ui::CustomStamp>,
+    /// The last write of the preferences failed, and the person was told.
+    pub(crate) settings_unsaved: bool,
     /// Create custom stamp, while it is open.
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
     /// Stamp sets being read and written; what became of them is said by `drain_stamp_sets`.

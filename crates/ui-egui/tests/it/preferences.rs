@@ -184,6 +184,46 @@ fn edited(case: &Case) -> H {
     h
 }
 
+/// Opening Preferences on a page shows that page from its top, or as near as the end of the list lets it be, wherever
+/// the window was scrolled to when it closed.
+#[test]
+fn opening_preferences_at_a_page_brings_it_into_view() {
+    use craft::keymap::CommandRef;
+    use egui::accesskit::Role;
+    // The first row of each page.
+    let pages = [
+        ("appearance", "Appearance Mode"),
+        ("comment", "Name on new comments"),
+        ("documents", "Default workspace mode"),
+        ("javascript", "Enable Acrobat JavaScript"),
+        ("general", "Interface language"),
+    ];
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 920.0));
+    h.run_steps(2);
+    let shows = |h: &H, row: &str| {
+        let (top, bottom) = (h.get_by_label("Search settings").rect().bottom(), h.get_by_label("OK").rect().top());
+        let at = h.get_by(|n| !n.is_hidden() && n.role() != Role::Label && n.label().as_deref() == Some(row)).rect();
+        assert!(at.top() >= top && at.bottom() <= bottom, "{row} at {at:?} is shown between {top} and {bottom}");
+        let last = row == "Enable Acrobat JavaScript";
+        assert!(last || at.top() - top < bottom - at.bottom(), "{row} at {at:?} is in the upper half of {top} to {bottom}");
+    };
+    for (page, row) in pages {
+        crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": page })));
+        h.run_steps(10);
+        shows(&h, row);
+        click(&mut h, "OK");
+        h.run_steps(3);
+        assert!(!preferences_shown(&h));
+    }
+    // The page stays where the person scrolls it, at once.
+    crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" })));
+    h.run_steps(3);
+    click(&mut h, "Enable Acrobat JavaScript");
+    h.run_steps(20);
+    shows(&h, "Enable Acrobat JavaScript");
+}
+
 #[test]
 fn preference_rows_apply_live_and_survive_closing() {
     for case in cases() {

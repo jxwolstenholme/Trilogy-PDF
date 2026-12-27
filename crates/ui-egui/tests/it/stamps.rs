@@ -395,7 +395,7 @@ fn custom_stamp_creation_refuses_restricted_pdfs_but_keeps_unrestricted_pdfs_and
 
 /// The stamps palette open over a document, with `author` in Preferences and pickers answering `picks`.
 fn palette(author: &'static str, picks: Vec<craft::host::Picked>) -> Harness<'static, pdfcraft_ui_egui::PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 920.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::app_with_files(std::sync::Arc::new(craft::host::ScriptedFiles::answering(picks)));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
@@ -478,7 +478,7 @@ fn no_name_is_said_and_can_be_set(author: &'static str) {
     let line = line.unwrap();
     assert!(!line.starts_with("By") && line.contains(':'), "the date and time alone: {line:?}");
     h.get_by_label("Set your name…").click();
-    h.run_steps(4);
+    h.run_steps(8);
     name_field_is_in_view_with_the_focus(&mut h, "name-field.png");
     // The field takes what is typed at once.
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name on new comments").type_text("Ada");
@@ -495,6 +495,8 @@ fn name_field_is_in_view_with_the_focus(h: &mut Harness<'static, pdfcraft_ui_egu
     assert!(field.is_focused(), "the name field has the focus");
     let (at, top, bottom) = (field.rect(), h.get_by_label("Search settings").rect().bottom(), h.get_by_label("OK").rect().top());
     assert!(at.top() >= top && at.bottom() <= bottom, "the field at {at:?} is shown between {top} and {bottom}");
+    // Its page is brought to the top, rather than the field to the nearest edge as the focus alone would.
+    assert!(at.top() - top < bottom - at.bottom(), "the field at {at:?} is in the upper half of {top} to {bottom}");
 }
 
 #[test]

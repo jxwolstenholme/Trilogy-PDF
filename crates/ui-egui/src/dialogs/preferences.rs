@@ -23,6 +23,7 @@ use craft::ui::text::TextField;
 use craft::window::policy::TitleBarPref;
 use egui::Ui;
 
+use super::preferences_page::ToPage;
 use crate::PdfCraftApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
@@ -32,18 +33,6 @@ use crate::state::Mode;
 use crate::ui_scale;
 use crate::units::Unit;
 
-/// More passes than the window takes to settle, so one too small for the name field doesn't keep the focus.
-const TO_NAME_PASSES: u8 = 30;
-
-/// The name field on its way into view: scrolled to first, then focused where it is.
-#[derive(Clone, Copy, Default)]
-struct ToName {
-    /// The passes left; none once the field is there.
-    passes: u8,
-    /// The field was in view in the last pass.
-    in_view: bool,
-}
-
 /// What the open Preferences window keeps between passes; `PdfCraftApp::preferences` holds it while
 /// the window is open.
 pub struct PreferencesSession {
@@ -52,7 +41,8 @@ pub struct PreferencesSession {
     selection: SelectionChange,
     /// The dialogs opened from inside the window (the colour picker), run in its own viewport.
     host: DialogHost,
-    to_name: ToName,
+    /// The page the window was opened on, until it is in view.
+    to_page: Option<ToPage>,
     /// The colours the picker answered, waiting for `Prefs::nested` to write them into the draft.
     answers: Answers,
     /// The AI Integrations page, where the window lets agents in.
@@ -232,7 +222,7 @@ impl PreferencesSession {
             draft: PrefsDraft::from_app(app),
             selection: SelectionChange::default(),
             host: DialogHost::new(),
-            to_name: ToName::default(),
+            to_page: None,
             answers: Answers::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: app.agents_page_state().map(AgentsPart::new),
@@ -387,7 +377,10 @@ impl PdfCraftApp {
     pub(crate) fn open_preferences_at(&mut self, page: &str) {
         self.open_preferences();
         if let Some(session) = self.preferences.as_mut() {
+            // A search could be hiding it.
+            session.state.search.clear();
             session.state.selected = page.to_string();
+            session.to_page = Some(ToPage::new(page));
         }
     }
 
@@ -397,7 +390,7 @@ impl PdfCraftApp {
         if let Some(session) = self.preferences.as_mut() {
             // A search could be hiding it.
             session.state.search.clear();
-            session.to_name = ToName { passes: TO_NAME_PASSES, in_view: false };
+            session.to_page = Some(ToPage::name());
         }
     }
 
@@ -440,13 +433,16 @@ impl PdfCraftApp {
             agents.refresh(self);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let PreferencesSession { state, draft, selection, host, to_name, answers, agents } = &mut session;
+        let PreferencesSession { state, draft, selection, host, to_page, answers, agents } = &mut session;
         #[cfg(target_arch = "wasm32")]
-        let PreferencesSession { state, draft, selection, host, to_name, answers } = &mut session;
+        let PreferencesSession { state, draft, selection, host, to_page, answers } = &mut session;
         let ctx = ui.ctx().clone();
+        if to_page.as_mut().is_some_and(|to| !to.goes_on(&ctx)) {
+            *to_page = None;
+        }
         let output = {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-            let mut prefs = Prefs::new(self, draft, selection, (host, to_name), answers, &ctx);
+            let mut prefs = Prefs::new(self, draft, selection, (host, to_page), answers, &ctx);
             #[cfg(not(target_arch = "wasm32"))]
             {
                 prefs.agents = agents.as_mut();
@@ -459,6 +455,9 @@ impl PdfCraftApp {
                 .embedded()
                 .show(ui, &mut prefs)
         };
+        if to_page.as_mut().is_some_and(ToPage::arrived) {
+            *to_page = None;
+        }
         if let Some(request) = output.pick_color {
             let answers = Arc::clone(answers);
             let key = request.key.clone();
@@ -534,7 +533,7 @@ struct Prefs<'a> {
     draft: &'a mut PrefsDraft,
     selection: &'a mut SelectionChange,
     host: &'a mut DialogHost,
-    to_name: &'a mut ToName,
+    to_page: &'a mut Option<ToPage>,
     answers: &'a Answers,
     ctx: &'a egui::Context,
     texts: Texts,
@@ -544,26 +543,19 @@ struct Prefs<'a> {
 }
 
 impl Prefs<'_> {
-    /// The name on new comments: a text row that can be brought into view with the focus.
+    /// The name on new comments: a text row that can be given the focus.
     fn name_row(&mut self, ui: &mut Ui) -> bool {
         let before = self.draft.author.clone();
         let mut text = before.clone();
         Row::new().show(ui, |ui, _| {
             Text::new(tl!("Name on new comments")).show(ui);
             let mut field = TextField::new(tl!("Name on new comments"), Bind::bound(&mut text));
-            if self.to_name.passes > 0 && self.to_name.in_view {
+            if self.to_page.as_ref().is_some_and(ToPage::wants_name) {
                 field = field.request_focus(FocusRequest::Take);
             }
             let shown = field.show(ui).response;
-            if self.to_name.passes > 0 {
-                // The window takes a few passes to settle, so this goes on until the field is in view with the focus.
-                let in_view = ui.clip_rect().contains_rect(shown.rect);
-                if !in_view {
-                    ui.scroll_to_rect_animation(shown.rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
-                }
-                let there = in_view && focus::is_focused(ui.ctx(), shown.id);
-                *self.to_name = ToName { passes: if there { 0 } else { self.to_name.passes - 1 }, in_view };
-                ui.ctx().request_repaint();
+            if let Some(to) = self.to_page.as_mut() {
+                to.name_has_focus(focus::is_focused(ui.ctx(), shown.id));
             }
         });
         self.draft.author = text.chars().take(crate::MAX_AUTHOR_CHARS).collect();
@@ -576,7 +568,7 @@ impl<'a> Prefs<'a> {
         app: &'a mut PdfCraftApp,
         draft: &'a mut PrefsDraft,
         selection: &'a mut SelectionChange,
-        (host, to_name): (&'a mut DialogHost, &'a mut ToName),
+        (host, to_page): (&'a mut DialogHost, &'a mut Option<ToPage>),
         answers: &'a Answers,
         ctx: &'a egui::Context,
     ) -> Self {
@@ -586,7 +578,7 @@ impl<'a> Prefs<'a> {
             draft,
             selection,
             host,
-            to_name,
+            to_page,
             answers,
             ctx,
             texts,
@@ -700,7 +692,6 @@ fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::Da
 
 impl PreferencesModel for Prefs<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![
             self.general_page(),
             self.appearance_page(),
@@ -713,6 +704,12 @@ impl PreferencesModel for Prefs<'_> {
         if self.agents.is_some() {
             let keywords = "agents AI MCP ArtCraft Launcher control port folders";
             pages.push(PageSpec::custom(crate::agents::PAGE, tl!(crate::agents::PAGE_TITLE)).keywords(keywords));
+        }
+        // A page has a place of its own to be brought into view from only when it has a part the app draws.
+        if let Some(to) = self.to_page.as_ref()
+            && let Some(page) = pages.iter_mut().find(|page| to.is(page.id))
+        {
+            page.custom = true;
         }
         pages
     }
@@ -831,6 +828,9 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        if let Some(to) = self.to_page.as_mut().filter(|to| to.is(page)) {
+            to.reveal(ui);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if page == crate::agents::PAGE
             && let Some(agents) = self.agents.as_deref_mut()

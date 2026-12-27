@@ -695,7 +695,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("stamp_set_list", "List a stamp set", "The stamps in a stamp set file (Add a stamp ▸ Save stamp set…): each one's category, name and kind (words or picture) and what it adds when it is placed. A damaged, oversized or unknown file is refused with the reason.")
             .ro()
             .with(schema(json!({ "path": { "type": "string" } }), &["path"])),
-        t("stamp_set_save", "Save a stamp set", "Write a stamp set file that Add a stamp ▸ Load stamp set… and stamp_set_place read: the stamps of the set files at paths, then stamps. Each of stamps is words (words, color, show_name, show_date, show_time as in stamp_words) or a picture (path: a PDF page, file_page default 1, or an image of at most 4 MB; name; line, as in stamp_custom), under a category. A stamp given twice is written once. At most 200 stamps and 22 MB of pictures.")
+        t("stamp_set_save", "Save a stamp set", "Write a stamp set file that Add a stamp ▸ Load stamp set… and stamp_set_place read: the stamps of the set files at paths, then stamps. Each of stamps is words (words, color, show_name, show_date, show_time as in stamp_words) or a picture (path: a PDF page, file_page default 1, or an image of at most 4 MB; name; line, as in stamp_custom), under a category. A stamp given twice is written once. At most 200 stamps, taking up 10 MB: about 7 MB of pictures.")
             .cmd("comment.stamp.save_set")
             .with(schema(
                 json!({

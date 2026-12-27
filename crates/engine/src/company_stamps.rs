@@ -14,12 +14,15 @@ pub const MAX_PICTURE_BYTES: usize = 4 << 20;
 /// The most pixels a stamp's picture has. An A3 sheet scanned at 600 dpi has 70 million; a small file can claim far
 /// more, and would take gigabytes to read.
 pub const MAX_PICTURE_PIXELS: u64 = 80_000_000;
-/// The largest stamp set file, in bytes. A set is never written larger, so every saved set loads.
-pub const MAX_SET_BYTES: usize = 32 << 20;
 /// How many stamps a set holds, and how many a person has once a set is loaded.
 pub const MAX_STAMPS: usize = 200;
-/// How many bytes of pictures those stamps hold together: what fits one set as base64.
-pub const MAX_LIBRARY_BYTES: usize = 22 << 20;
+/// The most a person's stamps take up in the settings file, as [`stored_size`] counts it: five eighths of the largest
+/// file the settings store writes (16 MB; 4 MB in a browser), which leaves room for a signature picture of the largest
+/// size and everything else. The window's `settings` module checks it against the store's own limit.
+pub const MAX_STORED_BYTES: usize = if cfg!(target_arch = "wasm32") { 5 << 19 } else { 10 << 20 };
+/// The largest stamp set file read, in bytes. A set is written with at most [`MAX_STORED_BYTES`] of stamps, so every
+/// saved set loads; the rest is for a file someone laid out by hand.
+pub const MAX_SET_BYTES: usize = MAX_STORED_BYTES + (1 << 20);
 /// The most words on a stamp, and the longest name or category, in characters.
 pub const MAX_WORDS: usize = 60;
 pub const MAX_NAME: usize = 255;
@@ -86,7 +89,7 @@ mod b64 {
 /// Why a stamp, or a set of them, can't be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StampError {
-    #[error("that file is too large to be a stamp set (at most {} MB)", MAX_SET_BYTES >> 20)]
+    #[error("that file is too large to be a stamp set (at most {} MB)", megabytes(MAX_SET_BYTES))]
     TooLarge,
     #[error("that file is not a stamp set")]
     NotASet,
@@ -98,8 +101,9 @@ pub enum StampError {
     Empty,
     #[error("that is more than {MAX_STAMPS} stamps")]
     TooMany,
-    #[error("the stamps' pictures are more than {} MB together", MAX_LIBRARY_BYTES >> 20)]
-    TooHeavy,
+    /// The stamps would take this many bytes to keep.
+    #[error("the stamps would take up {} MB, and there is room for {} MB", megabytes(*.0), megabytes(MAX_STORED_BYTES))]
+    TooHeavy(usize),
     #[error("the stamp \"{name}\" can't be used: {reason}")]
     Stamp { name: String, reason: StampProblem },
 }
@@ -343,9 +347,14 @@ pub struct SavedSet {
 pub fn write_what_fits(library: &[CustomStamp]) -> Result<SavedSet, StampError> {
     let mut stamps: Vec<CustomStamp> = Vec::new();
     let mut left_out = Vec::new();
+    let mut size = stored_size([]);
     for stamp in library {
-        match check_room(stamps.iter().chain([stamp])).and_then(|()| stamp.check()) {
-            Ok(()) => stamps.push(stamp.clone()),
+        let with = size.saturating_add(stored_stamp(stamp));
+        match check_room(stamps.len() + 1, with).and_then(|()| stamp.check()) {
+            Ok(()) => {
+                stamps.push(stamp.clone());
+                size = with;
+            }
             Err(e) => left_out.push((stamp.name.clone(), e)),
         }
     }
@@ -399,29 +408,58 @@ fn check_all(stamps: &[CustomStamp]) -> Result<(), StampError> {
     if stamps.is_empty() {
         return Err(StampError::Empty);
     }
-    check_room(stamps.iter())?;
+    check_room(stamps.len(), stored_size(stamps))?;
     stamps.iter().try_for_each(CustomStamp::check)
 }
 
-/// Whether one person can keep all of `stamps`.
-fn check_room<'a>(stamps: impl Iterator<Item = &'a CustomStamp>) -> Result<(), StampError> {
-    let (count, bytes) = stamps.fold((0usize, 0usize), |(n, b), s| (n + 1, b.saturating_add(s.data.len())));
-    if count > MAX_STAMPS {
-        return Err(StampError::TooMany);
-    }
-    if bytes > MAX_LIBRARY_BYTES { Err(StampError::TooHeavy) } else { Ok(()) }
+/// The most bytes `stamps` can take in the settings, where they are JSON inside the string of another file, which may
+/// escape each quote and backslash again. A set's file holds the same JSON once, so it takes no more.
+pub fn stored_size<'a>(stamps: impl IntoIterator<Item = &'a CustomStamp>) -> usize {
+    stamps.into_iter().fold(2, |sum: usize, stamp| sum.saturating_add(stored_stamp(stamp)))
+}
+
+/// One stamp's part of [`stored_size`], without encoding its picture.
+fn stored_stamp(stamp: &CustomStamp) -> usize {
+    /// The picture's key, its quotes and its comma.
+    const PICTURE: usize = r#"\"data\":\"\","#.len();
+    let json = serde_json::to_string(&CustomStamp { data: Arc::default(), ..stamp.clone() }).unwrap_or_default();
+    let escaped = json.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
+    let picture = if stamp.data.is_empty() { 0 } else { PICTURE + stamp.data.len().div_ceil(3) * 4 };
+    json.len() + escaped + picture + 1
+}
+
+/// `bytes` in MB with one decimal at most, rounded up so a size over a limit never reads as the limit.
+pub fn megabytes(bytes: usize) -> String {
+    let tenths = (bytes as u128 * 10).div_ceil(1 << 20);
+    if tenths.is_multiple_of(10) { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) }
+}
+
+/// Whether one person can load as many as `count` stamps that take up `bytes`.
+fn check_room(count: usize, bytes: usize) -> Result<(), StampError> {
+    if count > MAX_STAMPS { Err(StampError::TooMany) } else { check_size(bytes) }
+}
+
+fn check_size(bytes: usize) -> Result<(), StampError> {
+    if bytes > MAX_STORED_BYTES { Err(StampError::TooHeavy(bytes)) } else { Ok(()) }
+}
+
+/// Whether `library` has room for `stamp`, which the person is making.
+pub fn room_for(library: &[CustomStamp], stamp: &CustomStamp) -> Result<(), StampError> {
+    check_size(stored_size(library.iter().chain([stamp])))
 }
 
 /// Add one stamp the person just made to `library` and return where it is. Words they already have are that stamp;
-/// a picture is always a new one. The limits of a set don't stop anyone making stamps of their own.
-pub fn keep_stamp(library: &mut Vec<CustomStamp>, stamp: CustomStamp) -> usize {
+/// a picture is always a new one. Refused, with `library` as it was, when it has no room; the number of stamps a set
+/// holds doesn't stop anyone making more of their own.
+pub fn keep_stamp(library: &mut Vec<CustomStamp>, stamp: CustomStamp) -> Result<usize, StampError> {
     if let Some(at) = library.iter().position(|s| stamp.words.is_some() && s.same(&stamp)) {
-        return at;
+        return Ok(at);
     }
     let label = |s: &str| one_line(s).chars().take(MAX_NAME).collect::<String>();
     let stamp = CustomStamp { name: label(&stamp.name), category: label(&stamp.category), ..stamp };
+    room_for(library, &stamp)?;
     library.push(stamp);
-    library.len() - 1
+    Ok(library.len() - 1)
 }
 
 /// Add the stamps of `more` that `library` doesn't hold already, and say how many that was. `library` is left as it
@@ -436,7 +474,7 @@ pub fn add_stamps(library: &mut Vec<CustomStamp>, more: Vec<CustomStamp>) -> Res
     if new.is_empty() {
         return Ok(0);
     }
-    check_room(library.iter().chain(&new))?;
+    check_room(library.len() + new.len(), stored_size(library.iter().chain(&new)))?;
     let added = new.len();
     library.append(&mut new);
     Ok(added)

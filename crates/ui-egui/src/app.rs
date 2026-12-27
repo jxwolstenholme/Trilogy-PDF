@@ -498,6 +498,7 @@ impl PdfCraftApp {
             organize_zoom: 1.0,
             image_import: None,
             custom_stamps: Vec::new(),
+            settings_unsaved: false,
             stamp_dialog: None,
             optimize_run: None,
             reduce_quality: Default::default(),

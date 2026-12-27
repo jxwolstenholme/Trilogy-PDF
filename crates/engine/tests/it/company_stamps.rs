@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Object, PdfString};
 use pdfcraft_engine::company_stamps::{
-    CustomStamp, MAX_LIBRARY_BYTES, MAX_PICTURE_BYTES, MAX_SET_BYTES, MAX_STAMPS, StampError, StampWords, add_stamps, builtin_edit, keep_stamp,
-    read_set, read_set_file, unprintable, write_set, write_what_fits,
+    CustomStamp, MAX_PICTURE_BYTES, MAX_SET_BYTES, MAX_STAMPS, MAX_STORED_BYTES, StampError, StampWords, add_stamps, builtin_edit, keep_stamp,
+    read_set, read_set_file, room_for, stored_size, unprintable, write_set, write_what_fits,
 };
 use pdfcraft_engine::{DocId, Edit, Session, StampGroup, StampKind};
 use serde_json::{Value, json};
@@ -133,6 +133,13 @@ fn a_signature_says_what_was_asked_and_nothing_empty() {
     assert_eq!(line("  \n", true, false, false), None);
     assert_eq!(line("Ada", false, false, false), None);
     assert_eq!(line("Ada\nLovelace\0", true, false, false).unwrap(), "By Ada Lovelace", "one line");
+}
+
+#[test]
+fn a_day_of_one_digit_and_an_early_hour_are_written_without_a_zero() {
+    // 2 October 2026, 09:05.
+    let s = Session::new().with_clock(|| 1_790_931_900);
+    assert_eq!(s.stamp_signature("Ada", true, true, true).unwrap(), "By Ada at 9:05 am, 2 Oct 2026");
 }
 
 #[test]
@@ -265,12 +272,60 @@ fn a_library_without_room_is_left_as_it_was() {
     assert_eq!(add_stamps(&mut library, vec![words("One"), words("Two")]), Err(StampError::TooMany));
     assert_eq!(library, before);
     assert_eq!(add_stamps(&mut library, vec![words("One")]), Ok(1));
+}
 
-    let heavy = |i: usize| CustomStamp { data: Arc::new(vec![i as u8; MAX_PICTURE_BYTES]), ..picture(&format!("Big {i}"), 1) };
-    let mut library: Vec<CustomStamp> = (0..MAX_LIBRARY_BYTES / MAX_PICTURE_BYTES).map(heavy).collect();
-    let before = library.len();
-    assert_eq!(add_stamps(&mut library, vec![heavy(200)]), Err(StampError::TooHeavy));
-    assert_eq!(library.len(), before);
+/// Stamps that load and fill the room there is to the last byte.
+fn full() -> Vec<CustomStamp> {
+    // A picture's file may be longer than the picture needs.
+    let padded = |name: String, len: usize| {
+        let mut data = picture(&name, 1).data.to_vec();
+        data.resize(len, 0);
+        CustomStamp { data: Arc::new(data), ..picture(&name, 1) }
+    };
+    let mut library: Vec<CustomStamp> = Vec::new();
+    while MAX_STORED_BYTES - stored_size(&library) > 1000 {
+        let room = MAX_STORED_BYTES - stored_size(&library) - 600;
+        library.push(padded(format!("Plan {}", library.len()), MAX_PICTURE_BYTES.min(room / 4 * 3)));
+    }
+    let short = MAX_STORED_BYTES - stored_size(&library);
+    let last = library.last_mut().unwrap();
+    let line = last.line.get_or_insert_default();
+    let in_line = short.min(150);
+    line.push_str(&"x".repeat(in_line));
+    last.file.push_str(&"x".repeat(short - in_line));
+    assert_eq!(stored_size(&library), MAX_STORED_BYTES);
+    library
+}
+
+#[test]
+fn a_set_that_fills_the_room_is_saved_and_loaded_and_one_byte_more_is_refused() {
+    let library = full();
+    let saved = write_what_fits(&library).unwrap();
+    assert!(saved.left_out.is_empty() && saved.file.len() <= MAX_STORED_BYTES + 100, "{} bytes", saved.file.len());
+    let mut theirs = Vec::new();
+    assert_eq!(add_stamps(&mut theirs, read_set(&saved.file).unwrap()), Ok(library.len()));
+    assert!(theirs == library);
+
+    let mut over = library.clone();
+    over[0].name.push('x');
+    let refused = Err(StampError::TooHeavy(MAX_STORED_BYTES + 1));
+    assert_eq!(write_set(&over), refused.clone().map(|()| Vec::new()));
+    let mut none = Vec::new();
+    assert_eq!(add_stamps(&mut none, over), refused.clone().map(|()| 0));
+    assert!(none.is_empty());
+
+    // Every other way to add one is refused too, before anything is added.
+    assert!(matches!(add_stamps(&mut theirs, vec![words("One more")]), Err(StampError::TooHeavy(_))));
+    assert!(matches!(room_for(&theirs, &picture("Logo", 20)), Err(StampError::TooHeavy(_))));
+    for stamp in [words("One more"), picture("Logo", 20)] {
+        let why = keep_stamp(&mut theirs, stamp).unwrap_err();
+        let most = MAX_STORED_BYTES as f64 / f64::from(1 << 20);
+        assert_eq!(why.to_string(), format!("the stamps would take up {:.1} MB, and there is room for {most} MB", most + 0.1));
+    }
+    assert!(theirs == library, "left as it was");
+    theirs.pop();
+    let next = theirs.len();
+    assert_eq!(keep_stamp(&mut theirs, words("One more")), Ok(next), "deleting one makes room");
 }
 
 #[test]
@@ -302,7 +357,7 @@ fn what_can_be_shared_is_saved_and_the_rest_is_named() {
 #[test]
 fn a_library_that_is_already_over_the_limit_still_takes_a_stamp_the_person_makes() {
     let mut library: Vec<CustomStamp> = (0..MAX_STAMPS + 3).map(|i| words(&format!("Stamp {i}"))).collect();
-    assert_eq!(keep_stamp(&mut library, words("One more")), MAX_STAMPS + 3);
+    assert_eq!(keep_stamp(&mut library, words("One more")), Ok(MAX_STAMPS + 3));
 }
 
 /// A PNG that says it is `w` by `h` pixels, and holds none of them.

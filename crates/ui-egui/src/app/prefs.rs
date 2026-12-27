@@ -1,6 +1,8 @@
 use super::settings::{self, PdfCraftSettings};
 use super::{PdfCraftApp, RedactPrefs, Session, actions_ui, canvas, combine_ui, fill_sign, i18n, print_paper, print_ui, stamps_ui, ui_scale};
 use craft::theme::ModeChoice;
+use craft::theme::variant::Tone;
+use craft::ui::notices::PostedNotice;
 use craft::window::policy::TitleBarPref;
 use pdfcraft_engine::print::names as print_names;
 
@@ -105,13 +107,19 @@ impl PdfCraftApp {
     }
 
     /// Hands the preferences to the settings store and writes them if they changed. A write that
-    /// fails is logged: the preferences stay in the app and the next save tries again.
+    /// fails is logged and the person is told once, until one works: the preferences stay in the app
+    /// and the next save tries again.
     pub(crate) fn save_settings(&mut self) {
         let snapshot = self.settings_snapshot();
-        if let Some(store) = self.settings.as_mut() {
-            store.set(snapshot);
-            if let Err(e) = store.flush() {
-                log::warn!("the preferences could not be written: {e}");
+        let Some(store) = self.settings.as_mut() else { return };
+        store.set(snapshot);
+        let written = store.flush();
+        let failed_before = std::mem::replace(&mut self.settings_unsaved, written.is_err());
+        if let Err(e) = written {
+            log::warn!("the preferences could not be written: {e}");
+            if !failed_before {
+                let title = tl!("Your preferences can't be saved, so changes to them are lost when you close Trilogy PDF.");
+                self.posted_notices.push(PostedNotice::new(title).message(e.to_string()).tone(Tone::Bad).sticky());
             }
         }
     }
