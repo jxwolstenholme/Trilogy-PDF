@@ -114,8 +114,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) date_text: &'a Result<String, String>,
     /// The Fill & Sign choices.
     pub(crate) fill: FillPrefs<'a>,
-    /// The by-line of a dynamic stamp.
-    pub(crate) by_line: &'a str,
+    /// The line of a built-in stamp that is signed.
+    pub(crate) by_line: Option<&'a str>,
     /// The custom stamp chosen, and the line filled in for it (#1741).
     pub(crate) custom_stamp: Option<(&'a CustomStamp, Option<&'a str>)>,
 }
@@ -154,7 +154,7 @@ enum Arm<'a> {
     Stamp(StampTool<'a>),
     /// The signature rectangle of Digitally sign.
     SignArea(SignAreaTool<'a>),
-    /// Snapshot: the area to copy.
+    /// Snapshot: the area to copy, or a box round a table.
     Snapshot(SnapshotTool<'a>),
     /// Crop: the rectangle to crop the page to, or a double click for Set Page Boxes.
     Crop(CropTool<'a>),
@@ -184,7 +184,7 @@ pub(crate) struct PageTool<'a> {
 pub(crate) struct ToolFinish {
     /// The running tool is done and the app goes back to the Select tool (a stamp placed, a crop rectangle drawn).
     pub(crate) back_to_select: bool,
-    /// A Snapshot area drawn: (page, view-space rect).
+    /// A Snapshot area, or a box round a table, drawn: (page, view-space rect).
     pub(crate) snapshot: Option<(usize, [f32; 4])>,
     /// The Crop tool's double click: open Set Page Boxes on that page.
     pub(crate) open_boxes: Option<usize>,
@@ -241,6 +241,7 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
         | QuickTool::Link
         | QuickTool::SignArea { .. }
         | QuickTool::MarqueeZoom
+        | QuickTool::TableBox
         | QuickTool::Snapshot => false,
     }
 }
@@ -414,12 +415,11 @@ pub(crate) fn page_tool<'a>(
                 .over_pages_panel(cx.over_pages_panel),
         )),
         QuickTool::Stamp(kind) => {
-            Arm::Stamp(StampTool::new(StampChoice::Builtin(kind), cx.by_line.to_owned(), None, cx.author.to_owned(), map, &mut session.stamp_press))
+            Arm::Stamp(StampTool::new(StampChoice::Builtin(kind), cx.by_line.map(str::to_owned), cx.author.to_owned(), map, &mut session.stamp_press))
         }
         QuickTool::CustomStamp(_) => match cx.custom_stamp {
             Some((stamp, line)) => Arm::Stamp(StampTool::new(
                 StampChoice::Custom(stamp.clone()),
-                cx.by_line.to_owned(),
                 line.map(str::to_owned),
                 cx.author.to_owned(),
                 map,
@@ -430,7 +430,7 @@ pub(crate) fn page_tool<'a>(
         },
         QuickTool::Link => Arm::Area(Box::new(LinkTool::new(session, cx.pages, cx.info, *press))),
         QuickTool::SignArea { certify } => Arm::SignArea(SignAreaTool::new(certify, &mut session.box_drag, cx.pages, cx.rotation, cx.info)),
-        QuickTool::Snapshot => Arm::Snapshot(SnapshotTool::new(&mut session.box_drag, cx.pages, cx.rotation, size)),
+        QuickTool::Snapshot | QuickTool::TableBox => Arm::Snapshot(SnapshotTool::new(&mut session.box_drag, cx.pages, cx.rotation, size)),
     };
     PageTool {
         arm,

@@ -279,6 +279,13 @@ pub struct RenderedPage {
     pub millis: u32,
 }
 
+/// What a page asked for and its last render could not draw at all, because it could not be read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    pub picture: bool,
+    pub font: bool,
+}
+
 /// A non-fatal condition reported while interpreting a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderWarning {
@@ -572,13 +579,20 @@ pub struct PageRenderer {
     pdf: Result<Pdf, String>,
     settings: InterpreterSettings,
     stats: RenderStats,
+    unread: Unread,
 }
 
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         let pdf = load(&bytes, config.password.as_deref());
         let settings = config.settings();
-        Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
+        Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() }, unread: Unread::default() }
+    }
+
+    /// What the last [`render`](Self::render) left out because it could not be read. Its pixels don't show that anything
+    /// is missing, so whoever vouches for them has to ask.
+    pub fn unread(&self) -> Unread {
+        self.unread
     }
 
     pub fn page_count(&self) -> usize {
@@ -620,8 +634,19 @@ impl PageRenderer {
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
+        let mut settings = warning_settings(&self.settings, warnings.clone());
+        let unread = Arc::new(Mutex::new(Unread::default()));
+        let (seen, passed_on) = (unread.clone(), settings.warning_sink.clone());
+        settings.warning_sink = Arc::new(move |warning| {
+            match warning {
+                InterpreterWarning::ImageDecodeFailure => lock(&seen).picture = true,
+                InterpreterWarning::UnsupportedFont => lock(&seen).font = true,
+                InterpreterWarning::ContentTruncated => {}
+            }
+            passed_on(warning);
+        });
         let r = render_page(pdf, &cache, &settings, &self.config, req);
+        self.unread = *lock(&unread);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {
             self.pdf = load(&self.bytes, self.config.password.as_deref());

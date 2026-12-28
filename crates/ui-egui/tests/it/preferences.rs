@@ -184,6 +184,79 @@ fn edited(case: &Case) -> H {
     h
 }
 
+/// Opening Preferences on a page shows that page from its top, or as near as the end of the list lets it be, wherever
+/// the window was scrolled to when it closed.
+#[test]
+fn opening_preferences_at_a_page_brings_it_into_view() {
+    use craft::keymap::CommandRef;
+    use egui::accesskit::Role;
+    // The first row of each page.
+    let pages = [
+        ("appearance", "Appearance Mode"),
+        ("comment", "Name on new comments"),
+        ("documents", "Default workspace mode"),
+        ("javascript", "Enable Acrobat JavaScript"),
+        ("general", "Interface language"),
+    ];
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 920.0));
+    h.run_steps(2);
+    let shows = |h: &H, row: &str| {
+        let (top, bottom) = (h.get_by_label("Search settings").rect().bottom(), h.get_by_label("OK").rect().top());
+        let at = h.get_by(|n| !n.is_hidden() && n.role() != Role::Label && n.label().as_deref() == Some(row)).rect();
+        assert!(at.top() >= top && at.bottom() <= bottom, "{row} at {at:?} is shown between {top} and {bottom}");
+        let last = row == "Enable Acrobat JavaScript";
+        assert!(last || at.top() - top < bottom - at.bottom(), "{row} at {at:?} is in the upper half of {top} to {bottom}");
+    };
+    for (page, row) in pages {
+        crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": page })));
+        h.run_steps(10);
+        shows(&h, row);
+        click(&mut h, "OK");
+        h.run_steps(3);
+        assert!(!preferences_shown(&h));
+    }
+    // The page stays where the person scrolls it, at once.
+    crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" })));
+    h.run_steps(3);
+    click(&mut h, "Enable Acrobat JavaScript");
+    h.run_steps(20);
+    shows(&h, "Enable Acrobat JavaScript");
+}
+
+/// The tops of the pieces of text `text` that show in the last frame.
+fn painted(h: &H, text: &str) -> Vec<f32> {
+    fn walk(shape: &egui::Shape, clip: egui::Rect, text: &str, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, text, out)),
+            egui::Shape::Text(t) if t.galley.text() == text && clip.contains(t.visual_bounding_rect().center()) => out.push(t.pos.y),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|shape| walk(&shape.shape, shape.clip_rect, text, &mut out));
+    out
+}
+
+/// Preferences opened on a page is seen first with that page in place: not at its top, nor on the way.
+#[test]
+fn preferences_opened_at_a_page_is_not_seen_moving_there() {
+    use craft::keymap::CommandRef;
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 920.0));
+    h.run_steps(2);
+    crate::support::fire_menu(&mut h, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" })));
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        assert_eq!(painted(&h, "Interface language"), [0.0; 0], "the top of the window is not seen");
+        seen.extend(painted(&h, "Appearance Mode"));
+        h.run_steps(1);
+    }
+    let place = painted(&h, "Appearance Mode");
+    assert_eq!(place.len(), 1);
+    assert!(seen.len() >= 10 && seen.iter().all(|top| *top == place[0]), "the page keeps its place from when it is seen: {seen:?}");
+}
+
 #[test]
 fn preference_rows_apply_live_and_survive_closing() {
     for case in cases() {

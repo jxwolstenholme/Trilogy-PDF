@@ -3,6 +3,12 @@ use super::{
     apply_layer_state, comment_summary, display_config, local_utc_offset, outline_rows, parse_ymd, render_threads, use_layer_choices,
 };
 
+/// The short name of `month`, from 1; one out of range reads as the nearest.
+fn month_name(month: u32) -> &'static str {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    MONTHS.get(month.clamp(1, 12) as usize - 1).copied().unwrap_or("Jan")
+}
+
 impl Session {
     pub fn new() -> Self {
         Self::default()
@@ -62,7 +68,7 @@ impl Session {
         return None;
     }
 
-    /// A dynamic stamp's second line: "By Ada at 2:14 pm, Oct 02, 2026" (local time).
+    /// A dynamic stamp's second line: "By Ada at 2:14 pm, 2 Oct 2026" (local time).
     pub fn stamp_by_line(&self, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
         let who = if author.trim().is_empty() { String::new() } else { format!("By {} ", author.trim()) };
@@ -70,10 +76,12 @@ impl Session {
     }
 
     /// A custom stamp's text line (#1741): `template` with `{name}` (the author), `{date}`
-    /// ("Oct 02, 2026") and `{time}` ("2:14 pm") filled in now, in local time, as the dynamic
+    /// ("2 Oct 2026") and `{time}` ("2:14 pm") filled in now, in local time, as the dynamic
     /// stamps' "By" line has them. Cut to [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE) characters.
     pub fn stamp_line(&self, template: &str, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
+        // Without a name there is no "By" either, as on the built-in stamps.
+        let template = if author.trim().is_empty() { template.replace("By {name} ", "") } else { template.to_owned() };
         // One pass over the template, so a placeholder the author's name happens to contain
         // (`Ada {date}`) stays as written rather than being filled in too.
         let mut filled = String::new();
@@ -96,16 +104,21 @@ impl Session {
         filled.chars().take(crate::MAX_STAMP_LINE).collect()
     }
 
-    /// Now, as the stamps write it: ("Oct 02, 2026", "2:14 pm"), local time.
-    fn stamp_date_time(&self) -> (String, String) {
+    /// Now, as the stamps write it: ("2 Oct 2026", "2:14 pm"), local time.
+    pub(crate) fn stamp_date_time(&self) -> (String, String) {
         let offset = self.local_offset();
         let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
         let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
         let (y, mo, day, hh, mm) = (num(2, 6), num(6, 8), num(8, 10), num(10, 12), num(12, 14));
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
-        let month = MONTHS.get(mo.clamp(1, 12) as usize - 1).copied().unwrap_or("Jan");
-        (format!("{month} {day:02}, {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
+        let month = month_name(mo);
+        (format!("{day} {month} {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
+    }
+
+    /// Today's date as a report gives it, day first: "2 Oct 2026" (local time).
+    pub fn report_date(&self) -> String {
+        let (y, month, day) = self.today();
+        format!("{day} {} {y}", month_name(month))
     }
 
     /// Today's date in local time: (year, month, day). With an injected clock (tests) the clock

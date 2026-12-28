@@ -169,7 +169,7 @@ impl craft::behavior::ItemSource<usize> for Stamps {
     }
 }
 
-/// Add a stamp: Dynamic, Sign Here and Standard Business stamps; click one, then click on the
+/// Add a stamp: the company's, Dynamic, Sign Here and Standard Business stamps; click one, then click on the
 /// page to place it.
 pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     use pdfcraft_engine::{StampGroup, StampKind};
@@ -177,7 +177,9 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = Panel::new(tl!("Add a stamp").to_string()).show(ui, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             Text::new(tl!("Choose a stamp, then click on the page to place it.").to_string()).shade(Shade::Faint).show(ui);
+            crate::stamp_sets_ui::author_line(app, ui);
             let titles = [
+                (StampGroup::Trilogy, tl!("Trilogy")),
                 (StampGroup::Dynamic, tl!("Dynamic")),
                 (StampGroup::SignHere, tl!("Sign Here")),
                 (StampGroup::StandardBusiness, tl!("Standard Business")),
@@ -208,8 +210,11 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     let Some((group, kind)) = kinds.get(*key).copied() else { return Tile::new(String::new()) };
                     let [r, g, b] = kind.color().map(|v| (v * 255.0) as u8);
                     let color = egui::Color32::from_rgb(r, g, b);
-                    let (label, by) = (kind.label().to_string(), tl!("By name at time, date").to_string());
-                    Tile::new(label.clone()).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, &by, color))
+                    let label = kind.label().to_string();
+                    let by = kind.signed().then(|| tl!("By name at time, date").to_string());
+                    // Several groups have an APPROVED: the company's says whose it is.
+                    let name = if group == StampGroup::Trilogy { format!("{label}, {}", tl!("Trilogy")) } else { label.clone() };
+                    Tile::new(name).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, by.as_deref(), color))
                 });
             let chosen = selection.items.first().copied().filter(|_| selection != before).or_else(|| {
                 out.response.events.into_iter().rev().find_map(|event| match event {
@@ -229,13 +234,13 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// A stamp's chip: its colour as a tinted frame (Sign Here as a pentagon pointing left, with the label
-/// in white), the label, and the Dynamic stamps' second line.
+/// in white), the label, and the second line of a stamp that is signed.
 fn paint_chip(
     cx: &craft::ui::primitives::ContentPainterCx<'_>,
     chip: egui::Rect,
     group: pdfcraft_engine::StampGroup,
     label: &str,
-    by: &str,
+    by: Option<&str>,
     col: egui::Color32,
 ) {
     use craft::ui::primitives::{PaintShape, StrokeWidth};
@@ -258,9 +263,9 @@ fn paint_chip(
             draw.data_fill(&shape, DataColor::new(col.gamma_multiply(0.1)));
             draw.stroke(&shape, StrokeWidth::Thin, DataColor::new(col));
         });
-        let y = if group == StampGroup::Dynamic { chip.center().y - height * 0.1 } else { chip.center().y };
+        let y = if by.is_some() { chip.center().y - height * 0.1 } else { chip.center().y };
         centred_text(cx, egui::pos2(chip.center().x, y), label, height * 0.28, col);
-        if group == StampGroup::Dynamic {
+        if let Some(by) = by {
             centred_text(cx, egui::pos2(chip.center().x, chip.bottom() - height * 0.15), by, height * 0.19, col);
         }
     }

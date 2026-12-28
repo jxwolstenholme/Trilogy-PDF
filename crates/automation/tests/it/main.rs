@@ -1,6 +1,7 @@
 //! The crate's integration tests, linked into one test binary.
 
 mod action_failures;
+mod area_schedule;
 mod attachment_key;
 mod attachment_mime;
 mod automation;
@@ -11,6 +12,8 @@ mod batch_failures;
 mod batch_secrets;
 mod bates_remove;
 mod button_caption;
+mod comments_merge;
+mod company_stamps;
 mod doc_info_boxes;
 mod document_actions;
 mod find_text;
@@ -30,9 +33,11 @@ mod portfolio_info;
 mod redact_after_stray_q_form;
 mod redact_text_after_q;
 mod render_warnings;
+mod scale_suggest;
 mod separation_info;
 mod sign_certify_first;
 mod suggest_outline;
+mod tables;
 mod text_copy;
 mod text_rise;
 mod timesheet_compat;

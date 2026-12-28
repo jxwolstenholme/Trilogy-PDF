@@ -466,6 +466,7 @@ pub(crate) fn header(
         Entry::new("comment.summarize", tl!("Create PDF comment summary…").to_string()).enabled(enabled("comment.summarize")),
         Entry::new("comment.export", tl!("Export all to data file…").to_string()).enabled(enabled("comment.export")),
         Entry::new("comment.import", tl!("Import comments…").to_string()).enabled(enabled("comment.import")),
+        Entry::new("comment.merge", tl!("Merge marked-up copies…").to_string()).enabled(enabled("comment.merge")),
         // Into the pages, for good once saved: apart from the list's other commands.
         Entry::separator(),
         Entry::new("comment.flatten", tl!("Flatten comments").to_string()).enabled(enabled("comment.flatten")),

@@ -23,6 +23,7 @@ use pdfcraft_forms::{FieldKind, FieldValue};
 mod appearance;
 mod common;
 mod fdf;
+mod measurement;
 mod xfdf;
 
 #[cfg(test)]
@@ -45,6 +46,8 @@ use xfdf::{apply_values, import_xfdf};
 mod tests;
 #[cfg(test)]
 mod tests_format;
+#[cfg(test)]
+mod tests_measurement;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum DataError {
@@ -104,6 +107,10 @@ pub struct Report {
     /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
     /// so none is carried in. The comment itself is imported; each entry is its name.
     pub actions_dropped: Vec<String>,
+    /// The comments as they are in the document now.
+    pub placed: Vec<ObjRef>,
+    /// Comments put on no layer, as the name of theirs can't be used or the file names too many.
+    pub off_layer: usize,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).

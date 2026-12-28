@@ -92,6 +92,16 @@ pub enum Unit {
     Pounds,
     Euros,
     Dollars,
+    /// The cell holds days as Excel counts them, shown day first: `25/12/2026`. See [`day`].
+    Date,
+}
+
+/// `date` as the number Excel keeps for it; `None` before March 1900, where Excel's count of
+/// days goes wrong.
+pub fn day(date: chrono::NaiveDate) -> Option<f64> {
+    let start = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+    let first = chrono::NaiveDate::from_ymd_opt(1900, 3, 1)?;
+    (date >= first).then(|| date.signed_duration_since(start).num_days() as f64)
 }
 
 /// How a number is shown. The cell keeps the full value whatever this says.
@@ -131,15 +141,23 @@ impl NumberFormat {
         NumberFormat { unit: Unit::Pounds, thousands: true, decimals: places, ..Self::default() }
     }
 
+    /// `25/12/2026`, of the number [`day`] gives.
+    pub fn date() -> Self {
+        NumberFormat { unit: Unit::Date, ..Self::default() }
+    }
+
     /// The format code Excel stores.
     pub fn code(self) -> String {
+        if self.unit == Unit::Date {
+            return "dd/mm/yyyy".into();
+        }
         let mut digits = String::from(if self.thousands { "#,##0" } else { "0" });
         if self.decimals > 0 {
             digits.push('.');
             digits.extend(std::iter::repeat_n('0', usize::from(self.decimals.min(MAX_DECIMALS))));
         }
         let shown = match self.unit {
-            Unit::Plain => digits,
+            Unit::Plain | Unit::Date => digits,
             Unit::Percent => digits + "%",
             Unit::Pounds => format!("\"£\"{digits}"),
             Unit::Euros => format!("\"€\"{digits}"),
@@ -149,7 +167,7 @@ impl NumberFormat {
             // `_)` leaves the width of the bracket, so the digits stay in line.
             (true, _) => format!("{shown}_);({shown})"),
             // Without this Excel would show the minus sign after the currency sign.
-            (false, Unit::Plain | Unit::Percent) => shown,
+            (false, Unit::Plain | Unit::Percent | Unit::Date) => shown,
             (false, _) => format!("{shown};-{shown}"),
         }
     }
@@ -343,8 +361,17 @@ impl Looks {
     }
 }
 
+/// [`workbook`], with the first `rows` rows of every sheet kept in view while the rest scrolls.
+pub fn workbook_with_frozen_rows(sheets: &[Sheet], rows: u32) -> Result<Vec<u8>, Error> {
+    write(sheets, rows)
+}
+
 /// The bytes of an .xlsx file holding `sheets`, in order.
 pub fn workbook(sheets: &[Sheet]) -> Result<Vec<u8>, Error> {
+    write(sheets, 0)
+}
+
+fn write(sheets: &[Sheet], frozen: u32) -> Result<Vec<u8>, Error> {
     if sheets.is_empty() {
         return Err(Error::NoSheets);
     }
@@ -406,6 +433,16 @@ pub fn workbook(sheets: &[Sheet]) -> Result<Vec<u8>, Error> {
         for (c, w) in sheet.widths.iter().enumerate().filter(|(_, w)| w.is_finite() && **w > 0.0) {
             let (first, last) = (c as u32, c as u32);
             ws.part.columns.push(x::Column { first, last, width: Some(w.min(MAX_WIDTH)), custom_width: true, ..x::Column::default() });
+        }
+        if frozen > 0 && (frozen as usize) < sheet.rows.len() {
+            let pane = x::Pane {
+                y_split: Some(f64::from(frozen)),
+                top_left_cell: Some(x::CellRef::new(frozen, 0).a1()),
+                active_pane: Some("bottomLeft".into()),
+                state: Some("frozen".into()),
+                ..x::Pane::default()
+            };
+            ws.part.features.views.push(x::SheetView { workbook_view_id: Some(0), pane: Some(pane), ..x::SheetView::default() });
         }
         doc.workbook.sheets.push(x::SheetEntry {
             name: name.clone(),
@@ -469,6 +506,15 @@ mod tests {
         assert!(bold("A1") && bold("C1") && !bold("A2") && !bold("C2"));
         let columns = &doc.worksheets[0].as_ref().unwrap().part.columns;
         assert_eq!(columns.iter().map(|c| (c.first, c.width)).collect::<Vec<_>>(), [(0, Some(20.0)), (2, Some(12.0))]);
+    }
+
+    #[test]
+    fn frozen_rows_stay_in_view_and_none_are_frozen_unasked() {
+        let sheet = Sheet::new("T").with_row(Row::heading(["Unit"])).with_row(Row::new([Cell::text("Flat 1")]));
+        let pane = |bytes: Vec<u8>| read(&bytes).worksheets[0].as_ref().unwrap().part.features.views.first().and_then(|v| v.pane.clone());
+        assert_eq!(pane(workbook(std::slice::from_ref(&sheet)).unwrap()), None);
+        let frozen = pane(workbook_with_frozen_rows(&[sheet], 1).unwrap()).expect("a pane");
+        assert_eq!((frozen.y_split, frozen.top_left_cell.as_deref(), frozen.state.as_deref()), (Some(1.0), Some("A2"), Some("frozen")));
     }
 
     #[test]

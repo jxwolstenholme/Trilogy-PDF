@@ -6,7 +6,7 @@ use super::{APP_INFO, PendingDestination, PendingOpen, UPDATE_APP, open_worker, 
 use super::{
     CommentClip, DocId, DocView, PdfCraftApp, PrintDraft, PropsTab, RedactPrefs, RedactSearchDraft, Session, a11y_ui, actions_ui, canvas, chrome,
     combine_ui, comments, content_ui, dialogs, edit_text_ui, export_ui, fill_sign, i18n, measure_ui, object_ui, ocr_ui, ocr_verify, panes, persist,
-    prepare, print_paper, print_ui, rename_ui, scan_clean_ui, scroll_speed, side_panels, sign_ui, stamps_ui, ui_scale, workflows,
+    prepare, print_paper, print_ui, rename_ui, scan_clean_ui, scroll_speed, sets_ui, side_panels, sign_ui, stamps_ui, ui_scale, workflows,
 };
 
 use std::hash::Hash;
@@ -263,6 +263,7 @@ impl PdfCraftApp {
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
             text_copies_inline: cfg!(target_arch = "wasm32"),
+            stamp_set_jobs: queue(&host, &wake, "pdfcraft-stamp-sets"),
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
             ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
             ocr_batches: queue(&host, &wake, "pdfcraft-ocr-files"),
@@ -271,6 +272,7 @@ impl PdfCraftApp {
             space_audit_jobs: queue(&host, &wake, "pdfcraft-space-audit"),
             optimize_jobs: queue(&host, &wake, "pdfcraft-optimize"),
             scan_cleans: queue(&host, &wake, "pdfcraft-scan-clean"),
+            sets_jobs: queue(&host, &wake, "pdfcraft-drawing-sets"),
             export_jobs: queue(&host, &wake, "pdfcraft-export"),
             font_scan: queue(&host, &wake, "pdfcraft-font-scan"),
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
@@ -497,12 +499,15 @@ impl PdfCraftApp {
             organize_zoom: 1.0,
             image_import: None,
             custom_stamps: Vec::new(),
+            settings_error: None,
+            settings_notice: None,
             stamp_dialog: None,
             optimize_run: None,
             reduce_quality: Default::default(),
             reduce_target: None,
             scan_clean_draft: scan_clean_ui::ScanCleanDraft::default(),
             scan_clean_run: None,
+            sets_run: None,
             page_clipboard: None,
             comment_clipboard: None,
             object_clipboard: None,
@@ -549,6 +554,7 @@ impl PdfCraftApp {
             page_scale_shared: None,
             export_draft: Default::default(),
             export_status: None,
+            tables: Default::default(),
             signature: None,
             initials: None,
             sign_graphic: sign_ui::SignGraphic::Name,
@@ -639,6 +645,8 @@ impl PdfCraftApp {
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
+            // The area schedule's rows would show a cut name over the row below; its window has a card of its own.
+            .tooltips(!crate::measure_ui::schedule_open(self))
             // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
             .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
@@ -933,6 +941,7 @@ impl PdfCraftApp {
         self.poll_ocr(ctx);
         self.poll_optimize();
         self.poll_scan_clean();
+        sets_ui::poll(self);
         self.poll_action();
         // The OCR Verify screen's runs and re-reads may have finished while no frame was drawn.
         let verify = self.verify_jobs.counts();
@@ -992,7 +1001,7 @@ impl PdfCraftApp {
         dialogs::show(self, ui);
         crate::notices::show(self, ui);
         // A notice or progress change made after the notices' turn (a finished job's result) is posted next pass: ask for it.
-        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() {
+        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() || crate::notices::settings_notice_is_due(self) {
             ctx.request_repaint();
         }
         for view in &mut self.views {

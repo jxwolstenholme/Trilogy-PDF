@@ -89,6 +89,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Add 3D model",
     "Delete comment",
     "Paste comments",
+    "Merge marked-up copies",
     "Edit comment",
     "Reply",
     "Set status None",
@@ -251,6 +252,7 @@ impl Edit {
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
             Edit::RescaleMeasurements { .. } => Label::of("Recalculate measurements"),
             Edit::SetCutouts { cutouts, .. } => Label::of(if cutouts.is_empty() { "Remove cut-outs" } else { "Cut out of area" }),
+            Edit::SetAreaDetails { .. } => Label::of("Set area details"),
             Edit::OnLayer { edit, .. } => edit.label(),
             Edit::SetLayer { .. } => Label::of("Move to layer"),
             Edit::MeasurementGroup(g) => Label::of(match g {
@@ -264,6 +266,7 @@ impl Edit {
             Edit::AddModel3d { .. } => Label::of("Add 3D model"),
             Edit::DeleteAnnotation { .. } => Label::of("Delete comment"),
             Edit::PasteComments { .. } => Label::of("Paste comments"),
+            Edit::MergeMarkups(_) => Label::of("Merge marked-up copies"),
             Edit::SetAnnotationContents { .. } => Label::of("Edit comment"),
             Edit::ReplyToAnnotation { .. } => Label::of("Reply"),
             // The state's name is part of the wording: a language may need to agree it with the rest.
@@ -419,7 +422,7 @@ fn add_annotation(s: &Shape) -> &'static str {
         Shape::Mark { mark: FillMark::Line, .. } => "Add line",
         Shape::Signature { .. } | Shape::TypedSignature { .. } => "Add signature",
         Shape::Redact { .. } => "Add redaction mark",
-        Shape::Stamp { .. } | Shape::CustomStamp { .. } => "Add stamp",
+        Shape::Stamp { .. } | Shape::WordStamp { .. } | Shape::CustomStamp { .. } => "Add stamp",
         Shape::Polygon { cloud: true, .. } => "Add cloud",
         Shape::Polygon { .. } => "Add polygon",
         Shape::PolyLine { .. } => "Add connected lines",

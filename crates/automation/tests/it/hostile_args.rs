@@ -254,6 +254,15 @@ fn fixture(a: &mut Automation, root: &Path, tool: &str) -> serde_json::Map<Strin
             let args = json!({ "doc": doc, "id": "id.p12", "password": "test", "out": "signed.pdf" });
             args.as_object().cloned().unwrap_or_default()
         }
+        // A set that loads, so calls get past the file, with a page number at the end of its range.
+        "stamp_set_list" | "stamp_set_place" => {
+            crate::company_stamps::far_page_set(a, root);
+            let mut args = json!({ "path": "far.json" });
+            if tool == "stamp_set_place" {
+                args = json!({ "doc": blank_doc(a), "path": "far.json", "name": "logo" });
+            }
+            args.as_object().cloned().unwrap_or_default()
+        }
         // Without a step, action_run returns "give action or steps" before it resolves folder
         // or paths, and that error would be counted as a confinement refusal.
         "action_run" => {
@@ -282,6 +291,14 @@ fn no_tool_panics_on_hostile_arguments() {
             }
         }
         let props: Vec<String> = def.input_schema["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+        // A set from a colleague is hostile inside the file, with nothing wrong in the arguments.
+        if def.name == "stamp_set_list" {
+            calls += 1;
+            let args = fixture(&mut a, &root, def.name);
+            if let Err(e) = guarded(&mut a, def.name, &Value::Object(args)) {
+                failures.push(e);
+            }
+        }
         for prop in &props {
             for value in &values {
                 let mut obj = plausible(&def);

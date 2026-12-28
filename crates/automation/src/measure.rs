@@ -206,8 +206,7 @@ impl Automation {
     }
     pub(crate) fn measurement_add(&mut self, a: &Args, kind: Kind) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
-        let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
+        let scale = self.doc(a)?.measurement_scale_for(page, &points).map_err(failed)?;
         let edit = Edit::AddMeasurement(NewMeasurement {
             page,
             kind,
@@ -272,8 +271,7 @@ impl Automation {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance"))
             .ok_or_else(|| failed("type must be distance, perimeter, area, volume, count, angle, radius or diameter"))?;
-        let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
+        let scale = self.doc(a)?.measurement_scale_for(page, &points).map_err(failed)?;
         let mut reading = measure::reading_with(kind, &points, &scale, &extras(a)?).map_err(failed)?;
         circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))

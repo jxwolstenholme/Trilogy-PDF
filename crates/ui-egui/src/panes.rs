@@ -452,6 +452,7 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.one_tab_per_document();
     }
     app.drain_reveals();
+    app.drain_stamp_sets();
     app.settle_panes(ctx);
     // A tab off screen runs no page view this frame, so no pass records its gestures.
     let shown = app.views_on_screen();

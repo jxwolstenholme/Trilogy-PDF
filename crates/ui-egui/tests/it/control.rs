@@ -1510,7 +1510,19 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     h.set_option("quick", "measure-calibrate").unwrap();
     click(&mut h, &c, 30.0, 50.0);
     click(&mut h, &c, 130.0, 50.0);
-    assert!((h.state().views[0].session.measure.drawing_points - 100.0).abs() < 0.01);
+    // The line is 100 points of paper: said to be 50 m, a point is half a metre.
+    h.run_steps(3);
+    let at = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Real length").rect().center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(2);
+    h.event(egui::Event::Text("50 m".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let scale = h.state().session.get(doc).unwrap().measurement_scale(0, [30.0, 50.0]).unwrap();
+    assert!((scale.x * scale.distance_factor - 0.5).abs() < 1e-4 && scale.unit == "m", "{scale:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -136,7 +136,7 @@ pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -
 }
 
 /// A file name's last component ("file.pdf" when the path has none).
-fn name_of(path: &std::path::Path) -> String {
+pub(crate) fn name_of(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.pdf".into())
 }
 
@@ -784,7 +784,7 @@ pub(crate) fn strip_pdf(name: &str) -> &str {
 }
 
 /// The folder holding the document at `path`, where a save picker starts the first time.
-fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
+pub(super) fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
     path.and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf)
 }
 

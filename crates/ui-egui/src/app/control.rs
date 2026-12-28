@@ -407,6 +407,7 @@ impl PdfCraftApp {
                     "sign" => QuickTool::SignArea { certify: false },
                     "marquee-zoom" => QuickTool::MarqueeZoom,
                     "snapshot" => QuickTool::Snapshot,
+                    "table-box" => QuickTool::TableBox,
                     "column-select" => QuickTool::ColumnSelect,
                     "certify" => QuickTool::SignArea { certify: true },
                     custom if custom.starts_with("custom-stamp-") => {
@@ -584,6 +585,7 @@ impl PdfCraftApp {
             "printer-marks" => self.open_printer_marks(ctx),
             "export-image" => export_ui::open(self, ctx, export_ui::ExportKind::Image),
             "word-count" => self.open_word_count(),
+            "suggest-scales" => self.open_scale_suggest(),
             "export-text" => export_ui::open(self, ctx, export_ui::ExportKind::Text),
             "export-all-images" => export_ui::open(self, ctx, export_ui::ExportKind::AllImages),
             "accessibility-options" => crate::a11y_ui::open_a11y_options(self, ctx),

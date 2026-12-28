@@ -20,6 +20,7 @@ mod comments;
 mod dedupe;
 mod import;
 mod labels;
+pub mod merge;
 mod outline;
 mod outline_io;
 mod pdfx;
@@ -69,6 +70,11 @@ pub enum OrganizeError {
     Invalid(String),
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// The name of the layer (optional content group) `group`.
+fn layer_name(doc: &Document, group: &Dict) -> Option<String> {
+    group.get(b"Name").and_then(|n| doc.resolve(n).as_string().map(PdfString::to_text))
 }
 
 const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];

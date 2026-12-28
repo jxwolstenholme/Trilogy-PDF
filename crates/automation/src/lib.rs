@@ -15,9 +15,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod a11y;
+mod area_schedule;
 mod batch;
 mod bates;
 mod comments;
+mod company_stamps;
 mod content;
 mod conventions;
 pub mod file_access;
@@ -29,6 +31,7 @@ mod links;
 pub mod mcp;
 mod measure;
 mod measure_groups;
+mod merge_markups;
 mod model3d;
 mod model_render;
 mod ocr_engines;
@@ -39,8 +42,11 @@ mod printing;
 mod reading;
 mod redact;
 mod rename_ink;
+mod scale_suggest;
+mod sheet_sets;
 mod signing;
 mod spots_to_process;
+mod tables;
 mod text_cache;
 mod tools;
 

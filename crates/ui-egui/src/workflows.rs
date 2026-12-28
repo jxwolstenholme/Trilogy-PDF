@@ -10,6 +10,7 @@ pub(super) mod files;
 pub(crate) mod job_count;
 pub(super) mod js_dialogs;
 pub(super) mod js_ui;
+pub(super) mod merge_ui;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) mod ocr_route;
 pub(super) mod ocr_ui;
@@ -21,4 +22,7 @@ pub(super) mod overlay_ui;
 pub(super) mod print_paper;
 pub(super) mod print_ui;
 pub(super) mod scan_clean_ui;
+pub(super) mod sets_ui;
+mod table_columns;
+pub(super) mod tables_ui;
 pub(super) mod web_print;

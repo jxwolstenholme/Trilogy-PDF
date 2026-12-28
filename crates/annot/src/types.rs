@@ -176,18 +176,28 @@ pub enum StampKind {
     DynReceived,
     DynReviewed,
     DynRevised,
+    // The company's own set, also with a "By … at …" line.
+    TrilogyApproved,
+    TrilogyComments,
+    TrilogyRevise,
+    TrilogyInformation,
+    TrilogySuperseded,
+    TrilogyDraft,
+    TrilogyReceived,
+    TrilogyPaid,
 }
 
 /// The palette's sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StampGroup {
+    Trilogy,
     Dynamic,
     SignHere,
     StandardBusiness,
 }
 
 impl StampKind {
-    pub const ALL: [StampKind; 22] = [
+    pub const ALL: [StampKind; 30] = [
         StampKind::DynApproved,
         StampKind::DynConfidential,
         StampKind::DynReceived,
@@ -210,6 +220,14 @@ impl StampKind {
         StampKind::NotForPublicRelease,
         StampKind::PreliminaryResults,
         StampKind::Void,
+        StampKind::TrilogyApproved,
+        StampKind::TrilogyComments,
+        StampKind::TrilogyRevise,
+        StampKind::TrilogyInformation,
+        StampKind::TrilogySuperseded,
+        StampKind::TrilogyDraft,
+        StampKind::TrilogyReceived,
+        StampKind::TrilogyPaid,
     ];
 
     pub fn group(self) -> StampGroup {
@@ -217,18 +235,25 @@ impl StampKind {
         match self {
             DynApproved | DynConfidential | DynReceived | DynReviewed | DynRevised => StampGroup::Dynamic,
             Accepted | InitialHere | Rejected | SignHere | Witness => StampGroup::SignHere,
+            TrilogyApproved | TrilogyComments | TrilogyRevise | TrilogyInformation | TrilogySuperseded | TrilogyDraft | TrilogyReceived
+            | TrilogyPaid => StampGroup::Trilogy,
             _ => StampGroup::StandardBusiness,
         }
+    }
+
+    /// Whether the stamp carries a line saying who placed it, and when.
+    pub fn signed(self) -> bool {
+        matches!(self.group(), StampGroup::Dynamic | StampGroup::Trilogy)
     }
 
     /// The text on the stamp.
     pub fn label(self) -> &'static str {
         use StampKind::*;
         match self {
-            Approved | DynApproved => "APPROVED",
+            Approved | DynApproved | TrilogyApproved => "APPROVED",
             Completed => "COMPLETED",
             Confidential | DynConfidential => "CONFIDENTIAL",
-            Draft => "DRAFT",
+            Draft | TrilogyDraft => "DRAFT",
             Final => "FINAL",
             ForComment => "FOR COMMENT",
             ForPublicRelease => "FOR PUBLIC RELEASE",
@@ -242,9 +267,14 @@ impl StampKind {
             Rejected => "REJECTED",
             SignHere => "SIGN HERE",
             Witness => "WITNESS",
-            DynReceived => "RECEIVED",
+            DynReceived | TrilogyReceived => "RECEIVED",
             DynReviewed => "REVIEWED",
             DynRevised => "REVISED",
+            TrilogyComments => "APPROVED WITH COMMENTS",
+            TrilogyRevise => "REVISE AND RESUBMIT",
+            TrilogyInformation => "FOR INFORMATION",
+            TrilogySuperseded => "SUPERSEDED",
+            TrilogyPaid => "PAID",
         }
     }
 
@@ -274,6 +304,14 @@ impl StampKind {
             DynReceived => "PCDynReceived",
             DynReviewed => "PCDynReviewed",
             DynRevised => "PCDynRevised",
+            TrilogyApproved => "PCTrilogyApproved",
+            TrilogyComments => "PCTrilogyApprovedWithComments",
+            TrilogyRevise => "PCTrilogyReviseAndResubmit",
+            TrilogyInformation => "PCTrilogyForInformation",
+            TrilogySuperseded => "PCTrilogySuperseded",
+            TrilogyDraft => "PCTrilogyDraft",
+            TrilogyReceived => "PCTrilogyReceived",
+            TrilogyPaid => "PCTrilogyPaid",
         }
     }
 
@@ -281,21 +319,35 @@ impl StampKind {
         Self::ALL.into_iter().find(|k| k.name().as_bytes() == n)
     }
 
-    /// The stamp's colour: green for approval, red for refusal and restriction, blue otherwise.
+    /// The stamp's colour: green for approval, red for refusal and restriction, blue otherwise. The company's set
+    /// also has amber for approval with conditions, grey for what no longer counts, purple for work in progress and
+    /// teal for what has arrived.
     pub fn color(self) -> Rgb {
         use StampKind::*;
         match self {
             Approved | Completed | Final | Accepted | DynApproved | DynReceived | DynReviewed => [0.13, 0.55, 0.13],
             NotApproved | Rejected | Void | Confidential | NotForPublicRelease | DynConfidential => [0.80, 0.10, 0.10],
             SignHere | InitialHere | Witness => [0.85, 0.35, 0.05],
+            TrilogyApproved | TrilogyPaid => [0.05, 0.42, 0.12],
+            TrilogyComments => [0.62, 0.32, 0.0],
+            TrilogyRevise => [0.75, 0.05, 0.05],
+            TrilogySuperseded => [0.35, 0.35, 0.35],
+            TrilogyDraft => [0.42, 0.15, 0.6],
+            TrilogyReceived => [0.0, 0.4, 0.42],
             _ => [0.10, 0.30, 0.70],
         }
+    }
+
+    /// The stamp's size (points) with the line `by`, as placed with a click. The company's set is as wide as its
+    /// line needs, so the name can be read.
+    pub fn size_with(self, by: Option<&str>) -> (f64, f64) {
+        if self.group() == StampGroup::Trilogy { crate::words_stamp_size(self.label(), by) } else { self.size() }
     }
 
     /// The stamp's size (points) for its label, as placed with a click.
     pub fn size(self) -> (f64, f64) {
         let w = appearance::text_width(self.label(), 16.0) * 1.12 + 24.0;
-        let h = if self.group() == StampGroup::Dynamic { 42.0 } else { 30.0 };
+        let h = if self.signed() { 42.0 } else { 30.0 };
         let w = if self.group() == StampGroup::SignHere { w + 14.0 } else { w };
         (w.max(80.0), h)
     }
@@ -410,6 +462,12 @@ pub enum Shape {
         stamp: StampKind,
         by: Option<String>,
     },
+    /// A stamp of someone's own words, framed in the style's colour; `by` is the line under them, already filled in.
+    WordStamp {
+        rect: [f64; 4],
+        words: String,
+        by: Option<String>,
+    },
     /// A typed signature or initials: filled outlines (each contour as points normalised to
     /// `rect`, 0–1, y up), drawn with the non-zero winding rule.
     TypedSignature {
@@ -514,7 +572,7 @@ impl Shape {
             Shape::Line { .. } => "Line",
             Shape::Ink { .. } | Shape::FreehandHighlight { .. } | Shape::Signature { .. } => "Ink",
             Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. } => "FreeText",
-            Shape::Mark { .. } | Shape::Stamp { .. } | Shape::CustomStamp { .. } | Shape::TypedSignature { .. } => "Stamp",
+            Shape::Mark { .. } | Shape::Stamp { .. } | Shape::WordStamp { .. } | Shape::CustomStamp { .. } | Shape::TypedSignature { .. } => "Stamp",
             Shape::Redact { .. } => "Redact",
             Shape::Polygon { .. } => "Polygon",
             Shape::PolyLine { .. } => "PolyLine",
@@ -752,6 +810,7 @@ impl Style {
             Shape::Mark { .. } => ([0.0, 0.0, 0.0], 1.5),
             Shape::Signature { .. } => ([0.0, 0.0, 0.0], 1.5),
             Shape::Stamp { stamp, .. } => (stamp.color(), 2.0),
+            Shape::WordStamp { .. } => ([0.10, 0.30, 0.70], 2.0),
             Shape::CustomStamp { .. } => ([0.0, 0.0, 0.0], 0.0),
             Shape::TypedSignature { .. } => ([0.0, 0.0, 0.0], 0.0),
             // Red outline while marked; a black box once applied.
