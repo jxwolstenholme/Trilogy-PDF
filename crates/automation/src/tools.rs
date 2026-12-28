@@ -47,6 +47,24 @@ fn path(what: &str) -> Value {
     json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": format!("{what}: 1-based positions from the top level, e.g. [2, 1] = the first child of the second bookmark.") })
 }
 
+fn table_boxes() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": pdfcraft_engine::tables::MAX_AREAS,
+        "items": {
+            "type": "object",
+            "properties": { "page": { "type": "integer", "minimum": 1 }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }, "columns": { "type": "array", "items": { "type": "number" }, "maxItems": 200 } },
+            "required": ["page", "rect"]
+        },
+        "description": "Take exactly what is in these boxes, a table each, in place of finding tables (with others, in place of just those found that they overlap): rect is [left, top, right, bottom] in points from the top-left of the displayed page. columns, when the columns come out wrong, is where they part and nowhere else: points from the left of the page, or from its top where the text runs up or down. doc_tables gives the places it used, to add to, move or remove."
+    })
+}
+
+fn table_others() -> Value {
+    json!({ "type": "boolean", "default": false, "description": "With boxes: also find the other tables on pages." })
+}
+
 fn path_arg() -> Value {
     json!({ "type": "string", "description": "A file path (relative to --root when set)." })
 }
@@ -1688,6 +1706,13 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_export_office", "Export to Word, PowerPoint, HTML, RTF or Markdown", "Export a PDF ▸ Word (.docx), PowerPoint (.pptx, one slide per page), HTML (.html, one file with images inline), RTF (.rtf) or Markdown (.md or .markdown: pipe tables, images left out), chosen by path's extension: text, headings, bold and italic. HTML uses rich styling by default; set html_mode to simple for CSS-free headings, paragraphs, emphasis and tables. Simple HTML keeps text and inline images but omits colour and layout styling. Word uses inferred tables, bordered only along the grid lines the page draws, and positioned editable shapes on pages with artwork, rotated or large text; each source page retains its size. Font matching and vector graphics remain limited. Export reads forms 50 deep and up to 50 000 a page, counting forms the page draws itself. Pages that go past either limit, or that have pictures past what one export may hold or decode, are listed in truncated_pages, with a warning; what was left out is missing.")
             .cmd("export.docx")
             .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "html_mode": { "type": "string", "enum": ["rich", "simple"], "default": "rich" } }), &["doc", "path"])),
+        t("doc_tables", "Find tables", "The tables on pages, ruled or lined up by white space only, as Export to Excel would write them: each one's number, pages, sizes, boxes and cells, as written on the page. A table that carries on over pages under the same columns is one, its repeated headings dropped, unless join is false. pages lists the pages with no text (scans: recognize the text first), with no table, or not read in full. Check the cells against the page: a table's layout is worked out from where its words and lines are.")
+            .ro()
+            .cmd("export.xlsx")
+            .with(schema(json!({ "doc": doc(), "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "others": table_others(), "join": { "type": "boolean", "default": true } }), &["doc"])),
+        t("doc_export_tables", "Export tables to Excel", "Write the tables on pages to an .xlsx file, a worksheet each, named by page. Finds what doc_tables lists; tables picks some of them by their numbers there (with the same pages, boxes, others and join). Amounts, percentages and negatives (£1,250, 12.5%, (3,400)) become numbers; dates (unless dates is uk), codes, leading zeros and anything unclear stay text as written, and no text becomes a formula. Check warnings: cells where two figures could not be told apart, and lines with figures left out, are counted there. Fails, writing nothing, when there is no table.")
+            .cmd("export.xlsx")
+            .with(schema(json!({ "doc": doc(), "path": { "type": "string", "description": "The .xlsx file to write." }, "pages": pages("to look on (default: all)"), "boxes": table_boxes(), "others": table_others(), "join": { "type": "boolean", "default": true }, "dates": { "type": "string", "enum": ["text", "uk"], "description": "text (default) leaves dates as written; uk writes them as dates, read day/month/year, and counts those it could not read." }, "tables": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": "Numbers from doc_tables (default: all)." } }), &["doc", "path"])),
         t("pdfa_verify", "Verify PDF/A", "Standards ▸ Verify PDF/A compliance: the PDF/A-2b or 3b rules the document breaks (ISO 19005 clause, message, page, whether Save as PDF/A can fix it), plus what it declares. Fails, rather than reporting compliant, on a document whose objects could not be read.")
             .ro()
             .cmd("standards.pdfa")

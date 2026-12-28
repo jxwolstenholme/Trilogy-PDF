@@ -92,6 +92,16 @@ pub enum Unit {
     Pounds,
     Euros,
     Dollars,
+    /// The cell holds days as Excel counts them, shown day first: `25/12/2026`. See [`day`].
+    Date,
+}
+
+/// `date` as the number Excel keeps for it; `None` before March 1900, where Excel's count of
+/// days goes wrong.
+pub fn day(date: chrono::NaiveDate) -> Option<f64> {
+    let start = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+    let first = chrono::NaiveDate::from_ymd_opt(1900, 3, 1)?;
+    (date >= first).then(|| date.signed_duration_since(start).num_days() as f64)
 }
 
 /// How a number is shown. The cell keeps the full value whatever this says.
@@ -131,15 +141,23 @@ impl NumberFormat {
         NumberFormat { unit: Unit::Pounds, thousands: true, decimals: places, ..Self::default() }
     }
 
+    /// `25/12/2026`, of the number [`day`] gives.
+    pub fn date() -> Self {
+        NumberFormat { unit: Unit::Date, ..Self::default() }
+    }
+
     /// The format code Excel stores.
     pub fn code(self) -> String {
+        if self.unit == Unit::Date {
+            return "dd/mm/yyyy".into();
+        }
         let mut digits = String::from(if self.thousands { "#,##0" } else { "0" });
         if self.decimals > 0 {
             digits.push('.');
             digits.extend(std::iter::repeat_n('0', usize::from(self.decimals.min(MAX_DECIMALS))));
         }
         let shown = match self.unit {
-            Unit::Plain => digits,
+            Unit::Plain | Unit::Date => digits,
             Unit::Percent => digits + "%",
             Unit::Pounds => format!("\"£\"{digits}"),
             Unit::Euros => format!("\"€\"{digits}"),
@@ -149,7 +167,7 @@ impl NumberFormat {
             // `_)` leaves the width of the bracket, so the digits stay in line.
             (true, _) => format!("{shown}_);({shown})"),
             // Without this Excel would show the minus sign after the currency sign.
-            (false, Unit::Plain | Unit::Percent) => shown,
+            (false, Unit::Plain | Unit::Percent | Unit::Date) => shown,
             (false, _) => format!("{shown};-{shown}"),
         }
     }
