@@ -585,6 +585,7 @@ impl PdfCraftApp {
             "printer-marks" => self.open_printer_marks(ctx),
             "export-image" => export_ui::open(self, ctx, export_ui::ExportKind::Image),
             "word-count" => self.open_word_count(),
+            "suggest-scales" => self.open_scale_suggest(),
             "export-text" => export_ui::open(self, ctx, export_ui::ExportKind::Text),
             "export-all-images" => export_ui::open(self, ctx, export_ui::ExportKind::AllImages),
             "accessibility-options" => crate::a11y_ui::open_a11y_options(self, ctx),

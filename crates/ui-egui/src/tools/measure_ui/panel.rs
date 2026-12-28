@@ -26,6 +26,7 @@ use craft::ui::{
 use pdfcraft_engine::{
     Document, Edit,
     measure::{self, Kind, PageUnit, Scale, Total},
+    scale_suggest::PageRatio,
 };
 
 /// The part of a layer's row that shows or hides it.
@@ -66,6 +67,8 @@ struct Asked {
     ratio: Option<f64>,
     /// Apply the scale fields as they are.
     apply: bool,
+    /// Read the scales from the title blocks.
+    suggest: bool,
     /// Show the page and select the measurement there: (page, index).
     select: Option<(usize, usize)>,
     /// Turn this layer of the document on or off.
@@ -182,6 +185,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 view.session.measure.color = crate::comments::colours::to_rgb(colour);
             }
         });
+    }
+    if asked.suggest {
+        app.run_command(ui.ctx(), "measure.suggest_scales");
     }
     if asked.export {
         export_csv(app, false);
@@ -306,7 +312,7 @@ fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Optio
 }
 
 /// `scale` of `page` as it is worded: "1:50" for a plain drawing scale.
-fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Unit) -> Option<String> {
+pub(crate) fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Unit) -> Option<String> {
     let a = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
     let b = doc.measurement_to_user(page, [PageUnit::Mm.points(), 0.0]).ok()?;
     let mut read = MeasureView { drawing_points: 1.0, page_unit: Some(PageUnit::Mm), unit: scale.unit.clone(), ..MeasureView::default() };
@@ -481,6 +487,7 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
             asked.tool = Some(Tool::Calibrate);
         }
+        asked.suggest |= Button::new(tl!("Suggest scales from title blocks…")).enabled(doc.allows_annotation()).show(ui).clicked();
         asked.apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
     });
     Section::new(tl!("More scale options")).initially_open(false).show(ui, |ui, _| advanced_scale(ui, state, units));
@@ -554,19 +561,9 @@ fn scale_targets(state: &MeasureView, page: usize, count: usize) -> Result<Vec<u
 fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::units::Unit) -> Result<Edit, String> {
     let page_unit = page_unit_of(state.page_unit, &state.unit, units);
     let set = |page: usize| -> Result<Edit, String> {
-        let info = doc.info.pages.get(page).ok_or("the page is not in the document")?;
-        let (a, b) = (doc.measurement_to_user(page, [0.0, 0.0])?, doc.measurement_to_user(page, [1.0, 0.0])?);
-        let scale =
-            Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())?;
-        let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-        let a = info.view_to_user(x as f32, y as f32);
-        let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-        Ok(Edit::SetMeasurementScale {
-            page,
-            bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
-            name: state.name.clone(),
-            scale,
-        })
+        let (paper, real) = ((state.drawing_points, page_unit), (state.real_distance, state.unit.as_str()));
+        let part = (!state.whole_page).then_some(state.rect);
+        PageRatio { page, name: &state.name, paper, real, precision: state.precision, part }.edit(doc)
     };
     let pages = scale_targets(state, page, doc.info.pages.len())?;
     let mut edits: Vec<Edit> = pages.iter().copied().map(set).collect::<Result<_, _>>()?;
@@ -786,6 +783,9 @@ pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
     if let Some((index, _)) = app.active_ids() {
         if let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name) {
             start(app, index, tool);
+        }
+        if id == "measure.suggest_scales" {
+            app.open_scale_suggest();
         }
         if id == "measure.rescale" {
             app.views[index].session.pending_edit = Some(Edit::RescaleMeasurements { page: None });

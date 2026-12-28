@@ -1,4 +1,7 @@
-use super::{Dict, Object, PartOpacity, PdfString, Rgb, Stream, color, ext_gstate, form, literal, n, nums, rg, rg_stroke, text_width, win_ansi};
+use super::{
+    Dict, Object, PartOpacity, PdfString, Rgb, StampPlace, Stream, color, ext_gstate, form, n, nums, rg, rg_stroke, stamp_fonts, stamp_text,
+    stamp_text_size, text_width,
+};
 
 /// The label and colour of a standard rubber stamp name (ISO 32000-2 Table 184), for a stamp
 /// another program wrote without an appearance. Names are matched byte for byte, as PDF names
@@ -305,7 +308,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
         let r = (h * 0.2).min(8.0);
         let k = 0.552_284_75 * r;
         let (a0, b0, a1, b1) = (x0 + inset, y0 + inset, x1 - inset, y1 - inset);
-        let tint = col.map(|v| 1.0 - (1.0 - v) * 0.12);
+        let tint = crate::word_stamps::stamp_tint(col);
         c.push_str(&format!(
             "{}{}{} w\n{} {} m {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c h B\n",
             rg(tint),
@@ -347,48 +350,20 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
             n(b0)
         ));
     }
-    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * 0.22) } else { (h * 0.52, 0.0) };
-    let text_area = if sign_here { (x0 + h * 0.45, x1 - lw * 2.0) } else { (x0 + lw * 2.0, x1 - lw * 2.0) };
-    let mut size = title_h;
-    let tw = text_width(label, size) * 1.12;
-    if tw > text_area.1 - text_area.0 - 4.0 {
-        size *= (text_area.1 - text_area.0 - 4.0) / tw;
-    }
-    let tw = text_width(label, size) * 1.12;
+    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * crate::word_stamps::LINE_TEXT) } else { (h * 0.52, 0.0) };
+    let (bold, plain) = (pdfcraft_fonts::Std14::HelveticaBold, pdfcraft_fonts::Std14::Helvetica);
+    let (left, right) = (if sign_here { x0 + h * 0.45 } else { x0 + lw * 2.0 } + 2.0, x1 - lw * 2.0 - 2.0);
+    let size = stamp_text_size(bold, label, title_h, right - left);
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
+    let mut fonts = stamp_fonts();
     let mut out = c.into_bytes();
-    out.extend(
-        format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(text_area.0 + (text_area.1 - text_area.0 - tw) / 2.0), n(ty))
-            .bytes(),
-    );
-    out.extend(literal(&win_ansi(label)));
-    out.extend_from_slice(b" Tj\n");
+    out.extend(format!("BT\n{}", rg(text_col)).bytes());
+    stamp_text(&mut out, &mut fonts, label, (bold, "HelvB"), size, StampPlace { left, right, y: ty });
     if let Some(b) = by {
-        let mut s = by_h;
-        let bw = text_width(b, s);
-        if bw > text_area.1 - text_area.0 - 4.0 {
-            s *= (text_area.1 - text_area.0 - 4.0) / bw;
-        }
-        let bw = text_width(b, s);
-        out.extend(
-            format!("/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(s), n(text_area.0 + (text_area.1 - text_area.0 - bw) / 2.0), n(y0 + h * 0.18)).bytes(),
-        );
-        out.extend(literal(&win_ansi(b)));
-        out.extend_from_slice(b" Tj\n");
+        stamp_text(&mut out, &mut fonts, b, (plain, "Helv"), by_h, StampPlace { left, right, y: y0 + h * 0.18 });
     }
     out.extend_from_slice(b"ET\n");
-    let font = |base: &str| {
-        let mut f = Dict::new();
-        f.set(b"Type".to_vec(), Object::name("Font"));
-        f.set(b"Subtype".to_vec(), Object::name("Type1"));
-        f.set(b"BaseFont".to_vec(), Object::name(base));
-        f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-        Object::Dict(f)
-    };
-    let mut fonts = Dict::new();
-    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
-    fonts.set(b"Helv".to_vec(), font("Helvetica"));
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     form(rect, &out, res)
 }

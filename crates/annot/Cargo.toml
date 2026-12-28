@@ -17,6 +17,7 @@ pdfcraft-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+pdfcraft-testkit = { workspace = true }
 hayro-syntax = { workspace = true }
 # Property tests over generated annotation geometry and metadata (`tests/properties.rs`). Same
 # workspace dependency the sibling test suites already carry: `crates/cos/Cargo.toml` declares it as

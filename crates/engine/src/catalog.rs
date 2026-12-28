@@ -120,6 +120,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 item("Calibrate", "ruler", "measure.calibrate", Ready),
                 item("Recalculate measurements", "ruler", "measure.rescale", Ready),
                 item("Drawing scale", "ruler", "measure.scale", Ready),
+                item("Suggest scales from title blocks", "ruler", "measure.suggest_scales", Ready),
                 item("Measurement information", "ruler", "measure.info", Ready),
                 item("Snapping", "ruler", "measure.snap", Ready),
                 item("Export measurements", "file-output", "measure.export", Ready),
@@ -136,7 +137,11 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         availability: Ready,
         sections: &[ToolSection {
             title: "Compare",
-            items: &[item("Select files to compare", "git-compare", "doc.compare", Ready), item("Overlay drawings", "layers", "doc.overlay", Ready)],
+            items: &[
+                item("Select files to compare", "git-compare", "doc.compare", Ready),
+                item("Overlay drawings", "layers", "doc.overlay", Ready),
+                item("Compare drawing sets", "layers", "doc.overlay_sets", Ready),
+            ],
         }],
     },
     ToolGroup {
@@ -316,6 +321,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 title: "Review",
                 items: &[
                     item("Comment list", "message-square-text", "comment.list", Ready),
+                    item("Merge marked-up copies", "copy-plus", "comment.merge", Ready),
                     item("Flatten comments", "layers", "comment.flatten", Ready),
                 ],
             },

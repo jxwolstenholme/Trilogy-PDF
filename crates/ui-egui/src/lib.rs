@@ -171,6 +171,7 @@ use tools::object_ui;
 pub use tools::prepare;
 use tools::redact_ui;
 use tools::sign_ui;
+use tools::stamp_sets_ui;
 use tools::stamps_ui;
 use tools::tags_ui;
 use workflows::a11y_ui;
@@ -184,6 +185,7 @@ use workflows::files;
 pub(crate) use workflows::job_count::JobCount;
 use workflows::js_dialogs;
 use workflows::js_ui;
+use workflows::merge_ui;
 #[cfg(target_arch = "wasm32")]
 use workflows::ocr_route;
 use workflows::ocr_ui;
@@ -195,6 +197,7 @@ use workflows::overlay_ui;
 use workflows::print_paper;
 use workflows::print_ui;
 use workflows::scan_clean_ui;
+use workflows::sets_ui;
 use workflows::web_print;
 
 /// A background job queue of the app, built over the host's jobs and the app's wake.
@@ -715,8 +718,14 @@ pub struct PdfCraftApp {
     pub image_import: Option<create_ui::ImageImport>,
     /// The custom stamp library.
     pub custom_stamps: Vec<stamps_ui::CustomStamp>,
+    /// Why the preferences can't be written, from the first write that failed until one works.
+    pub(crate) settings_error: Option<String>,
+    /// The notice that says so, posted and removed as that comes and goes.
+    pub(crate) settings_notice: Option<craft::ui::runtime::toast::ToastId>,
     /// Create custom stamp, while it is open.
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
+    /// Stamp sets being read and written; what became of them is said by `drain_stamp_sets`.
+    pub(crate) stamp_set_jobs: Queue<stamp_sets_ui::SetJob, stamp_sets_ui::SetDone>,
     /// The running optimization (Optimize PDF ▸ Advanced optimization).
     pub optimize_run: Option<optimize_ui::OptimizeRun>,
     /// Last confirmed Reduce File Size quality.
@@ -728,6 +737,9 @@ pub struct PdfCraftApp {
     pub scan_clean_draft: scan_clean_ui::ScanCleanDraft,
     pub scan_clean_run: Option<scan_clean_ui::ScanCleanRun>,
     pub(crate) scan_cleans: Queue<DocId, Result<pdfcraft_engine::scan_clean::ScanCleaned, pdfcraft_engine::EditError>>,
+    /// Compare drawing sets: the running job, and the queue it runs on.
+    pub(crate) sets_run: Option<sets_ui::SetsRun>,
+    pub(crate) sets_jobs: Queue<(), sets_ui::Finished>,
     /// Pages copied or cut in Organize Pages, ready to paste (into any document).
     pub page_clipboard: Option<PageClip>,
     /// Copied comments (XFDF), to paste into this or another document (M14).

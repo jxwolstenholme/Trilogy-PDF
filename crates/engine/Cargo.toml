@@ -39,6 +39,10 @@ pdfcraft-create = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-geom = { workspace = true }
 thiserror = { workspace = true }
+# A company stamp set is a JSON file; its pictures are base64 (company_stamps). Both are already in the graph.
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = "0.23"
 # Already in the graph (url and idna through webbrowser, icu_properties through boa): they show
 # the host of a document's link the way the browser reads it (links::display_host).
 url = "2.5"

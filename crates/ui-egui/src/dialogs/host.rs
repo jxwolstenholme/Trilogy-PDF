@@ -77,6 +77,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.page_boxes_pass(ctx);
     app.page_scale_pass(ctx);
     app.page_scale_shared_pass(ctx);
+    app.scale_suggest_pass(ctx);
     app.protect_pass(ctx);
     app.pdfa_pass(ctx);
     app.word_count_pass(ctx);
@@ -85,6 +86,9 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     // Comments.
     app.comment_props_pass(ctx);
     app.create_stamp_pass(ctx);
+    if let Some(fields) = param_ok(app, crate::stamp_sets_ui::WORDS_DIALOG) {
+        app.finish_words_stamp(&fields);
+    }
     app.summarize_pass();
 
     crate::colour_picker::colour_picker_pass(app, ctx);
@@ -116,6 +120,8 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::workflows::tables_ui::pass(app, ctx);
     crate::compare_ui::pass(app, ctx);
     crate::overlay_ui::pass(app, ctx);
+    crate::sets_ui::pass(app);
+    crate::merge_ui::pass(app, ctx);
     // Shell.
     app.recovery_pass(ctx);
     app.close_guard_pass(ctx);

@@ -52,8 +52,8 @@ fn pages(app: &PdfCraftApp, view: usize) -> usize {
 
 /// The app on a host whose files are scripted and whose jobs wait for the test, with the sender
 /// of its file intake (what the OS and the browser deliver opens through).
-struct Rig {
-    h: Harness<'static, PdfCraftApp>,
+pub(crate) struct Rig {
+    pub(crate) h: Harness<'static, PdfCraftApp>,
     files: Arc<ScriptedFiles>,
     jobs: Arc<ManualJobs>,
     intake: IntakeSender,
@@ -74,7 +74,7 @@ impl DerefMut for Rig {
 
 impl Rig {
     /// `n` frames, running the jobs the app has queued before each one.
-    fn steps(&mut self, n: usize) {
+    pub(crate) fn steps(&mut self, n: usize) {
         for _ in 0..n {
             self.jobs.run_all();
             self.h.run_steps(1);
@@ -82,7 +82,7 @@ impl Rig {
     }
 
     /// Answers the open pick and lets the app use the answer on later frames.
-    fn answer(&mut self, picked: Picked) {
+    pub(crate) fn answer(&mut self, picked: Picked) {
         assert!(self.files.answer(picked).is_some(), "a pick was open to answer");
         self.steps(2);
     }
@@ -99,7 +99,7 @@ fn harness(docs: &[usize]) -> Rig {
     rig(docs, ScriptedFiles::held())
 }
 
-fn rig(docs: &[usize], files: ScriptedFiles) -> Rig {
+pub(crate) fn rig(docs: &[usize], files: ScriptedFiles) -> Rig {
     let files = Arc::new(files);
     rig_with_file_service(docs, files.clone(), files)
 }
@@ -160,7 +160,7 @@ fn dont_save_answer() -> String {
 }
 
 /// Presses the button called `label` of the dialog on top (the last such node drawn).
-fn press(r: &mut Rig, label: &str) {
+pub(crate) fn press(r: &mut Rig, label: &str) {
     r.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label:?} button on screen")).click();
     r.steps(2);
 }

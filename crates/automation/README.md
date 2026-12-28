@@ -53,6 +53,17 @@ at JPEG quality 85 and keeps lossless graphics and masked images at their origin
 and samples. The tool writes the destination only when the output is smaller and leaves the
 open document unchanged.
 
+## Drawing scales from title blocks
+
+`measure_scale_suggest` reads the scale each page states and changes nothing. A page has either a
+`suggestion` or a `reason` for having none; `needs_recognition` marks scans.
+A suggestion's `confident` is true only when the scale stands in the title block with its paper
+size and nothing speaks against it; have somebody check any other before setting it, and read its
+`notes`. `part_of_page` in `already_set` marks a scale that covers only a part of the page. `measure_scale_apply`
+sets the ones you accept in one undo step, refuses pages that already have a scale unless
+`replace` is true, and leaves measurements alone unless `rescale` is true. Check one printed
+dimension on each page first. See [Working with drawings](../../docs/drawings.md).
+
 ## Text search and cache limits
 
 `text_word_count` counts the current snapshot without filling the text cache. It returns totals
@@ -355,6 +366,15 @@ in picture heights from the centre, where the point under it stays still; `pan` 
 moves the target, in model radii, so the model moves the other way. Every view frames the model
 at the same size, whatever its direction. U3D models are refused
 with an error, and the annotation's own views, lighting and render modes are not applied yet.
+
+## Comparing drawing sets
+
+`doc_overlay_sets` takes the PDFs of both issues (`old_paths`, `new_paths`) and makes one new document: a summary, then an overlay of each pair of sheets. Sheets are numbered from 1 through each set, across its files.
+
+1. Call it with `preview: true`. It returns the sheets of each set with their drawing numbers, the pairs, and the files that could not be opened. Nothing is compared. A sheet's `doubt` says why its number may have been read wrongly, and a pair's `to_check` why it needs a person. `same_files` names the files that are in both sets.
+2. Correct the pairs with `pairs` (`[[old sheet, new sheet]]`), `leave_out_old` and `leave_out_new`, and call it again without `preview`. A doubtful pair is not compared until `pairs` names it, which confirms it.
+
+The result holds `warnings` about the sets and a `sheets` list, each with its `result`: changed, unchanged, added, removed, not compared or left out, and notes. `may_be_different` is true when a pair's numbers match but the sheets look like different drawings: check those first. `confirmed` says that a number of the pair was in doubt and that `pairs` confirmed it. Unchanged means that nothing visible differs. A sheet that is not compared needs a person to look at it. Passwords go in `old_passwords` and `new_passwords`.
 
 ## Viewer navigation history
 

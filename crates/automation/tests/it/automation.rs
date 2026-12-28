@@ -7,7 +7,7 @@ use pdfcraft_automation::mcp::McpServer;
 use pdfcraft_automation::{Automation, Content, ToolError, tools};
 use serde_json::{Value, json};
 
-fn encode_png(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
+pub(crate) fn encode_png(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
     let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
 }
@@ -12756,6 +12756,76 @@ fn two_revisions_overlay_into_a_new_layered_document() {
 }
 
 #[test]
+fn two_drawing_sets_are_paired_listed_corrected_and_compared() {
+    let dir = workdir("overlay-sets");
+    let sheet = |number: &str, extra: &str| {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 400] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+            .stream("", format!("20 20 200 300 re S {extra} BT /F1 7 Tf 400 60 Td (DRAWING NUMBER) Tj 0 -20 Td ({number}) Tj ET"))
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .build()
+    };
+    for (name, number, extra) in [("o1.pdf", "A-101", ""), ("o2.pdf", "A-102", ""), ("n1.pdf", "A-102", "50 50 3 3 re f"), ("n2.pdf", "A-201", "")] {
+        std::fs::write(dir.join(name), sheet(number, extra)).unwrap();
+    }
+    let mut a = auto(&dir);
+    let args = |more: Value| {
+        let mut args = json!({ "old_paths": ["o1.pdf", "o2.pdf"], "new_paths": ["n1.pdf", "n2.pdf"] });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let listed = ok(&mut a, "doc_overlay_sets", args(json!({ "preview": true })));
+    assert_eq!((&listed["old"]["sheets"][0]["number"], &listed["old"]["sheets"][0]["read_from"]), (&json!("A-101"), &json!("title block")));
+    let pairs: Vec<_> = listed["pairs"].as_array().unwrap().iter().map(|r| (r["old"].as_u64(), r["new"].as_u64())).collect();
+    assert_eq!(pairs, [(Some(1), None), (Some(2), Some(1)), (None, Some(2))]);
+    // The renumbered sheet is paired by hand.
+    let both = ok(&mut a, "doc_overlay_sets", args(json!({ "pairs": [[1, 2]] })));
+    let results: Vec<_> = both["sheets"].as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap(), s["result"].as_str().unwrap())).collect();
+    assert_eq!(results, [("A-102", "changed"), ("A-201", "changed")], "{both}");
+    assert_eq!(both["pages"], 3);
+    let marks = ok(&mut a, "bookmark_list", json!({ "doc": both["doc"] })).to_string();
+    assert!(marks.contains("Summary") && marks.contains("A-201"), "{marks}");
+    let left = ok(&mut a, "doc_overlay_sets", args(json!({ "leave_out_new": [1] })));
+    assert!(
+        left["sheets"].as_array().unwrap().iter().any(|s| s["name"] == "A-102" && s["result"] == "left out" && s["overlay_page"].is_null()),
+        "{left}"
+    );
+    // A number that may be a level or a revision is listed with the doubt, and compared once the pair is named.
+    for (name, extra) in [("p1.pdf", ""), ("p2.pdf", "0 g")] {
+        std::fs::write(dir.join(name), sheet("P02", extra)).unwrap();
+    }
+    let weak = |more: Value| {
+        let mut args = json!({ "old_paths": ["p1.pdf"], "new_paths": ["p2.pdf"] });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let listed = ok(&mut a, "doc_overlay_sets", weak(json!({ "preview": true })));
+    assert!(listed["old"]["sheets"][0]["doubt"].as_str().is_some_and(|d| d.contains("level")), "{listed}");
+    assert!(listed["pairs"][0]["to_check"].is_string(), "{listed}");
+    let unsure = ok(&mut a, "doc_overlay_sets", weak(json!({})));
+    assert_eq!(unsure["sheets"][0]["result"], "not compared", "{unsure}");
+    let sure = ok(&mut a, "doc_overlay_sets", weak(json!({ "pairs": [[1, 1]] })));
+    assert_eq!(sure["sheets"][0]["result"], "unchanged", "{sure}");
+    assert!(sure["sheets"][0]["confirmed"] == "one by one" && sure["sheets"][0]["notes"].to_string().contains("in doubt"), "{sure}");
+    assert_eq!((&sure["sheets"][0]["may_be_different"], &both["sheets"][0]["confirmed"]), (&json!(false), &Value::Null));
+    // The wrong file chosen: the same one twice.
+    let same = json!({ "old_paths": ["p1.pdf"], "new_paths": ["p1.pdf"], "pairs": [[1, 1]] });
+    assert!(ok(&mut a, "doc_overlay_sets", same)["warnings"].to_string().contains("p1.pdf"));
+    for bad in [
+        json!({ "pairs": [[1, 9]] }),
+        json!({ "pairs": [[1]] }),
+        json!({ "leave_out_old": [0] }),
+        json!({ "old_passwords": [null] }),
+        json!({ "new_paths": [] }),
+    ] {
+        assert!(matches!(a.call("doc_overlay_sets", &args(bad.clone())), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");
     let mut a = auto(&dir);
@@ -15501,7 +15571,7 @@ fn a_custom_stamp_line_is_filled_in_when_placed() {
     );
     // The clock is 2023-11-14 22:13:20, taken as local time.
     let text = page_text(&mut a, doc)[0].clone();
-    assert!(text.contains("Received Nov 14, 2023 10:13 pm by Ada"), "{text}");
+    assert!(text.contains("Received 14 Nov 2023 10:13 pm by Ada"), "{text}");
     let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
     let rect = |page: u64| {
         let c = list["comments"].as_array().unwrap().iter().find(|c| c["page"] == page).unwrap();

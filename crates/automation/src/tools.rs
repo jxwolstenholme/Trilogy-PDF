@@ -694,6 +694,63 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "page", "path"],
             )),
+        t("stamp_words", "Add a stamp of words", "Stamp words of your own in a coloured frame, centred at at [x, y] (points from the top-left of the displayed page), upright as the page is displayed. show_name, show_date and show_time (all true unless given) add a line with the author, the date and the time now. A colour too pale to read is darkened. Undoable.")
+            .cmd("comment.stamp.words")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "at": point(),
+                    "words": { "type": "string", "minLength": 1, "maxLength": 60 },
+                    "color": color(),
+                    "show_name": { "type": "boolean" },
+                    "show_date": { "type": "boolean" },
+                    "show_time": { "type": "boolean" },
+                    "author": { "type": "string" },
+                }),
+                &["doc", "page", "at", "words"],
+            )),
+        t("stamp_set_list", "List a stamp set", "The stamps in a stamp set file (Add a stamp ▸ Save stamp set…): each one's category, name and kind (words or picture) and what it adds when it is placed. A damaged, oversized or unknown file is refused with the reason.")
+            .ro()
+            .with(schema(json!({ "path": { "type": "string" } }), &["path"])),
+        t("stamp_set_save", "Save a stamp set", "Write a stamp set file that Add a stamp ▸ Load stamp set… and stamp_set_place read: the stamps of the set files at paths, then stamps. Each of stamps is words (words, color, show_name, show_date, show_time as in stamp_words) or a picture (path: a PDF page, file_page default 1, or an image of at most 4 MB; name; line, as in stamp_custom), under a category. A stamp given twice is written once. At most 200 stamps, taking up 10 MB: about 7 MB of pictures.")
+            .cmd("comment.stamp.save_set")
+            .with(schema(
+                json!({
+                    "out": path_arg(),
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "stamps": { "type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "words": { "type": "string", "minLength": 1, "maxLength": 60 },
+                            "color": color(),
+                            "show_name": { "type": "boolean" },
+                            "show_date": { "type": "boolean" },
+                            "show_time": { "type": "boolean" },
+                            "category": { "type": "string" },
+                            "path": { "type": "string" },
+                            "name": { "type": "string" },
+                            "file_page": { "type": "integer", "minimum": 1 },
+                            "line": { "type": "string", "maxLength": 200 },
+                        },
+                        "additionalProperties": false,
+                    } },
+                }),
+                &["out"],
+            )),
+        t("stamp_set_place", "Add a stamp from a set", "Place the stamp called name (and category, if two share the name) from the stamp set file at path, centred at at [x, y] (points from the top-left of the displayed page), with its line filled in now. Undoable.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "at": point(),
+                    "path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "category": { "type": "string" },
+                    "author": { "type": "string" },
+                }),
+                &["doc", "page", "at", "path", "name"],
+            )),
         t("model_add", "Add a 3D model", "Add a 3D model (Acrobat: Rich Media ▸ Add 3D): the U3D or PRC file at path, recognised by its first bytes, as a 3D annotation in rect [x0, y0, x1, y1] (points from the top-left of the displayed page; each side 1–14400 pt; at most 256 MiB). Its poster, what prints and what readers show until the model is activated, is the picture at poster (a PDF page, poster_page default 1, or an image) fitted inside rect keeping its shape and centred; without poster, a frame labelled \"3D model\". activation: click (default), page_open or page_visible. name is its description (default: the file name). No views are added: readers open the model on its own default view. Undoable.")
             .with(schema(
                 json!({
@@ -1039,6 +1096,10 @@ pub fn tools() -> Vec<ToolDef> {
             .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc"])),
         t("measure_scale", "Set or read a measurement scale", "Read the scale at a point, or add a rectangular viewport using a ratio (page_distance in page_unit on the page = distance in unit, e.g. 1 mm = 50 mm for a 1:50 plan; page_unit defaults to unit), units_per_point or two calibration points and their real-world distance. Existing measurements retain their original scales. Undoable.")
             .cmd("measure.scale").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"rect":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4},"name":{"type":"string"},"unit":{"type":"string"},"precision":{"type":"integer","minimum":0,"maximum":6},"units_per_point":{"type":"number","exclusiveMinimum":0},"page_distance":{"type":"number","exclusiveMinimum":0},"page_unit":{"type":"string","enum":["pt","in","mm","cm"]},"points":measure_points(),"distance":{"type":["number","string"],"description":"Real-world length: a number in unit, or text as a drawing writes it (55 5/8\", 4'-7 1/2\", 12', 1200mm, 1.2 m); a unit the text names becomes the scale's unit."}}), &["doc","page"])),
+        t("measure_scale_suggest", "Suggest scales from the title blocks", "Read the drawing scale each page states beside the word Scale or in its title block, and change nothing. Each page has a suggestion (ratio, the N of 1:N for this page; stated, the N on the sheet; adjusted, true when the two differ because the page is another paper size than the scale is for; confident, true only when it stands in the title block with its paper size and nothing speaks against it; words, the text it came from; notes, what to know before using it). Do not set one that is not confident before somebody has checked it. Otherwise it has a reason why there is no suggestion: not to scale, varies, as shown, several scales, a cropped page, or nothing certain. needs_recognition is true when the page has no text or hardly any, so run ocr_recognize first. already_set lists the scales the page has; part_of_page is true for one that covers only a part. Check one printed dimension on each page before relying on a suggestion; set the ones you accept with measure_scale_apply. Copy permission is required.")
+            .ro().cmd("measure.suggest_scales").with(schema(json!({"doc":doc(),"pages":pages("to read (default: all)")}), &["doc"])),
+        t("measure_scale_apply", "Set the scales of several pages", "Set each listed page to a drawing scale of 1:ratio in metres, all in one undo step. A page that already has a scale, on the whole of it or a part, is refused unless replace is true, and then nothing is set. Existing measurements keep their values unless rescale is true.")
+            .with(schema(json!({"doc":doc(),"scales":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"ratio":{"type":"number","exclusiveMinimum":0,"description":"The N of 1:N, such as 100."}},"required":["page","ratio"],"additionalProperties":false}},"replace":{"type":"boolean","description":"Also set pages that already have a scale."},"rescale":{"type":"boolean","description":"Recalculate the measurements on these pages with the new scale."}}), &["doc","scales"])),
         t("measure_snap", "Snap a measurement vertex", "Snap a point to vector paths, endpoints, midpoints or intersections. Coordinates and tolerance are in display points. Bounded extraction reports truncated geometry.")
             .ro().cmd("measure.snap").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"tolerance":{"type":"number","minimum":0,"maximum":10000},"endpoints":{"type":"boolean"},"midpoints":{"type":"boolean"},"intersections":{"type":"boolean"},"paths":{"type":"boolean"}}), &["doc","page","at"])),
         t("measure_export", "Export measurements as CSV", "Atomically write saved measurement values, labels, authors and scale ratios as spreadsheet-safe CSV. Returns how many unsupported measurements were left out.")
@@ -1062,7 +1123,7 @@ pub fn tools() -> Vec<ToolDef> {
             "comment_add",
             "Add a comment",
             "Add a comment as Acrobat's commenting tools do. Geometry is in points with the origin at the top-left of the displayed page, y down (as in page_render images at 72 dpi and text_find rects). \
-             note: `at` [x, y] (icon top-left). stamp: `at` [x, y] (its centre) and `stamp`: approved, completed, confidential, draft, final, for comment, for public release, information only, not approved, not for public release, preliminary results, void, accepted, initial here, rejected, sign here, witness; dynamic: true for the dynamic approved/confidential/received/reviewed/revised stamps with a By … at … line. highlight/underline/strikeout/squiggly: `find` (text on the page to mark; every match with all: true) or `quads`. \
+             note: `at` [x, y] (icon top-left). stamp: `at` [x, y] (its centre) and `stamp`: approved, completed, confidential, draft, final, for comment, for public release, information only, not approved, not for public release, preliminary results, void, accepted, initial here, rejected, sign here, witness; dynamic: true for the dynamic approved/confidential/received/reviewed/revised stamps with a By … at … line; stamp_group: \"trilogy\" for the company's approved, approved with comments, revise and resubmit, for information, superseded, draft, received and paid, which all carry that line. highlight/underline/strikeout/squiggly: `find` (text on the page to mark; every match with all: true) or `quads`. \
              rectangle/oval/textbox: `rect` [x0, y0, x1, y1]. line/arrow: `from`, `to`. Optional `endings` (two names: start, end) for a line, arrow or polyline, or one name for a callout: None, Square, Circle, Diamond, OpenArrow, ClosedArrow, Butt, ROpenArrow, RClosedArrow, Slash. An arrow without endings is None then OpenArrow. ink: `strokes` [[[x, y], …], …]. \
              polygon/cloud/polyline (connected lines): `points` [[x, y], …]. callout: `rect` (its text box), `to` (the point the arrow touches), optional `knee`. caret (inserted text): `at`, the insertion point on the baseline. replace (Replace Text): `find` or `quads` like highlight, `contents` the replacement. attachment: `path` (the file), `at`, optional `icon` (PushPin, Paperclip, Graph, Tag). Undoable. Thai in a text box or callout is drawn from Trilogy PDF's built-in Thai face (a build without one refuses it). Other text a text box, callout or stamp draws in the standard fonts that they can't draw (Chinese, Greek) is saved as typed and drawn as `?`; `warnings` in the result says so.",
         )
@@ -1085,6 +1146,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "quads": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 8, "maxItems": 8 } },
                 "stamp": { "type": "string" },
                 "dynamic": { "type": "boolean" },
+                "stamp_group": { "type": "string", "enum": ["trilogy"] },
                 "strokes": { "type": "array", "items": { "type": "array", "items": point() } },
                 "icon": { "type": "string", "description": "note: Comment, Note, Help, Insert, Key, NewParagraph, Paragraph (the standard names), Check, Circle, Cross, CrossHairs, Star, RightArrow, UpArrow; attachment: PushPin, Paperclip, Graph, Tag." },
                 "color": color(),
@@ -1694,6 +1756,24 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_overlay", "Overlay drawings", "Lay the pages of doc (the newer revision) over those of other (the older) in a new, unsaved document, returned like doc_open: each revision in one colour, so what both draw turns dark and what stays coloured changed. Each is a layer of its own. Line them up with align (one pair of points moves the newer; two also scale and turn it), or offset, scale and rotation. Comments are not copied.")
             .cmd("doc.overlay")
             .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." }, "page_pairs": { "type": "array", "minItems": 1, "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "description": "[older page, newer page] pairs. Default: page n on page n." }, "old_color": color(), "new_color": color(), "fit": { "type": "boolean", "description": "First scale each newer page to the older page's width, for one drawing on two sheet sizes (default true)." }, "align": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "type": "object", "properties": { "old": point(), "new": point() }, "required": ["old", "new"] }, "description": "The same points on both, in each page's own display points; with it, fit is off." }, "offset": point(), "scale": { "type": "number", "minimum": 0.01, "maximum": 100 }, "rotation": { "type": "number", "description": "Clockwise, in degrees." }, "name": { "type": "string" } }), &["doc", "other"])),
+        t("doc_overlay_sets", "Compare drawing sets", "Compare two issues of a drawing set, each one or more PDFs, and make one new, unsaved document, returned like doc_open: a summary (each sheet changed, unchanged, added, removed or not compared, and why), then an overlay of each pair, bookmarked by drawing number. Sheets are paired by the drawing number in the title block, else the page label, bookmark or file name; a number on two sheets of a set, or on none, is never guessed, and a doubtful number is not compared until pairs names the pair. Call it with preview first to see the pairs, then correct them with pairs and leave_out_old/leave_out_new. The files are not changed. Unchanged means nothing visible differs; a sheet that could not be checked completely is not compared, never unchanged.")
+            .cmd("doc.overlay_sets")
+            .with(schema(json!({
+                "old_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2000, "description": "A file path for each PDF of the older set." },
+                "new_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2000, "description": "A file path for each PDF of the newer set." },
+                "old_passwords": { "type": "array", "items": { "type": ["string", "null"] }, "description": "In step with old_paths: the password of a protected file, or null." },
+                "new_passwords": { "type": "array", "items": { "type": ["string", "null"] }, "description": "In step with new_paths." },
+                "preview": { "type": "boolean", "description": "Only list the sheets, their numbers and the pairs; compare nothing." },
+                "pairs": { "type": "array", "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "description": "[old sheet, new sheet] pairs to compare whatever their numbers, which also confirms doubtful ones, by the sheet numbers preview lists." },
+                "leave_out_old": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Old sheets to leave out, with the sheets they are paired with." },
+                "leave_out_new": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                "old_color": color(), "new_color": color(),
+                "fit": { "type": "boolean", "description": "Scale each newer sheet to the older one's width (default true)." },
+                "name": { "type": "string" }
+            }), &["old_paths", "new_paths"])),
+        t("comments_merge", "Merge marked-up copies", crate::merge_markups::DESCRIPTION)
+            .cmd("comment.merge")
+            .with(schema(crate::merge_markups::properties(doc()), &["doc"])),
         t("form_detect_fields", "Detect form fields", "Prepare a form ▸ automatic field detection: find the blanks a printed form asks to be filled (underscore runs, lines, empty boxes, rows of comb boxes, small squares for check boxes; on scanned pages read from the pixels) and name each field from its label. With add (default true) the fields are created as one undoable step; otherwise they are only proposed. Returns page (1-based), kind, name and rect (points, origin bottom-left); a row of comb boxes is one text field with comb set to its number of cells, created with the comb flag and that character limit.")
             .cmd("form.detect")
             .with(schema(json!({ "doc": doc(), "pages": pages("to look at (default: all)"), "add": { "type": "boolean" } }), &["doc"])),

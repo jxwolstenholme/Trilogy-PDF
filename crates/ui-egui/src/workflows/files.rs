@@ -136,7 +136,7 @@ pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -
 }
 
 /// A file name's last component ("file.pdf" when the path has none).
-fn name_of(path: &std::path::Path) -> String {
+pub(crate) fn name_of(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file.pdf".into())
 }
 
