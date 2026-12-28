@@ -5,28 +5,29 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::host::{PickRequest, Picked};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::{HueTarget, List, ListRow};
 use craft::ui::menu::Menu;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::pickers::ComboBox;
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{Draw, IconSpec};
 use craft::ui::sections::Section;
+use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use egui::Pos2;
-use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKind, Style};
-use serde::{Deserialize, Serialize};
+use pdfcraft_engine::company_stamps::builtin_edit;
+use pdfcraft_engine::{Edit, StampKind};
 
 use crate::comments::PageMap;
 
 use crate::{PdfCraftApp, QuickTool};
 
 /// Stamp files larger than this aren't kept in the library (it lives in the app's settings).
-pub const MAX_STAMP_BYTES: usize = 4 << 20;
+pub const MAX_STAMP_BYTES: usize = pdfcraft_engine::company_stamps::MAX_PICTURE_BYTES;
 
 fn source_problem_notice(problem: &pdfcraft_engine::SourceProblem) -> String {
     match problem {
@@ -36,22 +37,7 @@ fn source_problem_notice(problem: &pdfcraft_engine::SourceProblem) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CustomStamp {
-    pub category: String,
-    pub name: String,
-    /// The source file's name (its extension tells images from PDFs).
-    pub file: String,
-    /// The page of a PDF (0-based).
-    #[serde(default)]
-    pub page: usize,
-    #[serde(with = "b64")]
-    pub data: Arc<Vec<u8>>,
-    /// A line under the picture, filled in when the stamp is placed (#1741): `{name}`,
-    /// `{date}` and `{time}` become the author and now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line: Option<String>,
-}
+pub use pdfcraft_engine::company_stamps::CustomStamp;
 
 /// The line a new dynamic custom stamp offers: what the built-in dynamic stamps write.
 pub const DEFAULT_LINE: &str = "By {name} at {time}, {date}";
@@ -59,26 +45,10 @@ pub const DEFAULT_LINE: &str = "By {name} at {time}, {date}";
 /// The key of the Create Custom Stamp dialog, which names it to the dialog host.
 const DIALOG_KEY: &str = "comment.stamp";
 /// The dialog's field keys.
-const CATEGORY: &str = "category";
+pub(crate) const CATEGORY: &str = "category";
 const NAME: &str = "name";
 const DYNAMIC: &str = "dynamic";
 const LINE: &str = "line";
-
-mod b64 {
-    use std::sync::Arc;
-
-    use base64::Engine as _;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(v: &Arc<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(v.as_slice()))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u8>>, D::Error> {
-        let s = String::deserialize(d)?;
-        base64::engine::general_purpose::STANDARD.decode(s).map(Arc::new).map_err(serde::de::Error::custom)
-    }
-}
 
 /// Which stamp the Stamp tool places.
 #[derive(Clone, Debug)]
@@ -101,7 +71,6 @@ pub(crate) struct StampPress {
 /// canvas takes the edit with [`StampTool::placed`] and goes back to selecting.
 pub struct StampTool<'a> {
     choice: StampChoice,
-    by_line: String,
     line: Option<String>,
     author: String,
     map: &'a PageMap<'a>,
@@ -110,19 +79,11 @@ pub struct StampTool<'a> {
 }
 
 impl<'a> StampTool<'a> {
-    /// A tool placing `choice`. `by_line` is the built-in dynamic stamps' line, `line` a custom stamp's own, both
-    /// already filled in for now; `map` holds the pages on screen and the document's page geometry, which lays out a
+    /// A tool placing `choice`. `line` is the stamp's line, already filled in for now; `map` holds the pages on screen and the document's page geometry, which lays out a
     /// built-in stamp in view space, and takes a pointer to the page's user space, whatever the view's rotation.
     /// `press` is the session's slot for the tool's press.
-    pub(crate) fn new(
-        choice: StampChoice,
-        by_line: String,
-        line: Option<String>,
-        author: String,
-        map: &'a PageMap<'a>,
-        press: &'a mut Option<StampPress>,
-    ) -> Self {
-        Self { choice, by_line, line, author, map, press, placed: None }
+    pub(crate) fn new(choice: StampChoice, line: Option<String>, author: String, map: &'a PageMap<'a>, press: &'a mut Option<StampPress>) -> Self {
+        Self { choice, line, author, map, press, placed: None }
     }
 
     /// The edit a click placed, once; the canvas applies it.
@@ -132,34 +93,12 @@ impl<'a> StampTool<'a> {
 
     /// The edit that places the stamp at `user` on `page`.
     fn edit_at(&self, page: usize, user: [f64; 2]) -> Option<Edit> {
-        match &self.choice {
-            StampChoice::Builtin(kind) => {
-                let info = self.map.info.pages.get(page)?;
-                // Laid out in view space, so the stamp is upright as the page is shown.
-                let [vx, vy] = info.user_to_view(user[0] as f32, user[1] as f32);
-                let (w, h) = kind.size();
-                let a = info.view_to_user((f64::from(vx) - w / 2.0) as f32, (f64::from(vy) - h / 2.0) as f32);
-                let b = info.view_to_user((f64::from(vx) + w / 2.0) as f32, (f64::from(vy) + h / 2.0) as f32);
-                let rect = [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))];
-                let by = (kind.group() == StampGroup::Dynamic).then(|| self.by_line.clone());
-                let shape = Shape::Stamp { rect, stamp: *kind, by };
-                Some(Edit::AddAnnotation(NewAnnotation {
-                    page,
-                    style: Style::default_for(&shape),
-                    shape,
-                    contents: String::new(),
-                    author: self.author.clone(),
-                }))
-            }
-            StampChoice::Custom(stamp) => Some(Edit::AddCustomStamp {
-                page,
-                rect: [user[0], user[1], user[0], user[1]],
-                name: stamp.name.clone(),
-                file: MarkFile { name: stamp.file.clone(), bytes: stamp.data.clone(), page: stamp.page },
-                author: self.author.clone(),
-                line: self.line.clone(),
-            }),
-        }
+        let info = self.map.info.pages.get(page)?;
+        let at = info.user_to_view_f64(user[0], user[1]);
+        Some(match &self.choice {
+            StampChoice::Builtin(kind) => builtin_edit(info, page, at, *kind, self.line.clone(), &self.author),
+            StampChoice::Custom(stamp) => stamp.edit(info, page, at, self.line.clone(), &self.author),
+        })
     }
 }
 
@@ -209,25 +148,35 @@ pub struct CreateStampDialog {
 }
 
 /// The categories of the library, sorted and without repeats.
-fn categories(stamps: &[CustomStamp]) -> Vec<String> {
+pub(crate) fn categories(stamps: &[CustomStamp]) -> Vec<String> {
     let mut c: Vec<String> = stamps.iter().map(|s| s.category.clone()).collect();
     c.sort();
     c.dedup();
     c
 }
 
+/// The category a new stamp offers: that of the last one made.
+pub(crate) fn last_category(stamps: &[CustomStamp]) -> String {
+    stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| tl!("My stamps").into())
+}
+
+/// The Category field, over the existing `categories`.
+pub(crate) fn category_param(categories: &[String]) -> Param {
+    let categories = categories.to_vec();
+    Param::custom(CATEGORY, tl!("Category"), move |ui, fields, _| {
+        let entries: Vec<Entry<String>> = categories.iter().map(|c| Entry::new(c.clone(), c.clone())).collect();
+        let mut value = fields.text(CATEGORY).unwrap_or_default().to_owned();
+        let shown = ComboBox::new(tl!("Category"), Bind::bound(&mut value), &entries).placeholder(tl!("My stamps")).show(ui);
+        fields.set(CATEGORY, value);
+        shown.edit.response
+    })
+}
+
 /// The dialog's rows over `file` and the existing `categories`.
 fn create_params(file: &str, categories: &[String]) -> Vec<Param> {
-    let categories = categories.to_vec();
     vec![
         Param::read_only_text("file", "", crate::i18n::fmt(tl!("From {file}"), &[("file", file)])).full_width(),
-        Param::custom(CATEGORY, tl!("Category"), move |ui, fields, _| {
-            let entries: Vec<Entry<String>> = categories.iter().map(|c| Entry::new(c.clone(), c.clone())).collect();
-            let mut value = fields.text(CATEGORY).unwrap_or_default().to_owned();
-            let shown = ComboBox::new(tl!("Category"), Bind::bound(&mut value), &entries).placeholder(tl!("My stamps")).show(ui);
-            fields.set(CATEGORY, value);
-            shown.edit.response
-        }),
+        category_param(categories),
         Param::new(NAME, tl!("Name"), ParamKind::text("")),
         // A dynamic stamp (#1741): a line under the picture, filled in when it is placed.
         Param::new(DYNAMIC, tl!("Add a line filled in when the stamp is placed"), ParamKind::bool(false)),
@@ -309,7 +258,17 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             &rows,
             &mut |key, item| match key {
                 PaletteKey::Heading(_) => ListRow::new(rows.text(item.at).unwrap_or_default().into_owned()).section_heading().state(item.row.clone()),
-                PaletteKey::Stamp(_) => ListRow::new(rows.text(item.at).unwrap_or_default().into_owned()).state(item.row.clone()),
+                PaletteKey::Stamp(i) => {
+                    let row = ListRow::new(rows.text(item.at).unwrap_or_default().into_owned()).state(item.row.clone());
+                    // A stamp of words shows its colour, as it is drawn.
+                    match app.custom_stamps.get(*i).and_then(|s| s.words.as_ref()) {
+                        Some(words) => {
+                            let [r, g, b] = words.ink().map(|v| (v * 255.0) as u8);
+                            row.icon(IconSpec::svg(IconId::new("stamp"))).hue(DataColor::new(egui::Color32::from_rgb(r, g, b)), HueTarget::Icon)
+                        }
+                        None => row,
+                    }
+                }
             },
         );
         for event in out.events {
@@ -345,6 +304,8 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if craft::ui::buttons::Button::new(tl!("Create custom stamp…")).tooltip(tl!("From a PDF page or an image")).show(ui).clicked() {
         app.pick_stamp_file();
     }
+    craft::ui::buttons::Button::command("comment.stamp.words").show(ui);
+    crate::stamp_sets_ui::sharing(app, ui);
 }
 
 impl PdfCraftApp {
@@ -379,15 +340,32 @@ impl PdfCraftApp {
             self.notify_fmt("{file} is too large for a stamp (at most {n} MB)", &[("file", &file), ("n", &(MAX_STAMP_BYTES >> 20).to_string())]);
             return;
         }
-        let bytes = Arc::new(bytes);
+        if let Some((w, h)) = pdfcraft_engine::company_stamps::too_many_pixels(&bytes) {
+            let reason = crate::stamp_sets_ui::too_many_pixels(w, h);
+            self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
+            return;
+        }
+        let stamp = CustomStamp {
+            category: last_category(&self.custom_stamps),
+            name: file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string(),
+            file,
+            page: 0,
+            data: Arc::new(bytes),
+            line: Some(DEFAULT_LINE.to_owned()),
+            words: None,
+        };
+        // Before the dialog, so nobody fills it in for nothing.
+        if let Err(e) = pdfcraft_engine::company_stamps::room_for(&self.custom_stamps, &stamp) {
+            self.notify_fmt("Couldn't use {file}. {e}", &[("file", &stamp.file), ("e", &crate::stamp_sets_ui::why(&e))]);
+            return;
+        }
+        let CustomStamp { category, name, file, data: bytes, .. } = stamp;
         if let Err(reason) = pdfcraft_engine::mark_source_check(&bytes) {
             let reason = source_problem_notice(&reason);
             self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
             return;
         }
 
-        let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
-        let category = self.custom_stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| tl!("My stamps").into());
         let existing = categories(&self.custom_stamps);
         let fields = DialogFields::from_pairs([(CATEGORY, category), (NAME, name), (LINE, DEFAULT_LINE.to_owned())]);
         let shown_file = file.clone();
@@ -419,8 +397,7 @@ impl PdfCraftApp {
     fn save_custom_stamp(&mut self, d: CreateStampDialog, fields: &DialogFields) {
         let text = |key: &str| fields.text(key).unwrap_or_default().trim().to_string();
         let line = fields.bool(DYNAMIC).unwrap_or(false).then(|| text(LINE)).filter(|l| !l.is_empty());
-        self.custom_stamps.push(CustomStamp { category: text(CATEGORY), name: text(NAME), file: d.file, page: 0, data: d.data, line });
-        self.quick_tool = QuickTool::CustomStamp(self.custom_stamps.len() - 1);
+        self.keep_stamp(CustomStamp { category: text(CATEGORY), name: text(NAME), file: d.file, page: 0, data: d.data, line, words: None });
     }
 }
 
@@ -432,6 +409,6 @@ pub(crate) fn encode(stamps: &[CustomStamp]) -> serde_json::Value {
 /// Read stamps back; malformed entries are dropped.
 pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
     v.as_array()
-        .map(|a| a.iter().filter_map(|x| serde_json::from_value::<CustomStamp>(x.clone()).ok()).filter(|s| s.data.len() <= MAX_STAMP_BYTES).collect())
+        .map(|a| a.iter().filter_map(|x| serde_json::from_value::<CustomStamp>(x.clone()).ok()).filter(CustomStamp::could_be_placed).collect())
         .unwrap_or_default()
 }

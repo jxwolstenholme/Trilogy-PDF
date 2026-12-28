@@ -74,6 +74,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         | Shape::TextBox { rect, .. }
         | Shape::Typewriter { rect, .. }
         | Shape::Stamp { rect, .. }
+        | Shape::WordStamp { rect, .. }
         | Shape::TypedSignature { rect, .. }
         | Shape::Mark { rect, .. } => {
             let r = normalize(*rect);
@@ -191,9 +192,9 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::Stamp { stamp, .. } => match stamp.group() {
             StampGroup::Dynamic => "Dynamic stamp",
             StampGroup::SignHere => "Sign Here",
-            StampGroup::StandardBusiness => "Stamp",
+            StampGroup::StandardBusiness | StampGroup::Trilogy => "Stamp",
         },
-        Shape::CustomStamp { .. } => "Stamp",
+        Shape::WordStamp { .. } | Shape::CustomStamp { .. } => "Stamp",
         Shape::TypedSignature { .. } => "Signature",
         Shape::Polygon { cloud: true, .. } => "Cloud",
         Shape::Polygon { .. } => "Polygon",
@@ -315,6 +316,23 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+/// The keys of a stamp whose label this crate draws, placed on page `page`.
+fn drawn_stamp(doc: &Document, d: &mut Dict, page: usize, name: &str, by: Option<&str>, color: Rgb) {
+    d.set(b"C".to_vec(), rgb(color));
+    d.set(b"Name".to_vec(), Object::name(name));
+    // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
+    // their own artwork.
+    d.set(b"PCStamp".to_vec(), Object::Bool(true));
+    if let Some(b) = by {
+        d.set(b"PCByLine".to_vec(), PdfString::text(b));
+    }
+    // The label is drawn for the page as displayed. A later page rotation is a new edit.
+    let turn = pdfcraft_model::pages(doc).get(page).map_or(0, |p| p.rotation(doc));
+    if matches!(turn, 90 | 180 | 270) {
+        d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
+    }
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -375,20 +393,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
         }
-        Shape::Stamp { stamp, by, .. } => {
-            d.set(b"C".to_vec(), rgb(style.color));
-            d.set(b"Name".to_vec(), Object::name(stamp.name()));
-            // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
-            // their own artwork.
-            d.set(b"PCStamp".to_vec(), Object::Bool(true));
-            if let Some(b) = by {
-                d.set(b"PCByLine".to_vec(), PdfString::text(b));
-            }
-            // The label is drawn for the page as displayed. A later page rotation is a new edit.
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-            if matches!(turn, 90 | 180 | 270) {
-                d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
-            }
+        Shape::Stamp { stamp, by, .. } => drawn_stamp(doc, &mut d, new.page, stamp.name(), by.as_deref(), style.color),
+        Shape::WordStamp { words, by, .. } => {
+            d.set(b"PCStampWords".to_vec(), PdfString::text(words));
+            drawn_stamp(doc, &mut d, new.page, "PCWords", by.as_deref(), style.color);
         }
         Shape::TypedSignature { contours, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));

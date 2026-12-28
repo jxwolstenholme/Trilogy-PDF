@@ -171,6 +171,7 @@ use tools::object_ui;
 pub use tools::prepare;
 use tools::redact_ui;
 use tools::sign_ui;
+use tools::stamp_sets_ui;
 use tools::stamps_ui;
 use tools::tags_ui;
 use workflows::a11y_ui;
@@ -184,6 +185,7 @@ use workflows::files;
 pub(crate) use workflows::job_count::JobCount;
 use workflows::js_dialogs;
 use workflows::js_ui;
+use workflows::merge_ui;
 #[cfg(target_arch = "wasm32")]
 use workflows::ocr_route;
 use workflows::ocr_ui;
@@ -716,8 +718,14 @@ pub struct PdfCraftApp {
     pub image_import: Option<create_ui::ImageImport>,
     /// The custom stamp library.
     pub custom_stamps: Vec<stamps_ui::CustomStamp>,
+    /// Why the preferences can't be written, from the first write that failed until one works.
+    pub(crate) settings_error: Option<String>,
+    /// The notice that says so, posted and removed as that comes and goes.
+    pub(crate) settings_notice: Option<craft::ui::runtime::toast::ToastId>,
     /// Create custom stamp, while it is open.
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
+    /// Stamp sets being read and written; what became of them is said by `drain_stamp_sets`.
+    pub(crate) stamp_set_jobs: Queue<stamp_sets_ui::SetJob, stamp_sets_ui::SetDone>,
     /// The running optimization (Optimize PDF ▸ Advanced optimization).
     pub optimize_run: Option<optimize_ui::OptimizeRun>,
     /// Last confirmed Reduce File Size quality.

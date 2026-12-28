@@ -7,7 +7,7 @@ use pdfcraft_automation::mcp::McpServer;
 use pdfcraft_automation::{Automation, Content, ToolError, tools};
 use serde_json::{Value, json};
 
-fn encode_png(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
+pub(crate) fn encode_png(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
     let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
 }
@@ -15569,7 +15569,7 @@ fn a_custom_stamp_line_is_filled_in_when_placed() {
     );
     // The clock is 2023-11-14 22:13:20, taken as local time.
     let text = page_text(&mut a, doc)[0].clone();
-    assert!(text.contains("Received Nov 14, 2023 10:13 pm by Ada"), "{text}");
+    assert!(text.contains("Received 14 Nov 2023 10:13 pm by Ada"), "{text}");
     let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
     let rect = |page: u64| {
         let c = list["comments"].as_array().unwrap().iter().find(|c| c["page"] == page).unwrap();

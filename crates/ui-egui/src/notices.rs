@@ -5,7 +5,6 @@
 //! removed when the job ends ([`end_progress`]); both only queue a [`ProgressRequest`] that [`show`] applies with the
 //! pass's `Context`, so none is lost before the first pass or from a headless caller. Nothing is mirrored every pass.
 
-#[cfg(not(target_arch = "wasm32"))]
 use craft::theme::variant::Tone;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::contract::{Politeness, Props as _, Show as _};
@@ -139,6 +138,27 @@ pub(crate) fn post_queued(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     for request in std::mem::take(&mut app.progress_requests) {
         apply(app, ctx, request);
+    }
+    show_settings_notice(app, ctx);
+}
+
+/// Whether the notice that the preferences can't be saved has still to be posted, or removed.
+pub(crate) fn settings_notice_is_due(app: &PdfCraftApp) -> bool {
+    app.settings_error.is_some() != app.settings_notice.is_some()
+}
+
+/// Posts the notice that the preferences can't be saved, once, and removes it when they are. One the person closed
+/// stays closed until then.
+fn show_settings_notice(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    if !settings_notice_is_due(app) {
+        return;
+    }
+    if let Some(id) = app.settings_notice.take() {
+        app.notices.remove(ctx, id);
+    } else if let Some(error) = &app.settings_error {
+        let title = tl!("Your preferences can't be saved, so changes to them are lost when you close Trilogy PDF.");
+        let notice = PostedNotice::new(title).message(error.clone()).tone(Tone::Bad).sticky();
+        app.settings_notice = app.notices.post(ctx, &notice, &[]);
     }
 }
 

@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(sao_paulo.today(), (2026, 10, 14));
         assert_eq!(sao_paulo.today_text(None, None).as_deref(), Ok("10/14/2026"));
         assert_eq!(sao_paulo.signing_date(), "D:20261014213000-03'00'");
-        assert_eq!(sao_paulo.stamp_by_line("Ada"), "By Ada at 9:30 pm, Oct 14, 2026");
+        assert_eq!(sao_paulo.stamp_by_line("Ada"), "By Ada at 9:30 pm, 14 Oct 2026");
         assert_eq!(sao_paulo.now_secs(), 1_792_024_200, "the file's instant stays in UTC");
 
         let utc = Session::new().with_wall_clock(|| 1_792_024_200, || 0);
