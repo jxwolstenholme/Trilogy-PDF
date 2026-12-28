@@ -14,8 +14,16 @@ use pdfcraft_engine::{
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 
+mod carried;
 mod panel;
+mod ratio;
+mod schedule;
+mod whole_text;
+pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel, scale_name};
+use ratio::RATIO_RANGE;
+pub(crate) use ratio::parse_ratio;
+pub(crate) use schedule::{is_open as schedule_open, pass as schedule_pass};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -166,6 +174,7 @@ pub struct MeasureView {
     /// The "1:N" field of the drawing scale, as typed.
     pub ratio_text: String,
     /// The "1:N" field was edited and not yet applied.
+    /// `ratio_text` was typed and is not applied yet.
     ratio_dirty: bool,
     pub precision: u8,
     pub name: String,
@@ -190,12 +199,18 @@ pub struct MeasureView {
     pub update_existing: bool,
     /// How many times smaller than drawn the sheet is: 2 for an A1 drawing on A3.
     pub reduction: f64,
-    /// A calibration line has been drawn: its real length, as typed so far.
-    pub(crate) calibration: Option<String>,
+    /// A number typed for the scale couldn't be read, and its field went back to the one before.
+    unread_number: bool,
+    /// A calibration line has been drawn and waits for its real length.
+    calibration: Option<Line>,
+    /// The frame the panel was last drawn in.
+    shown_in: Option<u64>,
     /// The page and the two points, in display points, clicked with [`Tool::Align`].
     pub(crate) aligned: Option<(usize, [Point; 2])>,
     /// The totals by layer, as last worked out.
     pub(crate) totals: Vec<measure::Total>,
+    /// What the selected areas are for, as typed so far.
+    details: schedule::Draft,
     /// The area, by page and index, that parts are cut out of before any other they fall in: the one selected when the
     /// tool was taken up, then the one last cut.
     cut_area: Option<(usize, usize)>,
@@ -204,6 +219,16 @@ pub struct MeasureView {
     /// The edit generation `scales` is of.
     scales_at: Option<u64>,
     seeded_page: Option<usize>,
+    /// The scale the page in view was last seen with, whether it is one set there, and the edit generation that was at.
+    seeded_scale: Option<(u64, Scale, bool)>,
+    /// The scale fields as they are on a page with no scale. While they are still so, nothing has been entered.
+    blank: Option<Fields>,
+    /// The scale set on each page, as last seen.
+    page_scales: Vec<Option<Scale>>,
+    /// The panel has set a scale since `page_scales`; with the sheet size before it, when choosing another did it.
+    own_edit: Option<Option<f64>>,
+    /// The scales set by choosing a sheet size, for Undo and Redo.
+    resized: Vec<Resized>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
     paths: Option<PathsRead>,
@@ -218,6 +243,28 @@ pub struct MeasureView {
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
     hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
+}
+/// The page length, the real distance, its unit and the page's.
+type Fields = (f64, f64, String, Option<PageUnit>);
+
+/// What choosing a sheet size changed: each before and after.
+#[derive(Clone, Debug, PartialEq)]
+struct Resized {
+    scales: [Vec<Option<Scale>>; 2],
+    reduction: [f64; 2],
+}
+/// A line drawn over a length that is known.
+#[derive(Clone, Debug)]
+struct Line {
+    page: usize,
+    /// How long it is on the page, in points.
+    paper: f64,
+    /// Its real length, as typed so far.
+    real: String,
+    /// The unit that length is in when it names none.
+    unit: String,
+    /// The panel has asked for its length.
+    asked: bool,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -252,13 +299,21 @@ impl Default for MeasureView {
             scale_pages: String::new(),
             update_existing: true,
             reduction: 1.0,
+            unread_number: false,
             calibration: None,
+            shown_in: None,
             aligned: None,
             totals: Vec::new(),
+            details: schedule::Draft::default(),
             cut_area: None,
             scales: Vec::new(),
             scales_at: None,
             seeded_page: None,
+            seeded_scale: None,
+            blank: None,
+            page_scales: Vec::new(),
+            own_edit: None,
+            resized: Vec::new(),
             paths: None,
             reads: None,
             pending_read: None,
@@ -271,6 +326,9 @@ impl MeasureView {
     /// The document's scales were changed elsewhere: the scale fields show the one of the page in view again.
     pub(crate) fn scale_changed(&mut self) {
         self.seeded_page = None;
+        self.ratio_dirty = false;
+        self.calibration = None;
+        self.own_edit = Some(None);
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it
@@ -280,25 +338,16 @@ pub(crate) fn page_unit_of(picked: Option<PageUnit>, unit: &str, display: crate:
 }
 /// Drawing scales an architect's rule offers, as the N of 1:N.
 pub(crate) const RATIOS: [f64; 15] = [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 75.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 1250.0, 2500.0];
-/// "1:200", "1/200", "1 : 200" or a bare "200" (a comma works as the decimal mark), as the N of 1:N.
-/// `None` for anything else, for zero, negative or absurd values.
-pub(crate) fn parse_ratio(text: &str) -> Option<f64> {
-    let text = text.trim().replace(',', ".");
-    let n = match text.split_once([':', '/']) {
-        Some((one, n)) => n.trim().parse::<f64>().ok()? / one.trim().parse::<f64>().ok()?,
-        None => text.parse::<f64>().ok()?,
-    };
-    RATIO_RANGE.contains(&n).then_some(n)
-}
-/// The N of 1:N this panel accepts. The lower bound keeps the real distance (N / 1000 m) within the
-/// minimum of its field.
-const RATIO_RANGE: std::ops::RangeInclusive<f64> = 1e-3..=1e9;
 /// "1:200", or "1:2.5" for a ratio that isn't a whole number: the number as it is, so the field shows exactly what applies.
 pub(crate) fn format_ratio(n: f64) -> String {
     format!("1:{n}")
 }
 /// The N of 1:N the scale fields stand for, when they are a plain drawing scale (real distance in m or mm).
+/// Nothing where no scale is set and none has been entered.
 fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f64> {
+    if state.blank.as_ref() == Some(&scale_fields(state)) {
+        return None;
+    }
     let real_mm = match state.unit.trim() {
         "m" => state.real_distance * 1000.0,
         "mm" => state.real_distance,
@@ -322,7 +371,7 @@ fn drawn_ratio(state: &MeasureView, n: f64) -> f64 {
     if (clean - drawn).abs() <= 1e-9 * drawn { clean } else { drawn }
 }
 /// What the scale fields hold, to notice a hand edit.
-fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
+fn scale_fields(state: &MeasureView) -> Fields {
     (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit)
 }
 /// Fill the scale fields for 1:N: 1 mm on the page is N mm, shown in metres. Returns `false`, changing nothing, when `n` is not a usable ratio.
@@ -335,6 +384,7 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     state.drawing_points = 1.0;
     state.real_distance = n / 1000.0;
     state.ratio_text = format_ratio(drawn_ratio(state, n));
+    state.ratio_dirty = false;
     true
 }
 impl MeasureView {
@@ -550,10 +600,10 @@ impl<'a> MeasureTool<'a> {
 
     /// The live reading of the vertices with the pointer's point as the next one.
     fn refresh_reading(&mut self) {
-        if self.view.page.is_none() || self.view.points.is_empty() {
-            return;
-        }
+        let Some(page) = self.view.page.filter(|_| !self.view.points.is_empty()) else { return };
         let points = self.outline(self.vertices(true));
+        // The first corner on the page can still be to come, so the scale is looked up as the outline grows.
+        self.view.scale = scale_of(self.doc, page, &points, self.units).ok();
         // An angle or a circle reads nothing until it has its three points.
         if points.len() < self.tool.minimum() && !self.tool.closes() {
             self.view.reading = None;
@@ -588,11 +638,8 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.page = Some(page);
         }
         if self.view.points.is_empty() {
-            match self.doc.measurement_scale_or(page, point, self.units.per_point(), self.units.label()) {
-                Ok(scale) => {
-                    self.view.scale = Some(scale);
-                    self.view.error = None;
-                }
+            match scale_of(self.doc, page, &[point], self.units) {
+                Ok(_) => self.view.error = None,
                 Err(e) => {
                     self.view.error = Some(e);
                     return ToolAction::Done;
@@ -655,6 +702,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             ToolKey::Cancel => {
                 self.view.cancel();
+                self.view.calibration = None;
                 self.view.hover = None;
                 true
             }
@@ -742,6 +790,11 @@ fn rectangle(doc: &Document, page: usize, points: &[Point]) -> Option<Vec<Point>
     [[ax, ay], [bx, ay], [bx, by], [ax, by]].into_iter().map(|corner| doc.measurement_to_user(page, corner).ok()).collect()
 }
 
+/// The scale an outline through `points` measures with; true size in the chosen unit where the page has none.
+fn scale_of(doc: &Document, page: usize, points: &[Point], units: crate::units::Unit) -> Result<Scale, String> {
+    doc.measurement_scale_for_or(page, points, units.per_point(), units.label())
+}
+
 /// The depth and deduction the panel holds, as far as `kind` takes them.
 fn extras(state: &MeasureView, tool: Tool, kind: Kind) -> measure::Extras {
     // A part being cut out reads as what it takes away.
@@ -764,8 +817,13 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
-                state.drawing_points = measure::distance(a, b) / page_unit_of(state.page_unit, &state.unit, units).points();
-                state.calibration = Some(String::new());
+                state.calibration =
+                    Some(Line { page, paper: measure::distance(a, b), real: String::new(), unit: units.label().to_owned(), asked: false });
+                // What was typed before it has given way to it.
+                state.unread_number = false;
+                if state.ratio_dirty {
+                    sync_ratio_text(state, units);
+                }
             }
         }
         state.cancel();
@@ -775,41 +833,46 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &tool.minimum().to_string())]));
         return;
     }
-    if let Some(scale) = state.scale.clone() {
-        let kind = tool.kind();
-        let points = if tool.is_rectangle() { rectangle(doc, page, &state.points).unwrap_or_default() } else { state.points.clone() };
-        if tool.cuts() {
-            match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
-                Some((index, mut cutouts)) => {
-                    cutouts.push(points);
-                    state.cut_area = Some((page, index));
-                    *pending = Some(Edit::SetCutouts { page, index, cutouts });
-                }
-                None => state.error = Some(tl!("Draw it inside an area you have measured.").into()),
-            }
-            state.cancel();
+    let points = if tool.is_rectangle() { rectangle(doc, page, &state.points).unwrap_or_default() } else { state.points.clone() };
+    let scale = match scale_of(doc, page, &points, units) {
+        Ok(scale) => scale,
+        Err(e) => {
+            state.error = Some(e);
             return;
         }
-        let mut style = Style { color: state.color, width: state.width, ..Style::default() };
-        if kind == Kind::Count {
-            style.width = measure::COUNT_DOT;
+    };
+    let kind = tool.kind();
+    if tool.cuts() {
+        match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
+            Some((index, mut cutouts)) => {
+                cutouts.push(points);
+                state.cut_area = Some((page, index));
+                *pending = Some(Edit::SetCutouts { page, index, cutouts });
+            }
+            None => state.error = Some(tl!("Draw it inside an area you have measured.").into()),
         }
-        if kind.is_polygon() && state.fill {
-            style.fill = Some(state.color);
-            style.fill_opacity = Some(FILL_OPACITY);
-        }
-        *pending = Some(Edit::AddMeasurement(NewMeasurement {
-            page,
-            kind,
-            points,
-            scale,
-            style,
-            label: state.label.clone(),
-            author: author.into(),
-            extras: extras(state, tool, kind),
-        }));
         state.cancel();
+        return;
     }
+    let mut style = Style { color: state.color, width: state.width, ..Style::default() };
+    if kind == Kind::Count {
+        style.width = measure::COUNT_DOT;
+    }
+    if kind.is_polygon() && state.fill {
+        style.fill = Some(state.color);
+        style.fill_opacity = Some(FILL_OPACITY);
+    }
+    *pending = Some(Edit::AddMeasurement(NewMeasurement {
+        page,
+        kind,
+        points,
+        scale,
+        style,
+        label: state.label.clone(),
+        author: author.into(),
+        extras: extras(state, tool, kind),
+    }));
+    state.cancel();
 }
 
 /// Bring the saved measurements and their totals up to date after an edit.

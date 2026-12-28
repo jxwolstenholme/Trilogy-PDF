@@ -78,6 +78,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetMeasurementScale { .. }
         | Edit::RescaleMeasurements { .. }
         | Edit::SetCutouts { .. }
+        | Edit::SetAreaDetails { .. }
         | Edit::SetLayer { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
@@ -395,6 +396,8 @@ pub(crate) struct EditCtx {
     /// What became of the PDF/A and PDF/UA identification when the edit's applied redactions
     /// removed the catalog's XMP packet.
     pub(crate) redaction_identification: pdfcraft_redact::Identification,
+    /// What the edit did that should be said once it is kept.
+    pub(crate) notices: Vec<crate::EditNotice>,
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
@@ -456,6 +459,7 @@ impl EditCtx {
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
+            notices: Vec::new(),
             prepared: None,
             permissions: None,
         }
@@ -790,6 +794,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             measure::rescale(doc, *page, &cx.meta())?;
         }
         Edit::SetCutouts { page, index, cutouts } => measure::cutouts::set_cutouts(doc, *page, *index, cutouts, &cx.meta())?,
+        Edit::SetAreaDetails { items, change } => measure::details::set(doc, items, change, &cx.meta())?,
         Edit::OnLayer { layer, edit } => run_on_layer(doc, layer, edit, cx)?,
         Edit::SetLayer { items, layer } => items.iter().try_for_each(|(page, at)| pdfcraft_annot::set_layer(doc, *page, *at, layer.as_deref()))?,
         Edit::MeasurementGroup(g) => {
@@ -811,6 +816,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             if report.comments == 0 {
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
+            super::measured::pasted(doc, &report, cx)?;
             note_skipped(doc, &report);
             note_actions_dropped(doc, &report);
         }
@@ -1318,6 +1324,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     // as a PDF when it is not a data file. A file the PDF reader cannot open keeps
                     // the data importer's error.
                     let mut data = doc.clone();
+                    let measured = measure::carried::readable(doc);
                     match pdfcraft_xfdf::import(&mut data, bytes) {
                         Ok(report) => {
                             check_import_permission(cx.permissions.as_ref(), report.comments > 0, report.fields > 0 || !report.rejected.is_empty())?;
@@ -1327,6 +1334,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             if report.fields == 0 && report.comments == 0 && !report.rejected.is_empty() {
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
+                            super::measured::imported(&mut data, measured, &report, cx)?;
                             note_skipped(&mut data, &report);
                             note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);

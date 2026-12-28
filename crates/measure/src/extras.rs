@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::length::LengthUnit;
 use crate::{
-    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_at,
+    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_for,
 };
 
 const COUNT: &str = "Count";
@@ -278,8 +278,10 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if page.is_some_and(|p| p != m.page) || matches!(m.reading.kind, Kind::Angle | Kind::Count) {
             continue;
         }
-        let Some(at) = m.points.first() else { continue };
-        let scale = scale_at(doc, m.page, *at)?;
+        if m.points.is_empty() {
+            continue;
+        }
+        let scale = scale_for(doc, m.page, &m.points)?;
         if scale == m.scale {
             continue;
         }
@@ -291,18 +293,22 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if !d.contains(b"PCMeasureValue") && d.contains(b"AP") {
             continue;
         }
-        let mut extras = m.extras.clone();
-        // A depth stays the same length when the new scale counts in another unit.
-        if let Some(depth) = extras.depth {
-            let factor =
-                unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
-            extras.depth = Some(depth * factor);
-        }
-        let info = crate::reading_with(m.reading.kind, &m.points, &scale, &extras)?;
+        let (info, extras) = under(&m, &scale)?;
         restate(doc, (r, d), &info, &scale, &extras, meta)?;
         changed += 1;
     }
     Ok(changed)
+}
+
+/// What a measurement reads with `scale` in place of its own, and what else it is measured with then.
+pub(crate) fn under(m: &Measurement, scale: &Scale) -> Result<(Reading, Extras)> {
+    let mut extras = m.extras.clone();
+    // A depth stays the same length when the new scale counts in another unit.
+    if let Some(depth) = extras.depth {
+        let factor = unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
+        extras.depth = Some(depth * factor);
+    }
+    Ok((crate::reading_with(m.reading.kind, &m.points, scale, &extras)?, extras))
 }
 
 /// Whether an annotation is kept from being changed.

@@ -77,6 +77,10 @@ pub const MATCH_SPAN: f64 = 1000.0;
 /// still reads a radius or diameter through it: the one in `pdfcraft-measure`'s `circle::reading`.
 const CIRCLE_AXIS_TOLERANCE: f64 = 1e-9;
 
+/// Where a scale keeps how many times larger its page has been made in all, for
+/// `pdfcraft-measure`: without it a size on paper reads as a real scale once its page is resized.
+const RESIZED_KEY: &[u8] = b"PCPageScale";
+
 /// What became of a `/Measure` dictionary.
 pub(super) enum Measured {
     Geo,
@@ -102,6 +106,7 @@ pub(super) fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> 
     }
     // At its own size (a NoZoom annotation) the conversion factors stay.
     let keys: &[&[u8]] = if p.scale == 1.0 { &[] } else { &[b"X", b"Y"] };
+    let mut rescaled = false;
     for &key in keys {
         let factor = p.scale;
         let Some(arr) = measure.get(key).map(|o| doc.resolve(o)) else { continue };
@@ -120,12 +125,19 @@ pub(super) fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> 
             *slot = Object::Dict(format);
         }
         out.set(key.to_vec(), Object::Array(items));
-        changed = true;
+        (changed, rescaled) = (true, true);
         if key == b"X"
             && let Some(r) = measure.get(b"R").and_then(|r| doc.resolve(r).as_string().map(|t| t.to_text()))
             && let Some(r) = rescaled_ratio(&r, factor)
         {
             out.set(b"R".to_vec(), PdfString::text(&r));
+        }
+    }
+    if rescaled {
+        let before = measure.get(RESIZED_KEY).and_then(|o| number(doc, o)).filter(|f| *f > 0.0).unwrap_or(1.0);
+        let resized = before * p.scale;
+        if real(&resized) && resized > 0.0 {
+            out.set(RESIZED_KEY.to_vec(), Object::Real(resized));
         }
     }
     if changed { Measured::Changed(out) } else { Measured::Same }

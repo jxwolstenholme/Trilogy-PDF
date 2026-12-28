@@ -602,6 +602,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
             later.insert(r, (irt.as_ref(), parent_name));
         }
         report.comments += 1;
+        report.placed.push(r);
     }
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.

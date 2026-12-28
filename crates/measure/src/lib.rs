@@ -4,12 +4,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod angle;
+pub mod carried;
 pub mod circle;
 pub mod cutouts;
+pub mod details;
 mod extras;
 pub mod groups;
 pub mod length;
 pub mod number_format;
+pub mod schedule;
 pub mod snap;
 pub use extras::{COUNT_DOT, Extras, Total, rescale, totals, totals_csv};
 use number_format::{Formats, NumberFormat};
@@ -116,7 +119,13 @@ pub struct Scale {
     /// decimal scales with a decimal point, which `unit`, `area_unit` and `precision` describe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
+    /// How many times larger its page has been made since the scale was set, kept as
+    /// [`RESIZED_KEY`]: what tells a size on paper from a real scale once the page is resized.
+    #[serde(skip)]
+    pub resized: f64,
 }
+/// Written into `/Measure` by scaling pages, which rescales the factors (`pdfcraft-organize`).
+const RESIZED_KEY: &[u8] = b"PCPageScale";
 impl Default for Scale {
     fn default() -> Self {
         Self {
@@ -129,6 +138,7 @@ impl Default for Scale {
             precision: 2,
             ratio: "1 in = 1 in".into(),
             formats: None,
+            resized: 1.0,
         }
     }
 }
@@ -144,6 +154,7 @@ impl Scale {
             precision,
             ratio: format!("1 pt = {units_per_user_unit} {unit}"),
             formats: None,
+            resized: 1.0,
         };
         out.validate()?;
         Ok(out)
@@ -238,6 +249,9 @@ impl Scale {
         d.set(b"Type".to_vec(), Object::name("Measure"));
         d.set(b"Subtype".to_vec(), Object::name("RL"));
         d.set(b"R".to_vec(), PdfString::text(&self.ratio));
+        if self.resized != 1.0 {
+            d.set(RESIZED_KEY.to_vec(), Object::Real(self.resized));
+        }
         if let Some(f) = &self.formats {
             d.set(b"X".to_vec(), imported(&f.x, &self.unit, self.x));
             match &f.y {
@@ -314,7 +328,8 @@ impl Scale {
             })
             .unwrap_or(0);
         let formats = (!plain).then_some(Formats { x: xs, y: ys, cyx, distance: distances, area: areas });
-        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), formats };
+        let resized = d.get(RESIZED_KEY).and_then(|o| doc.resolve(o).as_f64()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
+        let out = Self { x, y, unit, distance_factor, area_factor, area_unit, precision, ratio: text(doc, d, b"R"), formats, resized };
         out.validate()?;
         Ok(out)
     }
@@ -637,6 +652,9 @@ pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
     pub extras: Extras,
+    /// What an area is for: its floor, use and basis.
+    #[serde(skip_serializing_if = "details::Details::is_empty")]
+    pub details: details::Details,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
 /// geometry). Its PDF data is left untouched.
@@ -674,6 +692,8 @@ fn retained(m: &Measurement) -> usize {
         m.author.len(),
         m.label.len(),
         m.layer.as_ref().map_or(0, String::len),
+        m.details.floor.len(),
+        m.details.usage.len(),
         s.unit.len(),
         s.area_unit.len(),
         s.ratio.len(),
@@ -712,8 +732,8 @@ fn read_measurement(
     index: usize,
     scales: &mut Scales,
 ) -> Result<Measurement> {
-    // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
-    // point when it is read, which a viewport added since can change.
+    // An angle saved without `/Measure` takes its decimal mark from the scale in force where it
+    // starts when it is read, which a viewport added since can change.
     let saved = if kind == Kind::Count {
         Some(Scale::default())
     } else if kind == Kind::Angle && !d.contains(b"Measure") {
@@ -724,7 +744,7 @@ fn read_measurement(
     let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
-        None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
+        None => scale_point(doc, p, &points).and_then(|at| scale_on(doc, p, at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let extras = Extras::read(doc, d, kind)?;
     let reading = reading_with(kind, &points, &scale, &extras)?;
@@ -739,6 +759,7 @@ fn read_measurement(
         reading,
         layer: pdfcraft_annot::layer_of(doc, d),
         extras,
+        details: details::Details::read(doc, d, kind),
     })
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
@@ -905,6 +926,36 @@ pub fn scale_set_at(doc: &Document, page_index: usize, at: Point) -> Result<Opti
     check_points(&[at])?;
     viewport_scale(doc, &page(doc, page_index)?, at)
 }
+/// The scale a measurement with corners `points` goes by: [`scale_at`] at the first of them that is
+/// on the page, or at the place on the page nearest to them when none is.
+pub fn scale_for(doc: &Document, page_index: usize, points: &[Point]) -> Result<Scale> {
+    scale_for_or(doc, page_index, points, 1.0 / 72.0, "in")
+}
+/// [`scale_for`], but outside every viewport the page measures true size, as [`scale_at_or`] has it.
+pub fn scale_for_or(doc: &Document, page_index: usize, points: &[Point], per_point: f64, unit: &str) -> Result<Scale> {
+    check_points(points)?;
+    let p = page(doc, page_index)?;
+    let at = scale_point(doc, &p, points).ok_or_else(|| invalid("a measurement needs points"))?;
+    scale_on(doc, &p, at, per_point, unit)
+}
+/// Where the scale of a measurement with corners `points` is looked up: the first corner on the page
+/// as it is shown. An outline can hang over its edge, where no scale is set; with every corner over
+/// it, the place on the page nearest to one of them.
+fn scale_point(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Option<Point> {
+    const EDGE: f64 = 0.01;
+    let shown = p.crop(doc);
+    // Just inside the edge: a scale set over the whole page can end a rounding error short of it.
+    let onto = |v: f64, low: f64, high: f64| {
+        let inset = ((high - low) / 2.0).min(EDGE);
+        v.max(low + inset).min(high - inset)
+    };
+    let nearest = |at: &Point| [onto(at[0], shown[0], shown[2]), onto(at[1], shown[1], shown[3])];
+    let page = [shown[0] - EDGE, shown[1] - EDGE, shown[2] + EDGE, shown[3] + EDGE];
+    if let Some(at) = points.iter().find(|at| within(&page, **at)) {
+        return Some(nearest(at));
+    }
+    points.iter().map(|at| (distance(*at, nearest(at)), nearest(at))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
+}
 /// [`scale_at_or`] on a page already found, so a listing walks the page tree once.
 fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     match viewport_scale(doc, p, at)? {
@@ -965,25 +1016,39 @@ fn viewport_scale(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> Result
         for viewport in arr.iter().rev().take(MAX_VIEWPORTS) {
             let o = doc.resolve(viewport);
             let Some(d) = o.as_dict() else { continue };
-            if let Some(bbox) = d.get(b"BBox") {
-                let o = doc.resolve(bbox);
-                let b: Option<Vec<f64>> = o.as_array().filter(|a| a.len() == 4).and_then(|a| {
-                    #[cfg(test)]
-                    VIEWPORT_NUMBERS_READ.with(|n| n.set(n.get() + a.len()));
-                    a.iter().map(|v| doc.resolve(v).as_f64()).collect()
-                });
-                if let Some(b) = b.filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()))
-                    && at[0] >= b[0].min(b[2])
-                    && at[0] <= b[0].max(b[2])
-                    && at[1] >= b[1].min(b[3])
-                    && at[1] <= b[1].max(b[3])
-                {
-                    return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?).map(Some);
-                }
+            if let Some(b) = viewport_box(doc, d)
+                && within(&b, at)
+            {
+                return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?).map(Some);
             }
         }
     }
     Ok(None)
+}
+/// The rectangle of a viewport, when it has one that reads.
+fn viewport_box(doc: &Document, viewport: &Dict) -> Option<[f64; 4]> {
+    let o = doc.resolve(viewport.get(b"BBox")?);
+    let a = o.as_array().filter(|a| a.len() == 4)?;
+    #[cfg(test)]
+    VIEWPORT_NUMBERS_READ.with(|n| n.set(n.get() + a.len()));
+    let b: Vec<f64> = a.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
+    <[f64; 4]>::try_from(b).ok().filter(|b| b.iter().all(|v| v.is_finite()))
+}
+fn within(b: &[f64; 4], at: Point) -> bool {
+    at[0] >= b[0].min(b[2]) && at[0] <= b[0].max(b[2]) && at[1] >= b[1].min(b[3]) && at[1] <= b[1].max(b[3])
+}
+/// A viewport's rectangle, and its scale where that reads.
+type Viewport = ([f64; 4], Option<Scale>);
+/// The viewports of `p`, the one that wins first, and their scales where they read: for asking about many points.
+fn viewports(doc: &Document, p: &pdfcraft_model::Page) -> Vec<Viewport> {
+    let Some(o) = p.dict.get(b"VP").map(|o| doc.resolve(o)) else { return Vec::new() };
+    let all = o.as_array().into_iter().flatten().rev().take(MAX_VIEWPORTS);
+    all.filter_map(|v| {
+        let v = doc.resolve(v);
+        let d = v.as_dict()?;
+        Some((viewport_box(doc, d)?, d.get(b"Measure").and_then(|m| Scale::read(doc, m).ok())))
+    })
+    .collect()
 }
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
@@ -1044,6 +1109,8 @@ pub fn csv(measurements: &[Measurement]) -> String {
 
 #[cfg(test)]
 mod extras_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tests;
 

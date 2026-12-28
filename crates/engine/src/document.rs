@@ -111,6 +111,8 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// Pasted or imported measurements that read differently now, were kept or have no figure.
+    Measurements(crate::Carried),
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -132,6 +134,7 @@ impl std::fmt::Display for EditNotice {
                 )
             }
             EditNotice::RedactionElsewhere(e) => elsewhere_text(e, f),
+            EditNotice::Measurements(c) => c.fmt(f),
             EditNotice::RedactionIdentification(id) => {
                 use pdfcraft_redact::Claim;
                 write!(f, "the document's XMP metadata held the redacted text and was removed")?;
@@ -408,6 +411,12 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// Every measured area in m² and sq ft, with the totals by basis, floor and use.
+    pub fn area_schedule(&self) -> Result<measure::schedule::Schedule, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        let hidden: Vec<_> = self.info.layers.iter().filter(|l| !l.visible).map(|l| pdfcraft_cos::ObjRef::new(l.id.0, l.id.1)).collect();
+        Ok(measure::schedule::schedule_hiding(&e.cos, &measure::list(&e.cos), &hidden))
+    }
     /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
     /// and leave on others, each with the existing scales the scaled pages could use instead.
     pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
@@ -429,6 +438,17 @@ impl Document {
     pub fn measurement_scale_or(&self, page: usize, at: measure::Point, per_point: f64, unit: &str) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at_or(&e.cos, page, at, per_point, unit).map_err(|e| e.to_string())
+    }
+    /// The scale a measurement with corners `points` goes by: that of its first corner on the page, or of the
+    /// place on the page nearest to them when none is on it. Without one it measures true size, in inches.
+    pub fn measurement_scale_for(&self, page: usize, points: &[measure::Point]) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for(&e.cos, page, points).map_err(|e| e.to_string())
+    }
+    /// [`Self::measurement_scale_for`], with the unit [`Self::measurement_scale_or`] takes.
+    pub fn measurement_scale_for_or(&self, page: usize, points: &[measure::Point], per_point: f64, unit: &str) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for_or(&e.cos, page, points, per_point, unit).map_err(|e| e.to_string())
     }
     /// The scale set on each page, taken at its middle; `None` for a page without one.
     pub fn measurement_page_scales(&self) -> Vec<Option<measure::Scale>> {

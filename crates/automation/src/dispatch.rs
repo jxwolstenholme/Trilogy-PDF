@@ -889,6 +889,9 @@ impl Automation {
             "measure_scale_apply" => self.scales_apply(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
             "measure_export" => self.measurement_export(&a)?,
+            "measure_details" => self.area_details(&a)?,
+            "measure_schedule" => self.area_schedule(&a)?,
+            "measure_schedule_export" => self.area_schedule_export(&a)?,
             "measure_groups" => self.measurement_groups(&a)?,
             "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
                 self.measurement_group_edit(&a, name)?

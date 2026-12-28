@@ -11,10 +11,12 @@ use crate::{
 };
 
 mod labels;
+mod measured;
 mod run;
 mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
+pub use measured::Carried;
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
@@ -186,6 +188,11 @@ pub enum Edit {
         page: usize,
         index: usize,
         cutouts: Vec<Vec<measure::Point>>,
+    },
+    /// Give the measured areas at `items`, as (page, index), a name, floor, use or basis.
+    SetAreaDetails {
+        items: Vec<(usize, usize)>,
+        change: measure::details::Change,
     },
     /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
     /// `layer` (made when the document has none of that name).

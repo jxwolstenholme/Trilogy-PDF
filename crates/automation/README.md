@@ -429,3 +429,14 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Area schedule
+
+`measure_details {doc, items: [{page: 1, index: 1}], name?, floor?, use?, basis?}` says what saved
+areas are for, one or several in one undoable step; what is not passed stays, and an empty text or
+`basis: "none"` takes it away. `measure_schedule {doc}` lists every measured area in m2 and sq ft
+with the totals by basis, floor and use and `net_to_gross` (null when it can't be given), and
+`measure_schedule_export {doc, out}` writes it as `.xlsx` or `.csv`. Areas without a scale have
+`status: "no_scale"` and no figure, and are counted in `no_scale` and kept out of the totals.
+`notes` says in words what is missing or needs checking. `comments_paste` puts a copied measurement
+under the scale of its new page, and `warnings` says when its figure changed.
