@@ -45,6 +45,11 @@ pub enum Note {
     ColumnAlone,
     /// A table may be part of the one before it, or its first row of the row before.
     InPieces,
+    /// Words close to a table look like its headings or the rest of its last row, and are in no
+    /// table.
+    WordsLeftOut,
+    /// The headings of a table stand again among its rows, so it may be two.
+    HeadingsAgain,
 }
 
 impl Note {
@@ -60,6 +65,8 @@ impl Note {
             Note::Marked => "figures_kept_as_text",
             Note::ColumnAlone => "column_alone",
             Note::InPieces => "may_be_one_table",
+            Note::WordsLeftOut => "words_left_out",
+            Note::HeadingsAgain => "may_be_two_tables",
         }
     }
 }
@@ -218,7 +225,13 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
     for (note, count) in [(Note::Crowded, Table::crowded as fn(&Table) -> usize), (Note::LeftOut, |t| t.left_out), (Note::Marked, Table::marked)] {
         found.notes.extend(found.tables.iter().filter(|t| count(t) > 0).map(|t| (t.page, note)));
     }
-    found.notes.extend(found.tables.iter().filter(|t| t.in_pieces).map(|t| (t.page, Note::InPieces)));
+    for (note, holds) in [
+        (Note::InPieces, (|t| t.in_pieces) as fn(&Table) -> bool),
+        (Note::WordsLeftOut, |t| t.words_left_out > 0),
+        (Note::HeadingsAgain, |t| t.headings_again),
+    ] {
+        found.notes.extend(found.tables.iter().filter(|t| holds(t)).map(|t| (t.page, note)));
+    }
     found.notes.dedup();
     progress(wanted.len());
     Ok(found)

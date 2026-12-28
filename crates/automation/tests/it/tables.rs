@@ -229,3 +229,36 @@ fn a_table_that_may_be_in_pieces_is_warned_of() {
     assert_eq!(listed["tables"].as_array().unwrap().len(), 2, "{listed}");
     assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("may be the rest of the one before it")), "{listed}");
 }
+
+#[test]
+fn words_left_out_and_headings_said_again_are_warned_of() {
+    let sheet = |rows: &[(&'static str, &'static str)]| -> Vec<(i32, i32, &'static str)> {
+        let at = (0..).map(|i| 760 - 16 * i);
+        at.zip(rows).flat_map(|(y, (a, b))| [(50, y, *a), (200, y, *b)]).filter(|(_, _, t)| !t.is_empty()).collect()
+    };
+    let warned = |name: &str, texts: &[(i32, i32, &str)], what: &str| {
+        let (mut a, _) = opened_page(name, texts);
+        let listed = call(&mut a, "doc_tables", json!({ "doc": 2 }));
+        assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains(what)), "{listed}");
+        listed
+    };
+    let again = [("Unit name", "Rent pa"), ("Shop", "5,000"), ("Store", "2,000"), ("Unit name", "Rent pa"), ("Yard", "1,000"), ("Kiosk", "900")];
+    // Two tables in one box.
+    let (mut a, _) = opened_page("again", &sheet(&again));
+    let boxed = json!([{ "page": 1, "rect": [40, 0, 400, 400] }]);
+    let listed = call(&mut a, "doc_tables", json!({ "doc": 2, "boxes": boxed }));
+    assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("it may be two tables")), "{listed}");
+    let cut = [
+        ("Unit name", "Rent pa"),
+        ("Partnership", ""),
+        ("incorporating", ""),
+        ("Kitchens and", ""),
+        ("Bathrooms of", ""),
+        ("Northern", ""),
+        ("Shop", "5,000"),
+        ("Store", "2,000"),
+        ("Yard", "1,000"),
+    ];
+    let listed = warned("cut", &sheet(&cut), "left out of it");
+    assert_eq!(listed["tables"][0]["word_lines_left_out"], 1, "{listed}");
+}

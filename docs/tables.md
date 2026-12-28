@@ -17,12 +17,14 @@ In the preview, numbers are set to the right. The window warns you, with the pag
 
 - **a cell holds two or more figures**, because the columns or rows could not be told apart. They stay as text;
 - **lines with figures close to a table were left out**. One may be a total;
-- **a figure has a footnote mark, a word or a name in its cell**, such as 125¹, £50 pa, or a rent that could not be told from the tenant's name beside it. It stays as text, so Excel doesn't add it up;
+- **a figure has a footnote mark, a word or a name in its cell**, such as 125¹, £50 pa, or a rent that could not be told from the tenant's name beside it. It stays as text, so Excel doesn't add it up. The same warning is given when a figure stands in the middle of a comment and may be another column's;
 - **a page has one column of figures alone**. It may be a column of the table on the page before that had no room there, so that table may have a column missing;
-- **a table may be the rest of the one before it**, because it has the same width or columns and no headings of its own. One sheet may then not hold every row. The same warning is given when a row of words alone at the top of a page was joined to the last row of the page before;
+- **a table may be the rest of the one before it**, because it has the same width or columns and no headings of its own. One sheet may then not hold every row. The same warning is given when a row of words alone at the top of a page was joined to the last row of the page before, and when a table at the top of a page may carry on the one before but was kept apart;
+- **words close to a table were left out**. They may be its headings, or the rest of a long name in its last row;
+- **a table has its headings again part of the way down**. It may be two tables, and adding up a column would then count both;
 - a page is a scan, is damaged, or has too much on it to read in full.
 
-No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, two short headings close together, such as Variance £ and Variance %, can be put in one cell, and a line of small capitals close under a row can be read as part of it.
+No warning is not a promise that all is well. Two columns of words that nearly touch can end up in one cell, a heading over three columns may be put over the middle one, two short headings close together, such as Variance £ and Variance %, can be put in one cell, and a line of small capitals close under a row can be read as part of it. Where a table has no line under each row, a long name can be left in two rows, with the figures beside one half of it, or the first lines of a comment in a row above its own.
 
 ## When a table isn't found, or isn't right
 
@@ -39,7 +41,7 @@ A box you have drawn shows the same lines.
 
 ## Tables over several pages
 
-A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. A total alone at the top of the next page is added to its table when it lines up. A row whose words go on over the page becomes one row; figures are never moved to another row. Tables under different titles, such as Building A and Building B, stay apart even when their headings are the same. Untick **Join tables that carry on over pages** to keep each page apart.
+A table that carries on over the next page with the same columns becomes one worksheet, and the repeated headings are left out. A total alone at the top of the next page is added to its table when it lines up. A row whose words go on over the page becomes one row; figures are never moved to another row. Tables under different titles, such as Building A and Building B, stay apart even when their headings are the same. Two tables under the same headings on one page get a worksheet each. Two on pages that follow one another, with the same headings and no title over the second on its own page, can't be told from one table that carries on: they are joined, so check where the second begins. Untick **Join tables that carry on over pages** to keep each page apart.
 
 ## What becomes a number
 

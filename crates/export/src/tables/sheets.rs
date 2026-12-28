@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::bands::is_no_figure;
 use super::value::{Dated, column, dated, is_figure};
 use super::{Table, has_figure};
 use crate::xlsx::{Cell, NumberFormat, Row, Sheet};
@@ -74,9 +75,21 @@ fn title(line: &str) -> String {
     if sentence || out.iter().all(|w| w.bytes().all(|b| b.is_ascii_digit())) { String::new() } else { out.join(" ") }
 }
 
+/// Whether the headings of `first` stand over `next` in a line that is not in it: the rest of a row
+/// cut by the end of the page before can be between.
+fn has_headings_over(first: &Table, next: &Table) -> bool {
+    let headings = first.rows.get(..first.headings).unwrap_or_default();
+    let row = headings.iter().rev().find(|r| r.iter().filter(|t| !t.is_empty()).nth(1).is_some());
+    let words = |r: &Vec<String>| r.iter().flat_map(|t| t.split_whitespace()).map(String::from).collect::<Vec<_>>();
+    row.map(words).is_some_and(|h| next.above.iter().any(|l| l.split_whitespace().eq(h.iter().map(String::as_str))))
+}
+
 /// Whether the line over `next` is a title that nothing above `first` says: Building B after
 /// Building A.
 fn other_title(first: &Table, next: &Table) -> bool {
+    if has_headings_over(first, next) {
+        return false;
+    }
     let titles = |t: &Table| t.above.iter().map(|l| title(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>();
     let known = titles(first);
     !known.is_empty() && titles(next).first().is_some_and(|t| !known.contains(t))
@@ -155,14 +168,35 @@ fn carries_on(first: &Table, last: &Table, next: &Table) -> Option<Rest> {
     (!own_heading && same_places(last, next)).then_some(Rest { repeated: 0, row: None })
 }
 
-/// Whether [`joined`] puts the first row of `next` in the last of `last`, the table before it,
-/// with nothing in the words to show that they are one: `Vacant` under a tenant can be a row.
+/// Whether `next` can be the rest of `last` though [`joined`] keeps them apart: on the next page,
+/// as wide or with the same columns, and no headings of its own.
+fn apart_unsurely(last: &Table, next: &Table) -> bool {
+    const SAME_END: f64 = 5.0;
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME_END;
+    let columns = last.columns.len() == next.columns.len() && same_places(last, next);
+    let ends = |t: &Table| t.columns.first().zip(t.columns.last()).map(|(a, b)| [a[0], b[1]]);
+    let width = ends(last).zip(ends(next)).is_some_and(|(a, b)| near(a[0], b[0]) && near(a[1], b[1]));
+    let first = next.rows.first().is_some_and(|r| has_figure(r));
+    next.page == last.page + 1 && first && (columns || width)
+}
+
+/// Whether what [`joined`] does with `next`, the first table of the page after `last`, may be
+/// wrong. It keeps apart what may be one table; or it puts the first row of `next` in the last of
+/// `last` with nothing in the words to show that they are one: `Vacant` under a tenant can be a
+/// row.
 pub fn joins_unsurely(last: &Table, next: &Table) -> bool {
     let end = last.rows.last().map_or(&[][..], Vec::as_slice);
-    carries_on(last, last, next)
-        .filter(|r| r.row.is_none())
-        .and_then(|r| next.rows.get(r.repeated))
-        .is_some_and(|row| goes_on(end, row) && !row.iter().zip(end).any(|(t, over)| !t.is_empty() && breaks_off(over, t)))
+    let on = carries_on(last, last, next);
+    let Some(on) = on else { return apart_unsurely(last, next) };
+    if on.row.is_some() {
+        return false;
+    }
+    // Words with no figure at the end of a page can be the start of the next one's first row.
+    let several = end.iter().filter(|t| !t.is_empty()).nth(1).is_some();
+    let begun = several && last.rows.len() > last.headings && !end.iter().any(|t| is_figure(t) || is_no_figure(t));
+    next.rows.get(on.repeated).is_some_and(|row| {
+        (begun && has_figure(row)) || goes_on(end, row) && !row.iter().zip(end).any(|(t, over)| !t.is_empty() && breaks_off(over, t))
+    })
 }
 
 /// `tables`, in page order, with the last table of a page joined to the first of the next page

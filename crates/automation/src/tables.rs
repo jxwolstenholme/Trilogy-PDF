@@ -164,6 +164,7 @@ fn about(at: usize, t: &Joined, found: &[Table]) -> Value {
         "repeated_heading_rows_dropped": t.repeated,
         "cells_with_two_figures": sum(Table::crowded),
         "figure_lines_left_out": sum(|t| t.left_out),
+        "word_lines_left_out": sum(|t| t.words_left_out),
         "figures_kept_as_text": sum(Table::marked),
     })
 }
@@ -184,7 +185,7 @@ fn warnings(found: &Found) -> Vec<String> {
             "has cells holding two or more figures, kept as text: columns or rows that could not be told apart. Give a box with columns to part them.",
         ),
         (Note::LeftOut, "has lines with figures close to a table that are in no table, such as a total: give a box round all of it to take them."),
-        (Note::Marked, "has figures with a footnote mark (125\u{b9}), a word (\u{a3}50 pa) or a name in the same cell, kept as text: Excel does not add them up."),
+        (Note::Marked, "has figures with a footnote mark (125\u{b9}), a word (\u{a3}50 pa), a name or other words that may be another column's in the same cell, kept as text: Excel does not add them up."),
         (
             Note::ColumnAlone,
             "has one column of figures and no table. It may be a column of the table on the page before that had no room there, so that table may have a column missing.",
@@ -192,6 +193,14 @@ fn warnings(found: &Found) -> Vec<String> {
         (
             Note::InPieces,
             "has a table that may be the rest of the one before it, or a first row that may not be part of the row it was joined to: check before adding up one sheet. Give a box round all of it to take it as one table.",
+        ),
+        (
+            Note::WordsLeftOut,
+            "has words close to a table that were left out of it, such as its headings or the rest of a name: check the table against the page. Give a box round all of it to take them.",
+        ),
+        (
+            Note::HeadingsAgain,
+            "has a table with its headings again part of the way down: it may be two tables, so check before adding up a column. Give a box round each to part them.",
         ),
     ]
     .into_iter()

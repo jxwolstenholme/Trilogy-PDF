@@ -5,7 +5,7 @@ use super::*;
 use crate::xlsx::{self, Cell};
 
 /// Rows of text at `pitch`, each column at its x: `l`eft, `r`ight or `c`entred there.
-fn set(d: &mut Draw, top: f64, pitch: f64, columns: &[(f64, char)], text: &[&[&str]]) {
+pub(super) fn set(d: &mut Draw, top: f64, pitch: f64, columns: &[(f64, char)], text: &[&[&str]]) {
     for (i, r) in text.iter().enumerate() {
         let y = top + pitch * i as f64;
         for (t, (x, how)) in r.iter().zip(columns) {

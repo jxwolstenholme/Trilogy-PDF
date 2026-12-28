@@ -237,6 +237,26 @@ fn words_joined_to_a_row_over_the_page_are_said_when_unsure() {
 }
 
 #[test]
+fn headings_again_and_words_left_out_are_said() {
+    let row = |a: &'static str, b: &'static str, c: &'static str| [(50.0, a), (150.0, b), (300.0, c)];
+    let notes = |rows: &[[(f64, &'static str); 3]]| {
+        let rows: Vec<Vec<(f64, &str)>> = rows.iter().map(|r| r.iter().filter(|(_, t)| !t.is_empty()).copied().collect()).collect();
+        all(&pdf(&[(A4, lines(700.0, &rows.iter().map(Vec::as_slice).collect::<Vec<_>>()))])).notes
+    };
+    let (shop, store) = (row("Shop", "Costa", "5,000"), row("Store", "Orion", "2,000"));
+    let (yard, flat) = (row("Yard", "Greggs", "4,000"), row("Flat", "Boots", "3,000"));
+    let headings = row("Unit", "Tenant", "Rent");
+    assert_eq!(notes(&[headings, shop, store, row("Unit", "Tenant", "Rents"), yard, flat]), [(0, Note::HeadingsAgain)]);
+    assert_eq!(notes(&[headings, shop, store, headings, yard, flat]), [], "each is a table");
+    // The rest of a name from the page before, between the headings and the rows.
+    let rest = ["Partnership", "incorporating", "Kitchens and", "Bathrooms of", "Northern"].map(|t| row(t, "", ""));
+    let mut cut = vec![headings];
+    cut.extend(rest);
+    cut.extend([shop, store, yard, flat]);
+    assert_eq!(notes(&cut), [(0, Note::WordsLeftOut)]);
+}
+
+#[test]
 fn a_damaged_page_is_not_called_a_scan() {
     let whole = pdf(&[(A4, rents(700.0, true)), (A4, "0 0 200 200 re f".into())]);
     // The first page's content is not in the file any more.

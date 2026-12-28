@@ -456,6 +456,20 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
                 "On these pages a table may be the rest of the one before it, or its first row may not belong to the row it was joined to: {pages}. Check them before you add up one sheet. To take a table as one, draw a box round all of it."
             ),
         ),
+        (
+            Tone::Warn,
+            on(Note::WordsLeftOut, false),
+            tl!(
+                "Words close to a table were left out on these pages: {pages}. They may be its headings or the rest of a name. Draw a box round all of the table to take them."
+            ),
+        ),
+        (
+            Tone::Warn,
+            on(Note::HeadingsAgain, false),
+            tl!(
+                "On these pages a table has its headings again part of the way down, so it may be two: {pages}. Check it before you add up a column. To part them, draw a box round each."
+            ),
+        ),
     ];
     said.into_iter()
         .filter(|(_, pages, _)| !pages.is_empty())

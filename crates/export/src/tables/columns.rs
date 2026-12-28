@@ -88,7 +88,75 @@ pub(super) fn gutters(lines: &[Vec<&Chunk>], h: f64, figures_only: bool) -> Gutt
         }
         out.at.push(x);
     }
+    let first = lines.iter().position(|l| has_figure(l)).unwrap_or(0);
+    let body: Vec<&Chunk> = lines.iter().skip(first).flatten().copied().collect();
+    let out = with_columns_between(out, &body, h);
     if out.at.len() >= MAX_COLUMNS { Gutters::default() } else { out }
+}
+
+/// `found` with the columns whose text is on no line of figures: comments of two lines beside a
+/// row's figures set half way down. `body` is all the pieces from the first figures on.
+fn with_columns_between(found: Gutters, body: &[&Chunk], h: f64) -> Gutters {
+    const LEAST: usize = 2;
+    const CLEAR: f64 = 0.25;
+    let mut out = Gutters { at: Vec::new(), rows: Vec::new() };
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.3 * h;
+    // The last place with text before, and whether a gutter is owed after it.
+    let mut before = f64::NEG_INFINITY;
+    let mut told = body.iter().map(|c| c.rect).collect::<Vec<Rect>>();
+    told.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    for k in 0..=found.rows.len() {
+        let own = found.rows.get(k).copied();
+        let after = match own {
+            Some(Some(t)) => t[0],
+            None => f64::INFINITY,
+            // A column whose place is not known: nothing is looked for beside it.
+            Some(None) => {
+                out.rows.push(None);
+                out.at.extend(found.at.get(k));
+                before = f64::INFINITY;
+                continue;
+            }
+        };
+        // The stretches the pieces wholly in the clear fill.
+        let from = told.partition_point(|r| r[0] < before + CLEAR * h);
+        let mut stretches: Vec<Vec<Rect>> = Vec::new();
+        for r in told.iter().skip(from).take_while(|r| r[0] < after).filter(|r| r[2] <= after - CLEAR * h) {
+            match stretches.last_mut().filter(|s| s.iter().map(|s| s[2]).fold(f64::NEG_INFINITY, f64::max) + CLEAR * h > r[0]) {
+                Some(s) => s.push(*r),
+                None => stretches.push(vec![*r]),
+            }
+        }
+        let in_line = |s: &Vec<Rect>| {
+            let edges: [fn(&Rect) -> f64; 3] = [|r| r[0], |r| r[2], |r| (r[0] + r[2]) / 2.0];
+            s.first()
+                .is_some_and(|_| edges.iter().any(|e| s.iter().take(SPAN_SAMPLE).any(|a| s.iter().filter(|b| near(e(a), e(b))).count() >= LEAST)))
+        };
+        let more: Vec<[f64; 2]> = stretches
+            .iter()
+            .filter(|s| in_line(s))
+            .map(|s| [s.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min), s.iter().map(|r| r[2]).fold(f64::NEG_INFINITY, f64::max)])
+            .collect();
+        // The gutter that was there goes, for one on each side of what is new.
+        if !more.is_empty() && out.at.len() == out.rows.len() {
+            out.at.pop();
+        }
+        for m in more {
+            if !out.rows.is_empty() {
+                out.at.push((before + m[0]) / 2.0);
+            }
+            out.rows.push(Some(m));
+            before = m[1];
+        }
+        let Some(t) = own else { break };
+        if !out.rows.is_empty() && out.at.len() < out.rows.len() {
+            out.at.push((before + after) / 2.0);
+        }
+        out.rows.push(t);
+        out.at.extend(found.at.get(k));
+        before = t.map_or(f64::INFINITY, |t| t[1]);
+    }
+    out
 }
 
 /// Adds to `cuts`, in order, those between two columns that reach over one another: a long name

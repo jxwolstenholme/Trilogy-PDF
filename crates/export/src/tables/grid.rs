@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::columns::{Column, Gutters, cut_headings, gutters, head, place};
-use super::value::{is_figure, is_sign, is_year};
+use super::spacing::{Level, rows_by_white};
+use super::value::{is_amount, is_date, is_figure, is_sign, is_year};
 use super::words::{Chunk, Line, RULE_TOL, Rect, Rule, Word, centre, chunks, text_lines, typical_height};
 
 /// The most cells the ruled lines of one table may make.
@@ -229,6 +230,8 @@ pub(super) struct Grid {
     pub rect: Rect,
     /// The cells, by row and column, where a figure stands apart from a text beside it.
     pub apart: Vec<[usize; 2]>,
+    /// The top and bottom of each row's text.
+    pub ys: Vec<[f64; 2]>,
 }
 
 /// The pieces of one region on one text line, and the columns they go in.
@@ -358,7 +361,10 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
                 if n < first_figures {
                     part.chunks = cut_headings(std::mem::take(&mut part.chunks), own, words, h);
                 }
-                head(&part.chunks, own, h, grouped)
+                // Under the figures, text that begins where a column's does and ends in it is no
+                // heading of a group.
+                let begins = |c: &Chunk| own.iter().filter_map(|o| o.rows).any(|t| (c.rect[0] - t[0]).abs() <= 0.1 * h && c.rect[2] <= t[1]);
+                head(&part.chunks, own, h, grouped && (n < first_figures || !part.chunks.iter().any(begins)))
             });
             part.columns = match heads {
                 Some(at) => at.into_iter().map(|i| i + first).collect(),
@@ -377,7 +383,7 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
         let drawn = |k: usize| frame.ys_drawn.get(k).copied().unwrap_or(false);
         let ruled = drawn(band) && drawn(band + 1);
         if own.len() > 1 && !(ruled && one_row(own, &columns, words, filled)) {
-            rows.extend(split_rows(own, &columns, words, h).into_iter().map(|r| (band, r.into_iter().map(|i| i + k).collect())));
+            rows.extend(rows_of(own, &columns, words, h).into_iter().map(|r| (band, r.into_iter().map(|i| i + k).collect())));
         } else {
             rows.push((band, (k..end).collect()));
         }
@@ -429,6 +435,22 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
             }
         }
     }
+    // A figure on a line of its own among the words of a cell's other lines is another column's.
+    for (r, (_, members)) in rows.iter().enumerate() {
+        apart.extend(among_words(&lines, members).into_iter().map(|c| [r, c]));
+    }
+    let ys: Vec<[f64; 2]> = rows
+        .iter()
+        .enumerate()
+        .filter(|(r, _)| cells.get(*r).is_some_and(|c| c.iter().any(|c| !c.is_empty())))
+        .map(|(_, (band, members))| {
+            let own = members.iter().filter_map(|&i| lines.get(i)).map(|l| [l.rect[1], l.rect[3]]);
+            own.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]).unwrap_or_else(|| {
+                let at = |k: usize| frame.ys.get(k).copied().unwrap_or(0.0);
+                [at(*band), at(band + 1)]
+            })
+        })
+        .collect();
     // Rows and columns with nothing in them go, so the rest move up.
     let row_of = |r: usize| cells.iter().take(r).filter(|r| r.iter().any(|c| !c.is_empty())).count();
     let apart: Vec<[usize; 2]> = apart.into_iter().map(|[r, c]| [row_of(r), c]).collect();
@@ -437,6 +459,7 @@ pub(super) fn build(words: &[Word], at: &[usize], frame: &Frame) -> Grid {
     let used: Vec<bool> = (0..columns.len()).map(|c| rows.iter().any(|r| r.get(c).is_some_and(|t| !t.is_empty()))).collect();
     let keep = |c: usize| used.get(c).copied().unwrap_or(false);
     Grid {
+        ys,
         apart: apart.into_iter().map(|[r, c]| [r, used.iter().take(c).filter(|u| **u).count()]).collect(),
         rows: rows.into_iter().map(|r| r.into_iter().enumerate().filter(|(c, _)| keep(*c)).map(|(_, t)| t).collect()).collect(),
         columns: columns.iter().enumerate().filter(|(c, _)| keep(*c)).map(|(_, c)| c.text.unwrap_or([c.from, c.to])).collect(),
@@ -464,6 +487,15 @@ fn stands_apart(line: &TextLine, words: &[Word]) -> impl Iterator<Item = usize> 
     out.into_iter()
 }
 
+/// The columns in which the text lines `members` of one row have an amount alone on a line, and
+/// words on others.
+fn among_words(lines: &[TextLine], members: &[usize]) -> BTreeSet<usize> {
+    let pieces = || members.iter().filter_map(|&i| lines.get(i).map(|l| (i, l))).flat_map(|(i, l)| l.pieces().map(move |(c, p)| (i, c, p)));
+    let words: Vec<(usize, usize)> = pieces().filter(|(_, _, p)| !is_figure(&p.text) && !is_sign(&p.text)).map(|(i, c, _)| (i, c)).collect();
+    let amounts = pieces().filter(|(_, _, p)| is_amount(&p.text) && !is_date(&p.text));
+    amounts.filter(|(i, c, _)| words.iter().any(|(k, w)| w == c && k != i)).map(|(_, c, _)| c).collect()
+}
+
 /// The columns in which line `own` has a figure and a text side by side though the figure is
 /// where other lines have a column of figures: the next column, which this line has nothing in,
 /// or one in the same cells, told by where figures of different lengths end.
@@ -488,10 +520,21 @@ fn in_line_with(lines: &[TextLine], own: usize, words: &[Word]) -> Vec<usize> {
         let lefts: Vec<f64> = others().filter_map(one).collect();
         lefts.len() >= 2 && lefts.iter().any(|x| (x - w.rect[0]).abs() > 4.0 * tol)
     };
+    // Figures that begin at one place after different words.
+    let begins_with = |column: usize, w: &Word| {
+        let tol = 0.06 * w.height();
+        let own_words =
+            |l: &TextLine| -> Vec<&Word> { l.pieces().filter(|(c, _)| *c == column).flat_map(|(_, p)| &p.words).filter_map(word).collect() };
+        let before = |words: &[&Word]| words.iter().take_while(|v| v.rect[0] < w.rect[0] - tol).map(|v| v.text.clone()).collect::<Vec<_>>();
+        let own = before(&own_words(line));
+        let begins = |words: &[&Word]| words.iter().any(|v| is_figure(&v.text) && (v.rect[0] - w.rect[0]).abs() <= tol);
+        let found: Vec<Vec<String>> = others().map(own_words).filter(|v| begins(v)).map(|v| before(&v)).collect();
+        !own.is_empty() && is_amount(&w.text) && found.len() >= 2 && found.iter().any(|f| *f != own)
+    };
     let mixed = |p: &Chunk| p.words.iter().filter_map(word).any(|w| !is_figure(&w.text) && !is_sign(&w.text));
     let found = line.pieces().filter(|(_, p)| mixed(p)).filter(|(c, p)| {
         let mut figures = p.words.iter().filter_map(word).filter(|w| is_figure(&w.text));
-        figures.any(|w| next_has(*c, w) || ends_with(*c, w))
+        figures.any(|w| next_has(*c, w) || ends_with(*c, w) || begins_with(*c, w))
     });
     found.map(|(c, _)| c).collect()
 }
@@ -553,10 +596,15 @@ fn cut_at_columns(chunk: Chunk, words: &[Word], columns: &[Column], given: bool)
 
 /// Whether the text of a line is too long for the next line's first word to have gone on it.
 fn wrapped(above: &Chunk, below: &Chunk, column: &Column, words: &[Word]) -> bool {
+    wrapped_by(above, below, column, words, 0.05)
+}
+
+/// As [`wrapped`], with the word too long by at least `more` letter heights.
+fn wrapped_by(above: &Chunk, below: &Chunk, column: &Column, words: &[Word], more: f64) -> bool {
     let Some(first) = below.words.first().and_then(|&i| words.get(i)) else { return false };
     let space = 0.25 * first.height();
     let right = column.text.map_or(column.to, |t| t[1]);
-    above.rect[2] + space + (first.rect[2] - first.rect[0]) > right + 0.05 * first.height()
+    above.rect[2] + space + (first.rect[2] - first.rect[0]) > right + more * first.height()
 }
 
 /// Whether `below`, which could be a cell of its own, reads as the rest of `above`: that one all
@@ -608,6 +656,20 @@ fn one_row(lines: &[TextLine], columns: &[Column], words: &[Word], bands: usize)
         }
     }
     full * 5 >= pairs * 3
+}
+
+/// The rows of `lines`, where no ruled lines say: by the white between them from the first figures
+/// on, when that tells, and by what the lines hold.
+fn rows_of(lines: &[TextLine], columns: &[Column], words: &[Word], h: f64) -> Vec<Vec<usize>> {
+    /// How much wider than usual a font's space can be, in letter heights.
+    const WIDE_SPACE: f64 = 0.15;
+    let rows = split_rows(lines, columns, words, h);
+    let levels: Vec<Level> = lines.iter().map(|l| Level { rect: l.rect, pieces: l.pieces().collect() }).collect();
+    let wraps = |c: usize, a: &Chunk, b: &Chunk| columns.get(c).is_some_and(|col| wrapped_by(a, b, col, words, -WIDE_SPACE));
+    let Some(body) = rows_by_white(&levels, h, wraps) else { return rows };
+    let first = body.first().and_then(|r| r.first()).copied().unwrap_or(0);
+    let above = rows.into_iter().map(|r| r.into_iter().filter(|i| *i < first).collect::<Vec<_>>()).filter(|r| !r.is_empty());
+    above.chain(body).collect()
 }
 
 /// Which text lines (indices into `lines`) make each row, where no ruled lines say.

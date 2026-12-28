@@ -290,6 +290,41 @@ fn figures_left_out_of_a_table_are_said() {
 }
 
 #[test]
+fn words_left_out_and_headings_said_again_are_said() {
+    let said = |rows: &'static [[&'static str; 3]], what: &str| {
+        let mut s = Shell::open(schedule(&[rows]));
+        assert!(s.h.execute("export.xlsx"));
+        s.settle();
+        assert!(s.has(what), "{what}");
+    };
+    said(
+        &[
+            ["Unit", "Tenant", "Rent"],
+            ["Partnership", "", ""],
+            ["incorporating", "", ""],
+            ["Kitchens and", "", ""],
+            ["Bathrooms of", "", ""],
+            ["Northern", "", ""],
+            ["Shop", "Costa", "£31,250"],
+            ["Store", "Orion", "£9,500"],
+            ["Yard", "Greggs", "£1,200"],
+        ],
+        "Words close to a table were left out on these pages: 1",
+    );
+    said(
+        &[
+            ["Unit", "Tenant", "Rent"],
+            ["Shop", "Costa", "£31,250"],
+            ["Store", "Orion", "£9,500"],
+            ["Unit", "Tenant", "Rents"],
+            ["Yard", "Greggs", "£1,200"],
+            ["Kiosk", "Boots", "£900"],
+        ],
+        "so it may be two: 1",
+    );
+}
+
+#[test]
 fn a_row_joined_over_the_page_without_being_sure_is_said() {
     let one: &[[&str; 3]] = &[["Unit", "Tenant", "Rent"], ["Shop", "Costa", "£31,250"], ["Store", "Orion", "£9,500"]];
     let two: &[[&str; 3]] = &[["", "Vacant", ""], ["Yard", "Greggs", "£1,200"], ["Kiosk", "Boots", "£900"]];

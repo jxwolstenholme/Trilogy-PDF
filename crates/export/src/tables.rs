@@ -10,7 +10,11 @@ mod aligned;
 mod bands;
 mod columns;
 mod grid;
+mod parted;
+#[cfg(test)]
+mod parting_tests;
 mod sheets;
+mod spacing;
 mod value;
 mod words;
 
@@ -74,6 +78,11 @@ pub struct Table {
     /// its own, so the two may be one table; or its first row may not be the rest of the last
     /// one on the page before, which it joins: see [`joins_unsurely`].
     pub in_pieces: bool,
+    /// Lines of words close to it that are in no table, though they look like its own: headings
+    /// over its columns where it has none, or the rest of its last row.
+    pub words_left_out: usize,
+    /// Its headings stand again among its rows: it may be two tables.
+    pub headings_again: bool,
 }
 
 impl Table {
@@ -181,13 +190,13 @@ pub fn find(page: usize, input: &PageInput) -> PageTables {
             continue;
         }
         claim(&mut used, &at);
-        grids.push(grid);
+        grids.extend(parted::at_headings(grid));
     }
 
     let rest: Vec<usize> = (0..words.len()).filter(|i| !used.get(*i).copied().unwrap_or(true)).collect();
     for (at, grid) in spaced(&words, &rest) {
         claim(&mut used, &at);
-        grids.push(grid);
+        grids.extend(parted::at_headings(grid));
     }
     grids.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
     let partly_read = lines.too_many || !complete || grids.len() > MAX_TABLES;
@@ -263,6 +272,45 @@ fn tell_pieces(turn: Turn, tables: &mut [Table]) {
     }
 }
 
+/// Whether one of `over`, the lines above a table `rect`, has a text over each of most of its
+/// `columns`, with nothing but lines of text close under one another from there to the table.
+fn has_words_over(words: &[Word], over: &[Line], rect: &Rect, columns: &[[f64; 2]]) -> bool {
+    /// How far apart the lines are at most, in letter heights.
+    const CLOSE: f64 = 2.0;
+    /// How many lines a row cut by the end of the page before can have between.
+    const MOST: usize = 12;
+    let mut top = rect[1];
+    for l in over.iter().rev().filter(|l| l.rect[0] < rect[2] && rect[0] < l.rect[2]).take(MOST) {
+        if top - l.rect[3] > CLOSE * (l.rect[3] - l.rect[1]) {
+            return false;
+        }
+        top = l.rect[1];
+        let pieces = chunks(words, &l.words, |_, _| false);
+        let over = |c: &&[f64; 2]| pieces.iter().any(|p| p.rect[0] < c[1] && c[0] < p.rect[2] && !value::is_figure(&p.text));
+        if pieces.len() > 1 && columns.iter().filter(over).count() * 2 > columns.len() {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many of `under`, the lines from a table `rect` on, are set as close under it as the lines
+/// of one text, each in one of its `columns` and from where that begins.
+fn words_under(under: &[Line], rect: &Rect, columns: &[[f64; 2]]) -> usize {
+    const CLOSE: f64 = 0.35;
+    let mut foot = rect[3];
+    let below = under.iter().filter(|l| l.rect[1] < rect[3] + 40.0 * (l.rect[3] - l.rect[1]) && centre(&l.rect)[1] > rect[3]);
+    below
+        .take_while(|l| {
+            let h = l.rect[3] - l.rect[1];
+            let own = columns.iter().any(|c| (c[0] - l.rect[0]).abs() <= 0.1 * h && l.rect[2] <= c[1] + h);
+            let close = l.rect[1] - foot <= CLOSE * h;
+            foot = l.rect[3];
+            own && close
+        })
+        .count()
+}
+
 /// Tells each table the lines of text above it and how many lines with figures near it are in
 /// no table. Gives the lines with figures above all the tables.
 fn beside_tables(words: &[Word], rest: &[Line], turn: Turn, tables: &mut [Table]) -> Vec<LooseLine> {
@@ -277,6 +325,11 @@ fn beside_tables(words: &[Word], rest: &[Line], turn: Turn, tables: &mut [Table]
     for (t, b) in tables.iter_mut().zip(&boxes) {
         let end = rest.partition_point(|l| centre(&l.rect)[1] < b[1]);
         t.above = rest.get(..end).unwrap_or_default().iter().rev().take(ABOVE).map(text).collect();
+        // A single text at the top can be the rest of a name, not a heading of the columns.
+        let of_columns = |r: &&Vec<String>| has_figure(r) || r.iter().filter(|c| !c.is_empty()).nth(1).is_some();
+        let first = t.rows.iter().find(of_columns).is_some_and(|r| has_figure(r));
+        t.words_left_out = usize::from(first && has_words_over(words, rest.get(..end).unwrap_or_default(), b, &t.columns))
+            + words_under(rest.get(end..).unwrap_or_default(), b, &t.columns);
     }
     let mut top = Vec::new();
     for l in rest {
@@ -423,6 +476,7 @@ fn table(page: usize, turn: Turn, grid: Grid) -> Table {
         page,
         rect: turn.onto_page(&grid.rect),
         headings: headings(&grid.rows),
+        headings_again: parted::has_headings_again(&grid.rows),
         columns: grid.columns,
         parts,
         sideways: turn.sideways(),
@@ -676,7 +730,9 @@ fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize
     let h = typical_height(words, &at);
     let mut best = (at, grid);
     let mut area = lines.rect;
-    let mut longer = |above: bool| -> bool {
+    // A line with a piece in several columns is a row; under one, with `rest`, a single text is
+    // the rest of a cell of it.
+    let mut longer = |above: bool, rest: bool| -> bool {
         let far = SET_APART * h + h;
         let near = if above { [area[0] - h, area[1] - far, area[2] + h, area[1]] } else { [area[0] - h, area[3], area[2] + h, area[3] + far] };
         let outside: Vec<usize> = index.within(words, &near).into_iter().filter(|i| !best.0.contains(i)).collect();
@@ -692,8 +748,8 @@ fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize
             .filter_map(|&i| words.get(i))
             .all(|w| w.rect[2] < area[0] - 3.0 * h || w.rect[0] > area[2] + 3.0 * h);
         let fitting = || fits(&pieces.iter().map(|p| (&p.rect, p.text.as_str())).collect::<Vec<_>>(), &best.1.columns, h).is_some();
-        let near = gap <= h || (!above && gap <= SET_APART * h && fitting());
-        if !near || pieces.len() < 2 || pieces.len() > best.1.columns.len() || !apart {
+        let near = if rest { gap <= 0.5 * h } else { gap <= h || (!above && gap <= SET_APART * h && fitting()) };
+        if !near || (pieces.len() < 2) != rest || pieces.len() > best.1.columns.len() || !apart {
             return false;
         }
         let wider = join(&area, &line.rect);
@@ -703,19 +759,21 @@ fn with_lines_beside(words: &[Word], index: &Index, lines: &Lines, at: Vec<usize
         at.sort_unstable();
         let grid = build(words, &at, &frame);
         let first = if above { grid.rows.first() } else { grid.rows.last() };
-        let one_each = first.is_some_and(|r| r.iter().filter(|t| !t.is_empty()).count() == pieces.len());
-        let good = grid.columns.len() == best.1.columns.len() && grid.rows.len() == best.1.rows.len() + 1 && one_each;
+        let cells = first.map_or(0, |r| r.iter().filter(|t| !t.is_empty()).count());
+        // Two headings with no more than a space between are one piece, and two cells.
+        let one_each = cells == pieces.len() || (above && cells > pieces.len());
+        let rows = best.1.rows.len() + usize::from(!rest);
+        let good = grid.columns.len() == best.1.columns.len() && grid.rows.len() == rows && (one_each || rest);
         if good {
             best = (at, grid);
             area = wider;
         }
         good
     };
-    let above = (0..MOST_ABOVE).take_while(|_| longer(true)).count();
-    for _ in 0..MOST_BELOW {
-        if !longer(false) {
-            break;
-        }
+    let above = (0..MOST_ABOVE).take_while(|_| longer(true, false)).count();
+    let below = (0..MOST_BELOW).take_while(|_| longer(false, false)).count();
+    if below > 0 {
+        let _ = (0..MOST_BELOW).take_while(|_| longer(false, true)).count();
     }
     with_headings_stacked(words, index, lines, best, above)
 }
@@ -766,6 +824,8 @@ fn with_headings_stacked(words: &[Word], index: &Index, lines: &Lines, (mut at, 
         (0..whole.columns.len()).map(|c| heads.iter().filter_map(|r| r.get(c)).filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" "));
     let one = one.collect();
     whole.rows.insert(0, one);
+    let top = whole.ys.drain(..more.min(whole.ys.len())).reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+    whole.ys.splice(..0, top);
     whole.apart = whole.apart.iter().filter(|[r, _]| *r >= more).map(|[r, c]| [r + 1 - more, *c]).collect();
     (at, whole)
 }
@@ -785,11 +845,15 @@ fn spaced(words: &[Word], at: &[usize]) -> Vec<(Vec<usize>, Grid)> {
             continue;
         }
         // Lines close to one another, with at most a few single texts among the split ones.
-        let (mut last, mut j) = (i, i);
-        while j + 1 < lines.len() && gap(j) <= 2.0 * h && j + 1 - last <= 4 {
+        // One beside the text above it, not under it, is no more of them.
+        let (mut last, mut j, mut single) = (i, i, 0);
+        while j + 1 < lines.len() && gap(j) <= 2.0 * h && single < 4 {
+            let under = gap(j) > -0.25 * h;
             j += 1;
             if is_split(j) {
-                last = j;
+                (last, single) = (j, 0);
+            } else {
+                single += usize::from(under);
             }
         }
         let from = out.last().map_or(0, |(_, r)| r.end);
@@ -929,12 +993,12 @@ fn side_by_side(words: &[Word], at: &[usize], grid: &Grid) -> Option<[(Vec<usize
     (a.1.rows.len() != b.1.rows.len()).then_some([a, b])
 }
 
-/// The box of line `i` when it is a single text close to line `beside` of a table and not
-/// further left.
-fn single_beside(words: &[Word], lines: &[Line], i: usize, beside: usize) -> Option<Rect> {
+/// The box of line `i` when it is a single text close to line `beside` of the table `grid` and
+/// not further left.
+fn single_beside(words: &[Word], lines: &[Line], i: usize, beside: usize, grid: &Grid) -> Option<Rect> {
     let (l, b) = (lines.get(i)?, lines.get(beside)?);
     let gap = if i < beside { b.rect[1] - l.rect[3] } else { l.rect[1] - b.rect[3] };
-    let close = gap <= 1.5 * (l.rect[3] - l.rect[1]) && l.rect[0] >= grid_left(b, l);
+    let close = gap <= 1.5 * (l.rect[3] - l.rect[1]) && l.rect[0] >= grid_left(b, l, grid);
     (close && chunks(words, &l.words, |_, _| false).len() == 1).then_some(l.rect)
 }
 
@@ -947,7 +1011,7 @@ fn stands_over(grid: &Grid, r: &Rect) -> bool {
 /// are a total with no name.
 fn with_single_below(words: &[Word], lines: &[Line], mut grid: Grid, mut run: std::ops::Range<usize>) -> Found {
     while run.end < lines.len() {
-        let Some(rect) = single_beside(words, lines, run.end, run.end - 1) else { break };
+        let Some(rect) = single_beside(words, lines, run.end, run.end - 1, &grid) else { break };
         let longer = run.start..run.end + 1;
         let next = read(words, lines, &longer)
             .filter(|g| g.columns.len() == grid.columns.len() && (stands_over(&grid, &rect) || g.rows.len() == grid.rows.len()));
@@ -969,7 +1033,7 @@ fn look(words: &[Word], lines: &[Line], run: std::ops::Range<usize>, from: usize
         (grid, run) = with_single_below(words, lines, grid, run);
         // So is a single text just above that carries on into a cell or stands over columns.
         while run.start > from {
-            let Some(rect) = single_beside(words, lines, run.start - 1, run.start) else { break };
+            let Some(rect) = single_beside(words, lines, run.start - 1, run.start, &grid) else { break };
             let longer = run.start - 1..run.end;
             match read(&longer).filter(|g| g.columns.len() == grid.columns.len() && (stands_over(&grid, &rect) || g.rows.len() == grid.rows.len())) {
                 Some(g) => (run, grid) = (longer, g),
@@ -1012,7 +1076,8 @@ fn look(words: &[Word], lines: &[Line], run: std::ops::Range<usize>, from: usize
     }
 }
 
-/// The left end a line may have to belong with the table line beside it.
-fn grid_left(beside: &Line, line: &Line) -> f64 {
-    beside.rect[0] - 0.5 * (line.rect[3] - line.rect[1])
+/// The left end a line may have to belong with the line beside it of the table `grid`.
+fn grid_left(beside: &Line, line: &Line, grid: &Grid) -> f64 {
+    let first = grid.columns.first().map_or(f64::INFINITY, |c| c[0]);
+    beside.rect[0].min(first) - 0.5 * (line.rect[3] - line.rect[1])
 }
