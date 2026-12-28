@@ -373,3 +373,47 @@ fn a_row_of_words_over_the_figures_is_not_taken_for_headings() {
     assert!(pieces(&headed, &[&[offered], LATER].concat()));
     assert!(!pieces(&headed, &[&[&["Shops", "Rent", "Area"][..]], LATER].concat()));
 }
+
+#[test]
+fn a_title_between_two_tables_goes_with_the_second() {
+    // No line parts the title from the row above it: only the white does.
+    for title in ["Building B", "Riverside House"] {
+        let d = two_on_a_page(&[title], HEADINGS);
+        let t = find(0, &d.page).tables;
+        assert!(t[0].rows.iter().flatten().all(|c| !c.contains(title)), "{title} {t:#?}");
+        assert!(t[1].rows[0].iter().any(|c| c == title), "{title} {t:#?}");
+    }
+    // Set close over the headings, it is no part of one of them.
+    let mut d = Draw::default();
+    set(&mut d, 50.0, 14.0, PLACES, &[&[HEADINGS], FIRST].concat());
+    d.text(50.0, 112.0, 10.0, "Riverside House");
+    set(&mut d, 124.0, 14.0, PLACES, &[&[HEADINGS], LATER].concat());
+    let t = find(0, &d.page).tables;
+    assert_eq!(t.len(), 2, "{t:#?}");
+    assert_eq!(t[0].rows, rows(&[&[HEADINGS], FIRST].concat()));
+    assert!(t[1].rows.contains(&rows(&[HEADINGS])[0]), "{t:#?}");
+}
+
+#[test]
+fn the_end_of_the_first_table_stays_with_it_when_a_title_follows() {
+    // Under the last row a note of its own, then the title after more white: with no lines, and
+    // in boxes.
+    for boxed in [false, true] {
+        let mut d = Draw::default();
+        let first = [&[HEADINGS], FIRST].concat();
+        let second = [&[HEADINGS], LATER].concat();
+        set(&mut d, 50.0, 14.0, PLACES, &first);
+        d.text(50.0, 106.0, 10.0, "Net of VAT");
+        d.text(50.0, 126.0, 10.0, "Building B");
+        set(&mut d, 140.0, 14.0, PLACES, &second);
+        if boxed {
+            let ys = (0..=4).map(|i| 47.0 + 14.0 * f64::from(i)).chain([118.0]).chain((0..=4).map(|i| 137.0 + 14.0 * f64::from(i)));
+            d.grid(&[48.0, 140.0, 230.0, 305.0], &ys.collect::<Vec<_>>());
+        }
+        let t = find(0, &d.page).tables;
+        let holds = |t: &Table, what: &str| t.rows.iter().flatten().any(|c| c.contains(what));
+        assert_eq!(t.len(), 2, "{boxed} {t:#?}");
+        assert!(!holds(&t[0], "Building B") && !holds(&t[1], "Net of VAT"), "{boxed} {t:#?}");
+        assert!(holds(&t[1], "Building B") || t[1].above.first().is_some_and(|l| l == "Building B"), "{boxed} {t:#?}");
+    }
+}
