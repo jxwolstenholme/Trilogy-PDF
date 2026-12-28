@@ -553,7 +553,7 @@ fn nums(v: impl IntoIterator<Item = f64>) -> Object {
 fn page(doc: &Document, index: usize) -> Result<pdfcraft_model::Page> {
     #[cfg(test)]
     PAGE_LOOKUPS.with(|n| n.set(n.get() + 1));
-    pdfcraft_model::pages(doc).get(index).cloned().ok_or_else(|| invalid("measurement page does not exist"))
+    pdfcraft_model::page_at(doc, index).ok_or_else(|| invalid("measurement page does not exist"))
 }
 fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dict)> {
     let p = page(doc, page_index)?;
@@ -969,6 +969,39 @@ pub fn page_scales(doc: &Document) -> Vec<Option<Scale>> {
             let (w, h) = p.display_size(doc);
             let (x, y) = pdfcraft_content::Matrix(p.view_matrix(doc)).apply(w * 0.5, h * 0.5);
             viewport_scale(doc, p, [x, y]).ok().flatten()
+        })
+        .collect()
+}
+/// A scale set on a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportScale {
+    /// `None` when it can't be read.
+    pub scale: Option<Scale>,
+    /// Whether it is for a part of the page and not all of it.
+    pub part: bool,
+}
+/// The scales set on each page, in drawing order.
+pub fn viewport_scales(doc: &Document) -> Vec<Vec<ViewportScale>> {
+    let scale = |page: [f64; 4], viewport: &Object| {
+        let o = doc.resolve(viewport);
+        let d = o.as_dict()?;
+        let bbox = d.get(b"BBox").map(|b| doc.resolve(b));
+        let b: Option<Vec<f64>> = bbox.as_ref().and_then(|b| b.as_array()).and_then(|a| a.iter().take(4).map(|v| doc.resolve(v).as_f64()).collect());
+        // A hundredth of the page is rounding, not a part left out.
+        let edge = 0.01 * (page[2] - page[0]).max(page[3] - page[1]);
+        let whole = b.is_some_and(|b| {
+            let [x0, y0, x1, y1] = b.as_slice() else { return false };
+            x0.min(*x1) <= page[0] + edge && y0.min(*y1) <= page[1] + edge && x0.max(*x1) >= page[2] - edge && y0.max(*y1) >= page[3] - edge
+        });
+        Some(ViewportScale { scale: Scale::read(doc, d.get(b"Measure")?).ok(), part: !whole })
+    };
+    pdfcraft_model::pages(doc)
+        .iter()
+        .map(|p| {
+            let list = p.dict.get(b"VP").map(|o| doc.resolve(o));
+            let list = list.as_ref().and_then(|o| o.as_array()).map(Vec::as_slice).unwrap_or_default();
+            let page = p.crop(doc);
+            list.iter().take(MAX_VIEWPORTS).filter_map(|v| scale(page, v)).collect()
         })
         .collect()
 }

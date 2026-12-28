@@ -749,6 +749,8 @@ pub enum Edit {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
+    /// Merge marked-up copies of the document into it: [`Session::merge_markups`](crate::Session::merge_markups).
+    MergeMarkups(crate::merge::MergeRequest),
     /// Paste copied comments (XFDF from [`Session::export_comments`]) onto `page` as new
     /// comments: copies under names of their own, so nothing is replaced and pasting twice
     /// gives two sets; replies keep their copied parent.

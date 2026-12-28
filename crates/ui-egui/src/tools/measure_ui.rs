@@ -19,7 +19,7 @@ mod panel;
 mod schedule;
 mod whole_text;
 pub(crate) use carried::message as carried_message;
-pub(crate) use panel::{command, layer_field, panel};
+pub(crate) use panel::{command, layer_field, panel, scale_name};
 pub(crate) use schedule::pass as schedule_pass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +273,12 @@ impl Default for MeasureView {
             listing: None,
             hover: None,
         }
+    }
+}
+impl MeasureView {
+    /// The document's scales were changed elsewhere: the scale fields show the one of the page in view again.
+    pub(crate) fn scale_changed(&mut self) {
+        self.seeded_page = None;
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it

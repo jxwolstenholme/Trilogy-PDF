@@ -77,6 +77,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.page_boxes_pass(ctx);
     app.page_scale_pass(ctx);
     app.page_scale_shared_pass(ctx);
+    app.scale_suggest_pass(ctx);
     app.protect_pass(ctx);
     app.pdfa_pass(ctx);
     app.word_count_pass(ctx);
@@ -116,6 +117,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::compare_ui::pass(app, ctx);
     crate::overlay_ui::pass(app, ctx);
     crate::measure_ui::schedule_pass(app, ctx);
+    crate::merge_ui::pass(app, ctx);
     // Shell.
     app.recovery_pass(ctx);
     app.close_guard_pass(ctx);

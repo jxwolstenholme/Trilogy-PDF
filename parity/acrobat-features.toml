@@ -4592,6 +4592,18 @@ evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_u
 notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. The real distance can be typed as a drawing writes it (measure_scale distance as text: 55 5/8\", 4'-7 1/2\", 12', 1200mm), its unit becoming the scale's; feet and inches calibrate a decimal-feet scale. The panel's real-distance field still takes a number. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported as a compound scale, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
 
 [[feature]]
+id = "comment.measure-scale-suggest"
+title = "Suggest page scales from the title block"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["measure.suggest_scales"]
+tools = ["measure_scale_suggest", "measure_scale_apply"]
+evidence = ["crates/engine/src/scale_suggest/sheet_tests.rs::only_a_scale_of_the_title_block_with_its_paper_size_starts_ticked", "crates/engine/src/scale_suggest/tests.rs::a_stated_scale_is_read_however_it_is_written", "crates/engine/src/scale_suggest/tests.rs::sheets_with_no_one_scale_get_no_suggestion_and_the_reason", "crates/automation/tests/it/scale_suggest.rs::chosen_scales_are_set_in_one_step_and_last", "crates/ui-egui/tests/it/scale_suggest.rs::ticked_scales_are_set_as_one_step_after_confirming"]
+notes = "Reads metric ratios beside the word Scale, with a paper size, or alone in the title block, and corrects them for a page of another A size. Not to scale, varying, competing and uncertain scales give a reason instead. Scales without a paper size, outside a title block or beside views at other scales are offered but not preselected. A print shrunk to fit the paper, or two sheets on one page, is not noticed. Imperial scales, scale bars and non-A paper sizes are not read, and pages without text need text recognition first."
+
+[[feature]]
 id = "comment.measure-groups"
 title = "Measurement groups"
 area = "E"
@@ -9688,6 +9700,18 @@ commands = ["doc.overlay"]
 tools = ["doc_overlay"]
 evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_into_a_new_layered_document", "crates/ui-egui/tests/it/drawings.rs::two_revisions_overlay_from_the_dialog", "crates/ui-egui/tests/it/drawings.rs::drawings_line_up_by_two_points_clicked_on_each"]
 notes = "Two revisions tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
+
+[[feature]]
+id = "misc.merge-markups"
+title = "Merge several people's marked-up copies into one drawing"
+area = "N"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["comment.merge"]
+tools = ["comments_merge"]
+evidence = ["crates/organize/src/merge/tests.rs::a_copy_gives_what_is_new_with_its_author_date_colour_replies_and_statuses", "crates/organize/src/merge/tests.rs::merging_the_same_copy_again_adds_nothing", "crates/organize/src/merge/tests.rs::layers_of_one_name_become_one_and_others_come_along", "crates/engine/src/merge_tests.rs::a_copy_is_merged_as_one_step_with_its_layer_measurement_group_reply_and_status", "crates/engine/src/merge_tests.rs::a_colour_for_each_person_is_theirs_alone_and_only_on_what_is_merged", "crates/engine/src/merge_tests.rs::a_restricted_drawing_refuses_and_a_signed_one_keeps_its_signature", "crates/organize/src/merge/tests.rs::recoloured_in_the_copy_or_on_both_sides_a_comment_is_still_the_same", "crates/organize/src/merge/tests.rs::comments_that_a_damaged_copy_lost_are_counted_and_the_damage_is_told", "crates/engine/src/merge_tests.rs::a_merge_warns_whenever_it_makes_a_signature_invalid_and_only_then", "crates/engine/src/merge_tests.rs::a_copy_that_shows_other_sheets_is_doubted_and_a_good_one_never_is", "crates/automation/tests/it/comments_merge.rs::copies_are_previewed_merged_once_and_undone_together", "crates/ui-egui/tests/it/merge_markups.rs::copies_are_counted_then_merged_in_one_undo_step", "crates/ui-egui/tests/it/merge_markups.rs::a_copy_with_other_pages_waits_for_the_persons_word"]
+notes = "Each copy's comments, measurements, replies and statuses go to the same page number in one undo step; what the drawing has is skipped, a version changed in a copy is kept beside it, and what can't come is listed with the reason. A preview counts comments per person first and holds back copies whose pages differ. A damaged copy, one that shows other sheets, and a merge that makes a signature invalid are warned of before. Matching is by page number and position only: a comment is not moved to follow content that shifted, and a comment deleted in a copy is not deleted from the drawing."
 
 [[feature]]
 id = "misc.compare-side-by-side"

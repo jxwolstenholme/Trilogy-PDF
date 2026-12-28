@@ -46,7 +46,7 @@ pub(super) const WIDGET_KEYS: &[&[u8]] = &[
 ];
 
 pub(crate) struct Copier<'a> {
-    pub(super) src: &'a Document,
+    pub(crate) src: &'a Document,
     /// Current recursion depth, bounded by [`MAX_COPY_DEPTH`].
     depth: usize,
     pub(crate) map: HashMap<ObjRef, ObjRef>,
@@ -62,11 +62,47 @@ pub(crate) struct Copier<'a> {
     /// only kids a copied field keeps (see `fields_on`). `None` keeps every kid. Shared, so the
     /// copiers made for a repeated page or an action don't each copy it.
     pub(super) kept: Option<Rc<HashSet<ObjRef>>>,
+    /// When layers join those of the same name instead of being copied beside them: the layers of
+    /// the destination, by name.
+    pub(crate) layers: Option<HashMap<String, ObjRef>>,
+    /// The source objects copied, in order, so what a failed copy added can be taken back.
+    copied: Vec<ObjRef>,
+}
+
+/// How far a [`Copier`] had got, for [`Copier::take_back`].
+#[derive(Clone, Copy)]
+pub(crate) struct CopyMark {
+    copied: usize,
+    annots: usize,
+    fields: usize,
+    ocgs: usize,
 }
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None }
+        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None, layers: None, copied: Vec::new() }
+    }
+
+    /// Where the copying has got to.
+    pub(crate) fn mark(&self) -> CopyMark {
+        CopyMark { copied: self.copied.len(), annots: self.annots.len(), fields: self.fields.len(), ocgs: self.ocgs.len() }
+    }
+
+    /// Take back what was copied after `mark`, when a copy failed partway.
+    pub(crate) fn take_back(&mut self, dst: &mut Document, mark: CopyMark) {
+        for source in self.copied.split_off(mark.copied.min(self.copied.len())) {
+            if let Some(copy) = self.map.remove(&source) {
+                dst.free(copy);
+            }
+        }
+        self.annots.truncate(mark.annots);
+        self.fields.truncate(mark.fields);
+        for (_, layer) in self.ocgs.split_off(mark.ocgs.min(self.ocgs.len())) {
+            if let Some(layers) = self.layers.as_mut() {
+                layers.retain(|_, l| *l != layer);
+            }
+        }
+        self.depth = 0;
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -74,12 +110,22 @@ impl<'a> Copier<'a> {
         if let Some(d) = self.map.get(&r) {
             return Ok(*d);
         }
+        let obj = self.src.get(r);
+        let layer = obj.as_dict().filter(|d| d.name(b"Type") == Some(b"OCG"));
+        let layer_name = layer.filter(|_| self.layers.is_some()).and_then(|d| crate::layer_name(self.src, d));
+        if let Some(same) = layer_name.as_ref().and_then(|n| self.layers.as_ref()?.get(n)).copied() {
+            self.map.insert(r, same);
+            return Ok(same);
+        }
         // Reserve the number first so cycles (field ↔ widget) terminate.
         let new = dst.add(Object::Null);
         self.map.insert(r, new);
-        let obj = self.src.get(r);
-        if obj.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCG")) {
+        self.copied.push(r);
+        if layer.is_some() {
             self.ocgs.push((r, new));
+        }
+        if let (Some(layers), Some(name)) = (self.layers.as_mut(), layer_name) {
+            layers.insert(name, new);
         }
         let copied = self.copy_value(dst, &obj, Some(new))?;
         dst.set(new, copied);
