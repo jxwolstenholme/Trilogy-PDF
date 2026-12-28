@@ -5,7 +5,7 @@
 Open **Measure objects** from the tools on the left. The top of the panel shows the scale of the page you are on.
 
 - **Common scales**: pick 1:20, 1:50, 1:100 and so on.
-- **Type it**: enter any scale, such as `1:75`, and choose **Apply scale**.
+- **Type it**: enter any scale, such as `1:75`, and press Enter or choose **Apply scale**. Until then the panel says that it is not applied yet, and you can still choose the sheet size and the pages it is for.
 - **Sheet printed at**: if an A1 drawing was saved as an A3 PDF, choose the size the scale on the title block refers to. The scale is adjusted to match.
 - **Calibrate from two points**: click both ends of a dimension you know, enter its real length (`5400 mm`, `5.4 m` or `17' 8"`) and set the scale from that line. Use this when you don't trust the printed scale, for example on a scan.
 

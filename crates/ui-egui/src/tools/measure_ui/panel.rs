@@ -167,7 +167,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         edit = Some(Edit::SetCutouts { page, index, cutouts });
     }
     let details = details.unwrap_or_default();
-    edit = edit.or(details.edit);
+    // Details typed until this moment are kept too: a field is left by the click that asks for something else.
+    edit = match (details.edit, edit) {
+        (Some(details), Some(asked)) => Some(Edit::Batch { label: asked.label().to_string(), edits: vec![details, asked] }),
+        (details, asked) => asked.or(details),
+    };
     if details.open {
         super::schedule::open(app);
     }
@@ -245,7 +249,10 @@ fn refresh(state: &mut MeasureView, doc: &Document, page: usize, units: crate::u
             state.page_unit = None;
             state.precision = scale.precision;
         }
-        sync_ratio_text(state, units);
+        // One typed and not applied yet is still what the person wants, now for this page.
+        if !state.ratio_dirty {
+            sync_ratio_text(state, units);
+        }
     }
 }
 
@@ -440,19 +447,26 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
             }
         }
     }
-    // "1:N" fills the fields below and applies at once, as does picking a common scale.
+    // "1:N" fills the fields below and applies on Enter, as does picking a common scale at once. Typed and left, it
+    // waits for the button, so what is chosen below goes with it.
     let fields = scale_fields(state);
     let before = state.ratio_text.clone();
     let ratio_text = &mut state.ratio_text;
     let typed = Field::new(tl!("Drawing scale"))
         .id_salt("measure-ratio")
-        .show(ui, |ui, _| TextField::new(tl!("Scale"), Bind::bound(ratio_text)).submits().show(ui));
+        .show(ui, |ui, _| TextField::new(tl!("Scale"), Bind::bound(ratio_text)).submits().enabled(doc.allows_annotation()).show(ui));
     state.ratio_dirty |= state.ratio_text != before;
-    if typed.inner.as_ref().is_some_and(|t| t.submitted || t.response.lost_focus()) && std::mem::take(&mut state.ratio_dirty) {
-        match parse_ratio(&state.ratio_text) {
-            Some(n) => asked.ratio = Some(n * state.reduction),
-            None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
-        }
+    if typed.inner.as_ref().is_some_and(|t| t.submitted) && state.ratio_dirty {
+        apply_typed(state, asked);
+    }
+    if state.ratio_dirty {
+        let text = match parse_ratio(&state.ratio_text) {
+            Some(n) => {
+                crate::i18n::fmt(tl!("{scale} is not applied yet. Press Enter in the field or choose Apply scale."), &[("scale", &format_ratio(n))])
+            }
+            None => tl!("Enter a scale such as 1:50.").to_owned(),
+        };
+        Notice::new(Tone::Info, text).show(ui);
     }
     let ratios: Vec<Entry<String>> = RATIOS.iter().map(|&n| Entry::new(format_ratio(n), format_ratio(n))).collect();
     let common = Field::new(tl!("Common scales"))
@@ -460,7 +474,7 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(state.ratio_text.clone()), &ratios).show(ui));
     if let Some(text) = common.inner.as_ref().and_then(|c| c.value())
         && let Some(n) = parse_ratio(text)
-        && *text != state.ratio_text
+        && (state.ratio_dirty || *text != state.ratio_text)
     {
         asked.ratio = Some(n * state.reduction);
     }
@@ -473,7 +487,7 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         && (by - state.reduction).abs() > 1e-9
     {
         // The scale already chosen is the drawing's own: only what the paper makes of it changes.
-        if let Some(n) = ratio_of_fields(state, units) {
+        if let Some(n) = ratio_of_fields(state, units).filter(|_| !state.ratio_dirty) {
             asked.ratio = Some(n / state.reduction * by);
         }
         state.reduction = *by;
@@ -494,17 +508,35 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         }
     }
     Checkbox::new(Bind::bound(&mut state.update_existing)).label(tl!("Correct existing measurements too")).show(ui);
+    let mut apply = false;
     Row::new().wrap(true).show(ui, |ui, _| {
         if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
             asked.tool = Some(Tool::Calibrate);
         }
         asked.suggest |= Button::new(tl!("Suggest scales from title blocks…")).enabled(doc.allows_annotation()).show(ui).clicked();
-        asked.apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
+        apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
     });
     Section::new(tl!("More scale options")).initially_open(false).show(ui, |ui, _| advanced_scale(ui, state, units));
-    // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
+    // A hand edit of the fields leaves the 1:N field showing the old ratio, or one typed before: say the new one.
     if scale_fields(state) != fields {
         sync_ratio_text(state, units);
+    }
+    // Whichever was typed last is applied.
+    if apply && state.ratio_dirty {
+        apply_typed(state, asked);
+    } else {
+        asked.apply |= apply;
+    }
+}
+
+/// Ask for the scale typed as "1:N" to be applied, or say that it can't be read: then it goes on waiting.
+fn apply_typed(state: &mut MeasureView, asked: &mut Asked) {
+    match parse_ratio(&state.ratio_text) {
+        Some(n) => {
+            state.ratio_dirty = false;
+            asked.ratio = Some(n * state.reduction);
+        }
+        None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
     }
 }
 

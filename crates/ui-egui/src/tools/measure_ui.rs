@@ -171,6 +171,7 @@ pub struct MeasureView {
     /// The "1:N" field of the drawing scale, as typed.
     pub ratio_text: String,
     /// The "1:N" field was edited and not yet applied.
+    /// `ratio_text` was typed and is not applied yet.
     ratio_dirty: bool,
     pub precision: u8,
     pub name: String,
@@ -279,6 +280,7 @@ impl MeasureView {
     /// The document's scales were changed elsewhere: the scale fields show the one of the page in view again.
     pub(crate) fn scale_changed(&mut self) {
         self.seeded_page = None;
+        self.ratio_dirty = false;
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it
@@ -343,6 +345,7 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     state.drawing_points = 1.0;
     state.real_distance = n / 1000.0;
     state.ratio_text = format_ratio(drawn_ratio(state, n));
+    state.ratio_dirty = false;
     true
 }
 impl MeasureView {
