@@ -71,7 +71,9 @@ pub(super) fn details(pieces: &[Piece], index: &Index, eps: f64, steps: &Steps) 
         // The room itself is no detail, however small.
         let clicked = ring
             .points
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|p| matches!(p, [a, b] if (a[1] > 0.0) != (b[1] > 0.0) && a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]) > 0.0));
         let clicked = clicked.count() % 2 == 1;
         !ring.open
