@@ -23,7 +23,7 @@ mod layout_tests;
 #[cfg(test)]
 mod tests;
 
-pub use sheets::{Dates, Joined, joined, joins_unsurely, sheets, sheets_with};
+pub use sheets::{Dates, Joined, joined, joins_unsurely, may_be_two, sheets, sheets_with};
 
 use grid::{Frame, Grid, build};
 use words::{Line, RULE_TOL, Rect, Rule, Turn, Word, centre, chunks, holds, join, rules, text_lines, typical_height, words};
@@ -69,6 +69,9 @@ pub struct Table {
     pub headings: usize,
     /// The lines of text above it on the page, nearest first: its title and the page's heading.
     pub above: Vec<String>,
+    /// The lines of text under it on the page, nearest first, and how many letter heights down
+    /// each is.
+    pub below: Vec<(f64, String)>,
     /// Lines with figures close above or below it that are in no table.
     pub left_out: usize,
     /// The cells, by row and column, where a figure stands apart from a text beside it: it may
@@ -81,7 +84,8 @@ pub struct Table {
     /// Lines of words close to it that are in no table, though they look like its own: headings
     /// over its columns where it has none, or the rest of its last row.
     pub words_left_out: usize,
-    /// Its headings stand again among its rows: it may be two tables.
+    /// Its headings stand again among its rows, or it goes on the table of the page before though
+    /// something says that one is over: it may be two tables. See [`may_be_two`].
     pub headings_again: bool,
 }
 
@@ -325,6 +329,8 @@ fn beside_tables(words: &[Word], rest: &[Line], turn: Turn, tables: &mut [Table]
     for (t, b) in tables.iter_mut().zip(&boxes) {
         let end = rest.partition_point(|l| centre(&l.rect)[1] < b[1]);
         t.above = rest.get(..end).unwrap_or_default().iter().rev().take(ABOVE).map(text).collect();
+        let under = rest.get(end..).unwrap_or_default().iter().filter(|l| centre(&l.rect)[1] > b[3]);
+        t.below = under.take(ABOVE).map(|l| ((l.rect[1] - b[3]) / (l.rect[3] - l.rect[1]).max(0.1), text(l))).collect();
         // A single text at the top can be the rest of a name, not a heading of the columns.
         let of_columns = |r: &&Vec<String>| has_figure(r) || r.iter().filter(|c| !c.is_empty()).nth(1).is_some();
         let first = t.rows.iter().find(of_columns).is_some_and(|r| has_figure(r));

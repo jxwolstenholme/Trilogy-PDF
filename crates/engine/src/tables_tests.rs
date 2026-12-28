@@ -257,6 +257,26 @@ fn headings_again_and_words_left_out_are_said() {
 }
 
 #[test]
+fn a_joined_table_that_may_be_two_is_said() {
+    let page = |rows: &[[&'static str; 2]], under: &str| {
+        let rows: Vec<[(f64, &str); 2]> = rows.iter().map(|[a, b]| [(50.0, *a), (200.0, *b)]).collect();
+        let mut content = lines(700.0, &rows.iter().map(<[_; 2]>::as_slice).collect::<Vec<_>>());
+        content += &lines(700.0 - 16.0 * (rows.len() + 1) as f64, &[&[(50.0, under)]]);
+        (A4, content)
+    };
+    let (headings, shop, store) = (["Unit", "Rent"], ["Shop", "5,000"], ["Store", "2,000"]);
+    let notes = |end: &[[&'static str; 2]], under: &str| {
+        let found = all(&pdf(&[page(&[&[headings, shop, store], end].concat(), under), page(&[headings, store, shop], "")]));
+        assert_eq!(joined(&found.tables, true).len(), 1, "{found:#?}");
+        found.notes
+    };
+    assert_eq!(notes(&[], ""), []);
+    assert_eq!(notes(&[["Total", "7,000"]], ""), [(1, Note::HeadingsAgain)]);
+    assert_eq!(notes(&[["Carried forward", "7,000"]], ""), []);
+    assert_eq!(notes(&[], "Building B"), [(1, Note::HeadingsAgain)]);
+}
+
+#[test]
 fn a_damaged_page_is_not_called_a_scan() {
     let whole = pdf(&[(A4, rents(700.0, true)), (A4, "0 0 200 200 re f".into())]);
     // The first page's content is not in the file any more.

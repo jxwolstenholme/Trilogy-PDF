@@ -48,7 +48,8 @@ pub enum Note {
     /// Words close to a table look like its headings or the rest of its last row, and are in no
     /// table.
     WordsLeftOut,
-    /// The headings of a table stand again among its rows, so it may be two.
+    /// The headings of a table stand again among its rows, or it was joined to the table of the
+    /// page before after a total or under a title, so it may be two.
     HeadingsAgain,
 }
 
@@ -220,6 +221,11 @@ fn find_inner(source: &ExportSource, pages: &[usize], areas: &[Area], mut progre
         }
         if new.iter().flat_map(|t| t.rows.iter().flatten()).any(|t| t.contains(unknown)) {
             found.notes.push((page, Note::UnknownLetters));
+        }
+    }
+    for i in tables::may_be_two(&found.tables) {
+        if let Some(t) = found.tables.get_mut(i) {
+            t.headings_again = true;
         }
     }
     for (note, count) in [(Note::Crowded, Table::crowded as fn(&Table) -> usize), (Note::LeftOut, |t| t.left_out), (Note::Marked, Table::marked)] {

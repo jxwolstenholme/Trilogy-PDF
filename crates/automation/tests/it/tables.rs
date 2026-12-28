@@ -247,7 +247,7 @@ fn words_left_out_and_headings_said_again_are_warned_of() {
     let (mut a, _) = opened_page("again", &sheet(&again));
     let boxed = json!([{ "page": 1, "rect": [40, 0, 400, 400] }]);
     let listed = call(&mut a, "doc_tables", json!({ "doc": 2, "boxes": boxed }));
-    assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("it may be two tables")), "{listed}");
+    assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("has a table that may be two")), "{listed}");
     let cut = [
         ("Unit name", "Rent pa"),
         ("Partnership", ""),

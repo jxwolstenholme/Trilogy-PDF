@@ -320,8 +320,18 @@ fn words_left_out_and_headings_said_again_are_said() {
             ["Yard", "Greggs", "£1,200"],
             ["Kiosk", "Boots", "£900"],
         ],
-        "so it may be two: 1",
+        "a table may be two: 1",
     );
+}
+
+#[test]
+fn a_table_joined_after_a_total_is_said_to_be_maybe_two() {
+    let one: &[[&str; 3]] = &[["Unit", "Tenant", "Rent"], ["Shop", "Costa", "£31,250"], ["Store", "Orion", "£9,500"], ["Total", "", "£40,750"]];
+    let two: &[[&str; 3]] = &[["Unit", "Tenant", "Rent"], ["Yard", "Greggs", "£1,200"], ["Kiosk", "Boots", "£900"], ["Total", "", "£2,100"]];
+    let mut s = Shell::open(schedule(&[one, two]));
+    assert!(s.h.execute("export.xlsx"));
+    s.settle();
+    assert!(s.has("a table may be two: 2"));
 }
 
 #[test]

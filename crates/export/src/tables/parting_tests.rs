@@ -417,3 +417,116 @@ fn the_end_of_the_first_table_stays_with_it_when_a_title_follows() {
         assert!(holds(&t[1], "Building B") || t[1].above.first().is_some_and(|l| l == "Building B"), "{boxed} {t:#?}");
     }
 }
+
+/// The lines over a table on its page, its rows and the lines under it.
+type Page<'a> = (&'a [&'a str], &'a [&'a [&'a str]], &'a [&'a str]);
+
+/// Two pages, each with rows under `HEADINGS`, between the lines `over` and `under`.
+fn two_pages(pages: [Page; 2]) -> Vec<Table> {
+    let page = |(n, (over, body, under)): (usize, Page)| {
+        let mut d = Draw::default();
+        let mut y = 40.0;
+        for l in over {
+            d.text(50.0, y, 10.0, l);
+            y += 24.0;
+        }
+        set(&mut d, y, 16.0, PLACES, &[&[HEADINGS], body].concat());
+        y += 16.0 * (body.len() + 1) as f64 + 14.0;
+        for l in under {
+            d.text(50.0, y, 10.0, l);
+            y += 24.0;
+        }
+        find(n, &d.page).tables
+    };
+    pages.into_iter().enumerate().flat_map(page).collect()
+}
+
+/// Whether two pages are one sheet, and whether that is said to be maybe two tables.
+fn one_and_doubted(pages: [Page; 2]) -> (bool, bool) {
+    let t = two_pages(pages);
+    assert_eq!(t.len(), 2, "{t:#?}");
+    (joined(&t, true).len() == 1, may_be_two(&t) == [1])
+}
+
+#[test]
+fn a_table_joined_after_a_total_may_be_two() {
+    let after = |name: &str, end: &str| {
+        let total: &[&str] = &[name, "1,066,805", "21,239"];
+        let last: &[&str] = &[end, "968,775", "13,121"];
+        one_and_doubted([(&[], &[FIRST, &[total]].concat(), &[]), (&[], &[LATER, &[last]].concat(), &[])])
+    };
+    for name in ["Total", "TOTAL:", "Total rent", "Building A total", "Grand Total"] {
+        assert_eq!(after(name, "Total"), (true, true), "{name}");
+    }
+    for name in [
+        "Total carried forward",
+        "Total c/f",
+        "Sub-total",
+        "Sub total",
+        "Subtotal",
+        "Page total",
+        "Total this page",
+        "Totton Ltd",
+        "Total Fitness Ltd",
+    ] {
+        assert_eq!(after(name, "Total"), (true, false), "{name}");
+    }
+    // A tenant's figures are not over all the others'.
+    let tenant: &[&str] = &["Total Fitness Bakery", "88,775", "9,121"];
+    assert_eq!(one_and_doubted([(&[], &[FIRST, &[tenant]].concat(), &[]), (&[], LATER, &[])]), (true, false));
+    let total: &[&str] = &["Total", "1,155,580", "30,360"];
+    assert_eq!(one_and_doubted([(&[], &[FIRST, &[tenant, total]].concat(), &[]), (&[], LATER, &[])]), (true, true));
+    assert_eq!(one_and_doubted([(&[], &[&[tenant], FIRST, &[total]].concat(), &[]), (&[], LATER, &[])]), (true, true));
+    // The first is a part of the last.
+    assert_eq!(after("Total", "Grand total"), (true, false));
+    assert_eq!(after("Total", "Overall total"), (true, false));
+    // Each block has a total: one more is no end.
+    let total = |a| -> &[&str] { a };
+    let blocks = [&FIRST[..2], &[total(&["Total", "801,509", "15,361"])], &FIRST[2..], &[total(&["Total", "265,496", "5,878"])]].concat();
+    assert_eq!(one_and_doubted([(&[], &blocks, &[]), (&[], LATER, &[])]), (true, false));
+    assert_eq!(one_and_doubted([(&[], &blocks[..3], &[]), (&[], &[&blocks[3..], &blocks[..3]].concat(), &[])]), (true, false));
+}
+
+#[test]
+fn a_title_that_is_the_second_tables_alone_may_make_it_two() {
+    let titled = |a: &[&str], under: &[&str], b: &[&str], foot: &[&str]| one_and_doubted([(a, FIRST, under), (b, LATER, foot)]);
+    assert_eq!(titled(&[], &[], &["Building B"], &[]), (true, true));
+    assert_eq!(titled(&[], &["Building B"], &[], &[]), (true, true));
+    assert_eq!(titled(&["Building A"], &["Building B"], &[], &[]), (true, true));
+    // What every page says, or says of itself, is no title.
+    assert_eq!(titled(&[], &[], &[], &[]), (true, false));
+    assert_eq!(titled(&[], &[], &["Page 2 of 2"], &[]), (true, false));
+    assert_eq!(titled(&["Schedule"], &["Harbour Way"], &["Schedule (continued)"], &["Harbour Way"]), (true, false));
+    assert_eq!(titled(&["Schedule"], &["Page 1 of 2"], &["Schedule"], &["Page 2 of 2"]), (true, false));
+    assert_eq!(titled(&["Schedule"], &["Continued Overleaf"], &["Schedule"], &[]), (true, false));
+    assert_eq!(titled(&["Schedule"], &["Rents are net of VAT."], &["Schedule"], &[]), (true, false));
+    assert_eq!(titled(&["Schedule"], &["Voids 12,500"], &["Schedule"], &[]), (true, false));
+    for note in ["Rents exclude VAT", "Subject to contract", "Figures supplied by the managing agent"] {
+        assert_eq!(titled(&["Schedule"], &[note], &["Schedule"], &[]), (true, false), "{note}");
+    }
+    assert_eq!(titled(&["Schedule"], &["The Mill at Kirkby Lane"], &["Schedule"], &[]), (true, true));
+    // The rest of a name cut by the end of the page is close under its first line.
+    let cut = |down: f64| {
+        let mut d = Draw::default();
+        let y = 40.0 + 16.0 * 4.0;
+        set(&mut d, 40.0, 16.0, PLACES, &[&[HEADINGS], FIRST].concat());
+        d.line(48.0, y - 2.0, 305.0, y - 2.0).text(50.0, y + down, 10.0, "Kitchens and Bathrooms");
+        let mut t = find(0, &d.page).tables;
+        t.extend(two_pages([(&[], FIRST, &[]), (&[], LATER, &[])]).pop());
+        may_be_two(&t) == [1]
+    };
+    assert!(!cut(0.0));
+    assert!(cut(14.0));
+    // On the pages after, the title of the second is known.
+    let mut t = two_pages([(&[], FIRST, &[]), (&["Building B"], LATER, &[])]);
+    let mut third = t[1].clone();
+    third.page = 2;
+    t.push(third);
+    assert_eq!(may_be_two(&t), [1]);
+    // Nor is one that the first page has too, though the page between has none.
+    let mut t = two_pages([(&["Schedule"], FIRST, &[]), (&[], LATER, &[])]);
+    let mut third = two_pages([(&[], FIRST, &[]), (&["Schedule"], LATER, &[])]).remove(1);
+    third.page = 2;
+    t.push(third);
+    assert_eq!((joined(&t, true).len(), may_be_two(&t)), (1, vec![]));
+}
