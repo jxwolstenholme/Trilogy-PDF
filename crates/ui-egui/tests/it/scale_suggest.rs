@@ -92,6 +92,26 @@ fn ticked_scales_are_set_as_one_step_after_confirming() {
 }
 
 #[test]
+fn a_suggested_scale_takes_the_place_of_one_typed_before() {
+    let mut h = harness(sheets(&["Scale 1:50 @ A3"]));
+    assert!(h.execute("measure.distance"));
+    h.run_steps(3);
+    let field = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::TextInput, "Drawing scale").accesskit_node().value();
+    h.get_by_role_and_label(Role::TextInput, "Drawing scale").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Drawing scale").type_text("1:200");
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("1:200 is not applied yet").count() > 0);
+    open(&mut h);
+    h.get_by_label("Set 1 scale").click();
+    h.run_steps(5);
+    assert_eq!(h.query_all_by_label_contains("is not applied yet").count(), 0);
+    assert_eq!(field(&h).as_deref(), Some("1:50"));
+}
+
+#[test]
 fn a_page_with_a_scale_starts_unticked_and_cancel_changes_nothing() {
     let mut h = harness(sheets(&["Scale 1:100 @ A3", "Scale 1:50 @ A3"]));
     open(&mut h);

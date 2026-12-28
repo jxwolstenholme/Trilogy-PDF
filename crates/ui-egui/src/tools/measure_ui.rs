@@ -16,10 +16,13 @@ use pdfcraft_engine::{
 
 mod carried;
 mod panel;
+mod ratio;
 mod schedule;
 mod whole_text;
 pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel, scale_name};
+use ratio::RATIO_RANGE;
+pub(crate) use ratio::parse_ratio;
 pub(crate) use schedule::{is_open as schedule_open, pass as schedule_pass};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,8 +199,12 @@ pub struct MeasureView {
     pub update_existing: bool,
     /// How many times smaller than drawn the sheet is: 2 for an A1 drawing on A3.
     pub reduction: f64,
-    /// A calibration line has been drawn: its real length, as typed so far.
-    pub(crate) calibration: Option<String>,
+    /// A number typed for the scale couldn't be read, and its field went back to the one before.
+    unread_number: bool,
+    /// A calibration line has been drawn and waits for its real length.
+    calibration: Option<Line>,
+    /// The frame the panel was last drawn in.
+    shown_in: Option<u64>,
     /// The page and the two points, in display points, clicked with [`Tool::Align`].
     pub(crate) aligned: Option<(usize, [Point; 2])>,
     /// The totals by layer, as last worked out.
@@ -212,6 +219,8 @@ pub struct MeasureView {
     /// The edit generation `scales` is of.
     scales_at: Option<u64>,
     seeded_page: Option<usize>,
+    /// The scale the page in view was last seen with, and the edit generation that was at.
+    seeded_scale: Option<(u64, Scale)>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
     paths: Option<PathsRead>,
@@ -226,6 +235,17 @@ pub struct MeasureView {
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
     hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
+}
+/// A line drawn over a length that is known.
+#[derive(Clone, Debug)]
+struct Line {
+    page: usize,
+    /// How long it is on the page, in points.
+    paper: f64,
+    /// Its real length, as typed so far.
+    real: String,
+    /// The panel has asked for its length.
+    asked: bool,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -260,7 +280,9 @@ impl Default for MeasureView {
             scale_pages: String::new(),
             update_existing: true,
             reduction: 1.0,
+            unread_number: false,
             calibration: None,
+            shown_in: None,
             aligned: None,
             totals: Vec::new(),
             details: schedule::Draft::default(),
@@ -268,6 +290,7 @@ impl Default for MeasureView {
             scales: Vec::new(),
             scales_at: None,
             seeded_page: None,
+            seeded_scale: None,
             paths: None,
             reads: None,
             pending_read: None,
@@ -281,6 +304,7 @@ impl MeasureView {
     pub(crate) fn scale_changed(&mut self) {
         self.seeded_page = None;
         self.ratio_dirty = false;
+        self.calibration = None;
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it
@@ -290,19 +314,6 @@ pub(crate) fn page_unit_of(picked: Option<PageUnit>, unit: &str, display: crate:
 }
 /// Drawing scales an architect's rule offers, as the N of 1:N.
 pub(crate) const RATIOS: [f64; 15] = [1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 75.0, 100.0, 200.0, 250.0, 500.0, 1000.0, 1250.0, 2500.0];
-/// "1:200", "1/200", "1 : 200" or a bare "200" (a comma works as the decimal mark), as the N of 1:N.
-/// `None` for anything else, for zero, negative or absurd values.
-pub(crate) fn parse_ratio(text: &str) -> Option<f64> {
-    let text = text.trim().replace(',', ".");
-    let n = match text.split_once([':', '/']) {
-        Some((one, n)) => n.trim().parse::<f64>().ok()? / one.trim().parse::<f64>().ok()?,
-        None => text.parse::<f64>().ok()?,
-    };
-    RATIO_RANGE.contains(&n).then_some(n)
-}
-/// The N of 1:N this panel accepts. The lower bound keeps the real distance (N / 1000 m) within the
-/// minimum of its field.
-const RATIO_RANGE: std::ops::RangeInclusive<f64> = 1e-3..=1e9;
 /// "1:200", or "1:2.5" for a ratio that isn't a whole number: the number as it is, so the field shows exactly what applies.
 pub(crate) fn format_ratio(n: f64) -> String {
     format!("1:{n}")
@@ -663,6 +674,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             ToolKey::Cancel => {
                 self.view.cancel();
+                self.view.calibration = None;
                 self.view.hover = None;
                 true
             }
@@ -777,8 +789,12 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
-                state.drawing_points = measure::distance(a, b) / page_unit_of(state.page_unit, &state.unit, units).points();
-                state.calibration = Some(String::new());
+                state.calibration = Some(Line { page, paper: measure::distance(a, b), real: String::new(), asked: false });
+                // What was typed before it has given way to it.
+                state.unread_number = false;
+                if state.ratio_dirty {
+                    sync_ratio_text(state, units);
+                }
             }
         }
         state.cancel();
