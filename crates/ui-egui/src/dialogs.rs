@@ -21,6 +21,7 @@ pub(super) mod page_scale_ui;
 pub(super) mod pageboxes;
 mod pin_tools;
 pub(super) mod preferences;
+mod preferences_page;
 pub(super) mod printer_marks_ui;
 pub(crate) mod prompts;
 pub(crate) mod properties;

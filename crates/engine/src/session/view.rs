@@ -68,7 +68,7 @@ impl Session {
         return None;
     }
 
-    /// A dynamic stamp's second line: "By Ada at 2:14 pm, Oct 02, 2026" (local time).
+    /// A dynamic stamp's second line: "By Ada at 2:14 pm, 2 Oct 2026" (local time).
     pub fn stamp_by_line(&self, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
         let who = if author.trim().is_empty() { String::new() } else { format!("By {} ", author.trim()) };
@@ -76,10 +76,12 @@ impl Session {
     }
 
     /// A custom stamp's text line (#1741): `template` with `{name}` (the author), `{date}`
-    /// ("Oct 02, 2026") and `{time}` ("2:14 pm") filled in now, in local time, as the dynamic
+    /// ("2 Oct 2026") and `{time}` ("2:14 pm") filled in now, in local time, as the dynamic
     /// stamps' "By" line has them. Cut to [`MAX_STAMP_LINE`](crate::MAX_STAMP_LINE) characters.
     pub fn stamp_line(&self, template: &str, author: &str) -> String {
         let (date, time) = self.stamp_date_time();
+        // Without a name there is no "By" either, as on the built-in stamps.
+        let template = if author.trim().is_empty() { template.replace("By {name} ", "") } else { template.to_owned() };
         // One pass over the template, so a placeholder the author's name happens to contain
         // (`Ada {date}`) stays as written rather than being filled in too.
         let mut filled = String::new();
@@ -102,15 +104,15 @@ impl Session {
         filled.chars().take(crate::MAX_STAMP_LINE).collect()
     }
 
-    /// Now, as the stamps write it: ("Oct 02, 2026", "2:14 pm"), local time.
-    fn stamp_date_time(&self) -> (String, String) {
+    /// Now, as the stamps write it: ("2 Oct 2026", "2:14 pm"), local time.
+    pub(crate) fn stamp_date_time(&self) -> (String, String) {
         let offset = self.local_offset();
         let d = self.now().map(|t| pdfcraft_cos::pdf_date(t + offset)).unwrap_or_default();
         let num = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
         let (y, mo, day, hh, mm) = (num(2, 6), num(6, 8), num(8, 10), num(10, 12), num(12, 14));
         let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
         let month = month_name(mo);
-        (format!("{month} {day:02}, {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
+        (format!("{day} {month} {y}"), format!("{h12}:{mm:02} {}", if hh < 12 { "am" } else { "pm" }))
     }
 
     /// Today's date as a report gives it, day first: "2 Oct 2026" (local time).

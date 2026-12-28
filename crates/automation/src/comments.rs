@@ -67,7 +67,7 @@ fn ending_pair(kind: &str, endings: Option<&[LineEnding]>) -> Result<[LineEnding
     }
 }
 
-fn hex(c: [f32; 3]) -> String {
+pub(crate) fn hex(c: [f32; 3]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02X}{:02X}{:02X}", b(c[0]), b(c[1]), b(c[2]))
 }
@@ -123,7 +123,7 @@ impl Args<'_> {
         <[f64; N]>::try_from(nums).map(Some).map_err(|_| wrong())
     }
 
-    fn need<const N: usize>(&self, key: &str, why: &str) -> Result<[f64; N]> {
+    pub(crate) fn need<const N: usize>(&self, key: &str, why: &str) -> Result<[f64; N]> {
         self.nums(key)?.ok_or_else(|| ToolError::InvalidArgs(format!("{why} needs `{key}`")))
     }
 
@@ -387,16 +387,23 @@ impl Automation {
                 "stamp" => {
                     let want = a.opt_str("stamp")?.unwrap_or("approved").to_ascii_lowercase().replace([' ', '-', '_'], "");
                     let dynamic = a.opt_bool("dynamic")?.unwrap_or(false);
+                    let company = match a.opt_str("stamp_group")? {
+                        None => false,
+                        Some("trilogy") => true,
+                        Some(_) => return Err(Args::wrong("stamp_group", "trilogy")),
+                    };
+                    let wanted = |k: StampKind| match k.group() {
+                        StampGroup::Trilogy => company,
+                        group => !company && (group == StampGroup::Dynamic) == dynamic,
+                    };
                     let stamp = StampKind::ALL
                         .into_iter()
-                        .find(|k| k.label().to_ascii_lowercase().replace(' ', "") == want && ((k.group() == StampGroup::Dynamic) == dynamic))
+                        .find(|k| k.label().to_ascii_lowercase().replace(' ', "") == want && wanted(*k))
                         .ok_or_else(|| ToolError::InvalidArgs(format!("unknown stamp {want:?} (see the tool description)")))?;
-                    let (w, h) = stamp.size();
-                    let [x, y] = a.need::<2>("at", "a stamp (its centre)")?;
-                    let rect = rect_to_user(&info, [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]);
+                    let at = a.need::<2>("at", "a stamp (its centre)")?;
                     let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();
-                    let by = dynamic.then(|| self.session.stamp_by_line(&author));
-                    Shape::Stamp { rect, stamp, by }
+                    let by = self.session.stamp_signature(&author, true, true, true);
+                    pdfcraft_engine::company_stamps::builtin_shape(&info, at, stamp, by)
                 }
                 "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
                 "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },

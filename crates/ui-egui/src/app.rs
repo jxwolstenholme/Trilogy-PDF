@@ -263,6 +263,7 @@ impl PdfCraftApp {
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
             text_copies_inline: cfg!(target_arch = "wasm32"),
+            stamp_set_jobs: queue(&host, &wake, "pdfcraft-stamp-sets"),
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
             ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
             ocr_batches: queue(&host, &wake, "pdfcraft-ocr-files"),
@@ -497,6 +498,8 @@ impl PdfCraftApp {
             organize_zoom: 1.0,
             image_import: None,
             custom_stamps: Vec::new(),
+            settings_error: None,
+            settings_notice: None,
             stamp_dialog: None,
             optimize_run: None,
             reduce_quality: Default::default(),
@@ -994,7 +997,7 @@ impl PdfCraftApp {
         dialogs::show(self, ui);
         crate::notices::show(self, ui);
         // A notice or progress change made after the notices' turn (a finished job's result) is posted next pass: ask for it.
-        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() {
+        if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() || crate::notices::settings_notice_is_due(self) {
             ctx.request_repaint();
         }
         for view in &mut self.views {

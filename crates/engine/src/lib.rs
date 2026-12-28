@@ -27,6 +27,7 @@ pub mod camera_edges;
 pub mod catalog;
 pub mod commands;
 mod comments;
+pub mod company_stamps;
 pub mod compare;
 mod copy_image;
 pub use copy_image::{PagePicture, picture_at};

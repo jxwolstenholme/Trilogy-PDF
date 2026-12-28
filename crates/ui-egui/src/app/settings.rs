@@ -279,6 +279,12 @@ impl Settings for PdfCraftSettings {
     const PORTABLE_DIR: &'static str = "TrilogyPDFData";
 }
 
+/// The largest settings file the store writes: past it nothing is saved.
+const MAX_FILE_BYTES: u64 = if cfg!(target_arch = "wasm32") { 4 << 20 } else { craft::settings::store::MAX_CONFIG_BYTES };
+
+// The person's own stamps leave the other settings room in the file.
+const _: () = assert!(pdfcraft_engine::company_stamps::MAX_STORED_BYTES as u64 <= MAX_FILE_BYTES / 8 * 5);
+
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 
@@ -357,7 +363,7 @@ pub fn open() -> Store {
     };
     #[cfg(target_arch = "wasm32")]
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))
-        .files(std::sync::Arc::new(craft::settings::LocalStorageFiles::new(4 << 20)));
+        .files(std::sync::Arc::new(craft::settings::LocalStorageFiles::new(MAX_FILE_BYTES as usize)));
     Store::open_with(options).0
 }
 

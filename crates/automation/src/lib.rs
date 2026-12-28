@@ -19,6 +19,7 @@ mod area_schedule;
 mod batch;
 mod bates;
 mod comments;
+mod company_stamps;
 mod content;
 mod conventions;
 pub mod file_access;

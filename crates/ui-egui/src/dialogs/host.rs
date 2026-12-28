@@ -86,6 +86,9 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     // Comments.
     app.comment_props_pass(ctx);
     app.create_stamp_pass(ctx);
+    if let Some(fields) = param_ok(app, crate::stamp_sets_ui::WORDS_DIALOG) {
+        app.finish_words_stamp(&fields);
+    }
     app.summarize_pass();
 
     crate::colour_picker::colour_picker_pass(app, ctx);

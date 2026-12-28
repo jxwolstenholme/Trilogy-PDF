@@ -104,6 +104,30 @@ Layers and measurements are saved in the PDF itself in the standard way, so they
 
 Change the colour, thickness or fill of the tool in hand and use **Add to my tools** to keep it. **Save tool set…** writes your tools to a file; colleagues use **Load tool set…** so everyone marks up the same way.
 
+## Company stamps
+
+**Add a stamp** starts with the **Trilogy** stamps. Choose one, then click on the page. Each adds your name, the time and the date under its words, such as "By Ada at 2:14 pm, 2 Oct 2026".
+
+| Stamp | Colour | Means |
+| --- | --- | --- |
+| Approved, Paid | Green | Agreed or settled |
+| Approved with comments | Amber | Agreed, with points to deal with |
+| Revise and resubmit | Red | Not agreed: change it and send it again |
+| For information | Blue | To read; no answer needed |
+| Superseded | Grey | Replaced by something newer |
+| Draft | Purple | Not finished |
+| Received | Teal | Arrived and logged |
+
+The words always say what the colour does, so a black and white print loses nothing.
+
+The name is the one in **Preferences › Comment › Name on new comments**. The stamp list shows it, and tells you if none is set. A very long name is shortened on the stamp so the date and time still fit. Stamps print Western, Central and Eastern European letters, Greek and Cyrillic. Letters they can't print, such as Chinese or Arabic ones, show as "?"; the stamp list names any in your name before you place a stamp.
+
+To make your own, choose **Create stamp from words…**: type the words, pick a colour, and tick whether it adds your name, the date and the time. **Create custom stamp…** makes one from a picture or a PDF page instead. Right-click a stamp of your own to delete it.
+
+To share them, choose **Save stamp set…** and send the file to your team. They choose **Load stamp set…**, which adds your stamps to theirs. If one of your stamps can't go in the file, the rest are saved, the app names the one left out, and you keep it. Loading the same file again adds nothing twice. A file that is damaged, too large or not a stamp set is refused with the reason, and the stamps already there stay as they were. Your own stamps are kept with your preferences and can take up 10 MB there, about 7 MB of picture files. A stamp or a set that would take you past that is refused with the sizes; delete some stamps or use smaller pictures. A set holds up to 200 stamps and the same 10 MB, so every set the app saves can be loaded. A picture can be up to 4 MB, and can have up to 80 million pixels, more than an A3 sheet scanned at 600 dpi.
+
+Placed stamps are ordinary PDF stamps, so they show and print in other PDF programs.
+
 ## Overlay two drawings
 
 1. Open both PDFs, then choose **Compare files › Overlay drawings**.
@@ -143,4 +167,4 @@ A copy whose security settings forbid copying text or pages can still be merged,
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `measure_details`, `measure_schedule`, `measure_schedule_export`, `layer_assign`, `doc_overlay` and `comments_merge`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `measure_details`, `measure_schedule`, `measure_schedule_export`, `layer_assign`, `doc_overlay` and `comments_merge`. For stamps: `comment_add` with `stamp_group` "trilogy", `stamp_words`, `stamp_set_save`, `stamp_set_list` and `stamp_set_place`. See [the tool reference](../crates/automation/README.md).
