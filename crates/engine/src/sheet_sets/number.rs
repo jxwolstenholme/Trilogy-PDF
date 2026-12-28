@@ -22,7 +22,7 @@ pub enum Doubt {
     Unfinished,
     /// It could as well be a level, a revision or a project number.
     Weak,
-    /// It is away from the caption, with no lines around the boxes, and only figures: another box's number may be all it is.
+    /// It is away from the caption, or in the row under an empty box: it may be another box's number.
     Apart,
     /// The title block says one thing and this other place another.
     Named(NumberSource, String),
@@ -853,7 +853,7 @@ fn under_its_value(rows: &[([f64; 4], Option<bool>)], rect: &[f64; 4]) -> bool {
 }
 
 /// The number the caption at `rect` is for, where it is, and whether it is apart from the caption with nothing to say
-/// that they belong together.
+/// that they belong together: the lines around the boxes, when they weren't looked at, could.
 fn value_of(words: &Words, rules: &[[f64; 4]], rect: &[f64; 4], under_values: bool) -> Option<(Reading, [f64; 4], bool)> {
     let h = height(rect);
     let right = words.right(rect).filter(|(w, gap)| *gap <= h * 12.0 && letters(&w.text) != "OF");
@@ -907,7 +907,16 @@ fn value_of(words: &Words, rules: &[[f64; 4]], rect: &[f64; 4], under_values: bo
             if apart && !has_letter(&read.number) {
                 read.doubt = read.doubt.or(Some(Doubt::Apart));
             }
-            Some((below(first), read, first.rect, apart))
+            // Its box is there, large enough for a number, and holds none; or without lines, it is a whole row further down.
+            let next_row = in_box.is_none()
+                && match bounds {
+                    Some(b) => b[3] - rect[3] >= height(&first.rect) * 0.7,
+                    None => below(first) > (h * 3.0).max(height(&first.rect)),
+                };
+            if next_row {
+                read.doubt = read.doubt.or(Some(Doubt::Apart));
+            }
+            Some((below(first), read, first.rect, apart || in_box.is_none() && below(first) > h * 1.5))
         });
     match (right, under) {
         (Some((gap, ..)), Some((under, read, at, apart))) if gap > under.max(h) => Some((read, at, apart)),

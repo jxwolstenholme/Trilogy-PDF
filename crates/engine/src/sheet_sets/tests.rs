@@ -786,3 +786,16 @@ fn the_lines_around_a_title_blocks_boxes_say_whose_a_value_is() {
         assert_eq!(numbers, [Some(("A-101", NumberSource::TitleBlock, None)), None], "{way}");
     }
 }
+
+#[test]
+fn a_number_in_the_row_under_an_empty_box_is_not_compared_until_a_person_confirms_it() {
+    for ruled in ["2050 112 m 2344 112 l S ", ""] {
+        let sheet = |number: &str| {
+            let empty = boxed("", "").content.replace(" l S ", if ruled.is_empty() { " l n " } else { " l S " });
+            let number = format!("{ruled}BT /F1 12 Tf 2053 96 Td ({number}) Tj ET ");
+            Plan { content: empty + &number, ..a_plan() }
+        };
+        let out = compared(vec![sheet("S-310").file("one.pdf")], vec![sheet("S-310").file("two.pdf")]);
+        assert_eq!(out.sheets[0].status, SheetStatus::NotCompared, "{ruled}: {:?}", out.sheets);
+    }
+}

@@ -665,3 +665,31 @@ fn figures_away_from_the_caption_stay_doubtful_however_many_sheets_count_up_in_t
     trust_style(&mut all.iter_mut().collect::<Vec<_>>());
     assert!(all.iter().all(|n| n.doubt.is_some()), "{all:?}");
 }
+
+#[test]
+fn a_number_in_the_row_under_an_empty_box_is_doubtful() {
+    // The number's box is 31 high; the next row's value has no caption, and starts right under the empty box's.
+    let below = |ruled: bool, down: f64, x: f64| {
+        let [mut frame] = boxes(200.0, &[], 0.0, REV, ruled);
+        if ruled {
+            frame.rules.push([2050.0, 1565.0, 2344.0, 1565.0]);
+        }
+        frame.words.extend(line(x, 1565.0 + down, 12.0, "S-310"));
+        let clues = [frame];
+        let clues = Clues { frames: &clues, ..Clues::default() };
+        (full(clues), wants_rules(&clues))
+    };
+    for down in [4.0, 9.0] {
+        for x in [2053.0, 2070.0] {
+            for ruled in [false, true] {
+                let (read, wanted) = below(ruled, down, x);
+                assert_eq!((read.number.as_str(), read.doubt), ("S-310", Some(Doubt::Apart)), "{ruled} {down} {x}");
+                assert!(wanted, "the lines are looked at: {down} {x}");
+            }
+        }
+    }
+    // A caption in a cell of its own over its value's is as good as one box.
+    let [mut frame] = boxes(200.0, &["S-310"], 0.0, REV, true);
+    frame.rules.push([2050.0, 1551.0, 2344.0, 1551.0]);
+    assert_eq!(full(Clues { frames: &[frame], ..Clues::default() }).doubt, None);
+}
