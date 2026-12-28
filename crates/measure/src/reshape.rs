@@ -102,6 +102,9 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     if !extras.cutouts.is_empty() && info.area <= info.gross.unwrap_or(info.area) * 1e-9 {
         return Err(invalid("the cut-outs leave nothing of the area"));
     }
+    // The scale found for it stays the one it had, also where the corner that was looked up has moved.
+    let had = scale_found(doc, page, &was)?;
+    let points = starting_under(doc, page, points, had.as_ref())?;
     pdfcraft_annot::set_measured_points(doc, page, index, &points, meta).map_err(|e| invalid(&e.to_string()))?;
     let (r, mut d) = crate::annot(doc, page, index)?;
     // The new box has no room for the caption yet.
@@ -109,6 +112,40 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
         d.set(b"Rect".to_vec(), rect);
     }
     crate::extras::restate(doc, (r, d), &info, &scale, &extras, meta)
+}
+
+/// The scale that is set where [`crate::scale_for`] looks for the one of `points`.
+fn scale_found(doc: &Document, page: usize, points: &[Point]) -> Result<Option<Scale>> {
+    let p = crate::page(doc, page)?;
+    let at = crate::scale_point(doc, &p, points);
+    Ok(at.and_then(|at| set_at(&crate::viewports(doc, &p), at).cloned()))
+}
+
+fn set_at(viewports: &[crate::Viewport], at: Point) -> Option<&Scale> {
+    viewports.iter().find(|(b, _)| crate::within(b, at)).and_then(|(_, scale)| scale.as_ref())
+}
+
+/// The outline `points` starting at a corner on the page where `scale` is what is set (`None` for no scale), so that the
+/// schedule and [`crate::rescale`], which go by where an area starts, find that one for it. As it is where none is.
+pub(crate) fn starting_under(doc: &Document, page: usize, mut points: Vec<Point>, scale: Option<&Scale>) -> Result<Vec<Point>> {
+    /// A corner on the page is looked up this close to where it is.
+    const THERE: f64 = 0.03;
+    if scale_found(doc, page, &points)?.as_ref() == scale {
+        return Ok(points);
+    }
+    let p = crate::page(doc, page)?;
+    let viewports = crate::viewports(doc, &p);
+    let under = |corner: &Point| {
+        let at = crate::scale_point(doc, &p, std::slice::from_ref(corner));
+        at.is_some_and(|at| distance(at, *corner) <= THERE && set_at(&viewports, at) == scale)
+    };
+    let first = open_polygon(&points).iter().position(under).unwrap_or(0);
+    if first > 0 {
+        // The first corner again at the end is one corner, and not where it starts any more.
+        points.truncate(open_polygon(&points).len());
+        points.rotate_left(first);
+    }
+    Ok(points)
 }
 
 /// The cut-outs `holes` with the corners that weren't moved exactly where `had` has them.

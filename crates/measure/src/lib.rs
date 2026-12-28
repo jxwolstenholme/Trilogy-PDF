@@ -593,7 +593,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         Kind::Perimeter => {
             Shape::PolyLine { vertices: new.points.clone(), start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
-        Kind::Area | Kind::Volume => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        Kind::Area | Kind::Volume => {
+            Shape::Polygon { vertices: reshape::starting_under(doc, new.page, new.points.clone(), Some(&new.scale))?, cloud: false }
+        }
         // A dot at each point: an ink stroke of one point draws one the width of the line.
         Kind::Count => Shape::Ink { strokes: new.points.iter().map(|p| vec![*p]).collect() },
         Kind::Angle => {
