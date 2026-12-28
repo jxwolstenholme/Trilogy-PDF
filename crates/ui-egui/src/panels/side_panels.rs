@@ -718,7 +718,7 @@ impl DockPanels<PanelId> for Panels<'_> {
 impl Panels<'_> {
     fn comments_header(&mut self, ui: &mut Ui) {
         let Some((index, id)) = self.app.active_ids() else { return };
-        let enabled: Vec<&str> = ["comment.hide_all", "comment.summarize", "comment.export", "comment.import", "comment.flatten"]
+        let enabled: Vec<&str> = ["comment.hide_all", "comment.summarize", "comment.export", "comment.import", "comment.merge", "comment.flatten"]
             .into_iter()
             .filter(|id| pdfcraft_engine::commands::command(id).is_some_and(|spec| self.app.command_enabled(spec)))
             .collect();

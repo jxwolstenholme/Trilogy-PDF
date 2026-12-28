@@ -151,6 +151,7 @@ fn tools_that_read_a_path_are_held_to_the_read_root() {
         ("page_insert_file", json!({"doc": 1, "path": secret, "at": 1})),
         ("page_replace", json!({"doc": 1, "pages": [1], "path": secret})),
         ("doc_combine", json!({"paths": [s(&base.join("in/a.pdf")), secret], "out": out})),
+        ("comments_merge", json!({"doc": 1, "paths": [secret]})),
         ("doc_create_multiple", json!({"paths": [secret], "mode": "combine", "out": out})),
         ("doc_create", json!({"from": "images", "paths": [pic]})),
         ("stamp_custom", json!({"doc": 1, "page": 1, "path": secret, "at": [10, 10]})),
