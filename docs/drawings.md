@@ -61,7 +61,7 @@ Choose a tool, then click on the drawing.
 | Count | click each item; Enter finishes |
 | Angle, Radius, Diameter | follow the hint in the panel |
 
-Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
+Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Lines on a layer that is switched off are ignored. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
 
 ### Measure a room with one click
 
@@ -111,6 +111,10 @@ Choose the **Select** tool and click the edge of an area or a volume. Drag a cor
 
 A corner can't be dragged to where the sides would cross, or where a cut-out would run over the edge or into another one. The shape goes back to what it was and a message says why.
 
+A locked area can't be reshaped, nor can one in a file that doesn't allow comments: if you drag it, it stays and a message says why. An area on a layer that is switched off has no handles; switch the layer on to correct it.
+
+On a sheet whose parts have different scales, a corrected area keeps the scale it was measured with. The schedule and **Recalculate measurements** use that scale too, as long as one of its corners lies in the part that has it. With no corner left there, the schedule goes by the part the area is in and says that the drawing shows another figure.
+
 ### Take columns and cores out of an area
 
 1. Measure the area.
@@ -145,7 +149,7 @@ Copied and pasted areas, and areas sent through a comment data file (XFDF), keep
 
 ## Layers
 
-Before you measure or mark up, type or choose a **Layer**, such as `GIA` or `Glazing`. New work goes on it. You can hide or show each layer, and move what you have selected to another one.
+Before you measure or mark up, type or choose a **Layer**, such as `GIA` or `Glazing`. New work goes on it. You can hide or show each layer. What is on a hidden layer can't be clicked or dragged on the page. You can also move what you have selected to another one.
 
 Layers and measurements are saved in the PDF itself in the standard way, so they show in other PDF programs. Whether another program offers the layer switches or recalculates the measurements depends on that program.
 

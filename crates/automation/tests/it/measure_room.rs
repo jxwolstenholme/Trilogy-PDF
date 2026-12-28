@@ -12,7 +12,7 @@ fn plan() -> Vec<u8> {
     sheets(content, "", "")
 }
 /// Two pages of 400 by 300 points turned a quarter, the first with `content`; `catalog` and `page` go into their dictionaries.
-fn sheets(content: &str, catalog: &str, page: &str) -> Vec<u8> {
+pub(crate) fn sheets(content: &str, catalog: &str, page: &str) -> Vec<u8> {
     let objects = [
         format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
         "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_owned(),
@@ -36,7 +36,7 @@ fn sheets(content: &str, catalog: &str, page: &str) -> Vec<u8> {
     pdf.into_bytes()
 }
 
-fn workdir(name: &str) -> PathBuf {
+pub(crate) fn workdir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pdfcraft-measure-room-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -48,7 +48,7 @@ fn open(dir: &Path) -> (Automation, u64) {
     let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].as_u64().unwrap();
     (a, doc)
 }
-fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
+pub(crate) fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
     match a.call(tool, &args).unwrap_or_else(|e| panic!("{tool} {args}: {e}")).remove(0) {
         Content::Json(v) => v,
         other => panic!("{tool}: {other:?}"),
@@ -58,7 +58,7 @@ fn refused(a: &mut Automation, args: &Value) -> String {
     a.call("measure_room", args).map(|_| ()).expect_err(&args.to_string()).to_string()
 }
 /// Where a point of the drawing shows on its turned page.
-fn shown(x: f64, y: f64) -> Value {
+pub(crate) fn shown(x: f64, y: f64) -> Value {
     json!([y, x])
 }
 fn value(room: &Value) -> f64 {

@@ -2,7 +2,10 @@
 use std::sync::Arc;
 
 use crate::measure::rooms::{self, NoRoom, Options, Room};
-use crate::measure::{Extras, Kind, NewMeasurement, Point, Scale, snap::Geometry};
+use crate::measure::{
+    Extras, Kind, NewMeasurement, Point, Scale,
+    snap::{Geometry, Limits},
+};
 use crate::{Document, Edit, Style};
 
 /// What a search for a room gave.
@@ -65,11 +68,11 @@ impl FoundRoom {
 }
 
 impl Document {
-    /// The layers switched off in the view, whose lines a room has no walls in.
-    fn hidden_layers(&self) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {
+    /// The layers switched off in the view: nothing snaps to their lines, and a room has no walls in them.
+    pub(crate) fn hidden_layers(&self) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {
         self.info.layers.iter().filter(|l| !l.visible).map(|l| pdfcraft_cos::ObjRef::new(l.id.0, l.id.1)).collect()
     }
-    /// Which layers are switched off, as a number that changes with them: lines read for [`Self::room_job`] hold for one.
+    /// Which layers are switched off, as a number that changes with them: lines read from a page hold for one.
     pub fn layers_shown(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -95,7 +98,7 @@ impl Document {
             if let Ok(None) = crate::measure::scale_set_at(&cos, page, click) {
                 return RoomSearch { lines, found: Err(NoRoom::NoScale) };
             }
-            let read = lines.or_else(|| crate::measure::snap::geometry_shown(&cos, page, off).ok().map(Arc::new));
+            let read = lines.or_else(|| crate::measure::snap::geometry_shown(&cos, page, Limits::DEFAULT, off).ok().map(Arc::new));
             let Some(lines) = read else { return RoomSearch { lines: None, found: Err(NoRoom::NoPage) } };
             let found = rooms::find_on_page(&cos, page, &lines, click, options).map(|(room, scale)| FoundRoom::new(page, room, scale));
             RoomSearch { lines: Some(lines), found }

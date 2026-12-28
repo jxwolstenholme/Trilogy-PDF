@@ -1085,6 +1085,39 @@ fn full_save_is_readable_and_smaller_after_deletes() {
     assert_eq!(page_texts(&s2, id2), ["Page 4", "Page 5"]);
 }
 
+/// Which layer hides a comment, as the file is read and as the comments are listed again after an edit.
+#[test]
+fn a_comment_is_known_by_the_layer_that_hides_it() {
+    let note = |oc: &str| format!("<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] {oc} >>");
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [5 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>")
+        .obj("<< /Type /OCG /Name (On) >>")
+        .obj("<< /Type /OCG /Name (Off) >>")
+        .obj(note(""))
+        .obj(note("/OC 4 0 R"))
+        .obj(note("/OC 5 0 R"))
+        .obj(note("/OC 12 0 R"))
+        .obj(note("/OC 13 0 R"))
+        .obj(note("/OC 14 0 R"))
+        .obj("<< /Type /OCMD /OCGs [5 0 R] >>")
+        .obj("<< /Type /OCMD /OCGs 5 0 R /P /AllOff >>")
+        .obj("<< /Type /OCMD /OCGs 5 0 R >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(pdf), None).unwrap();
+    let hidden = |s: &Session| {
+        let info = &s.get(id).unwrap().info;
+        info.annotations.iter().filter(|a| a.on_hidden_layer(info)).map(|a| a.index).collect::<Vec<_>>()
+    };
+    assert_eq!(hidden(&s), [2, 3, 5]);
+    s.apply(id, Edit::LockAnnotation { page: 0, index: 0, locked: true }).unwrap();
+    assert_eq!(hidden(&s), [2, 3, 5]);
+    s.set_layer_visible(id, 1, true);
+    assert_eq!(hidden(&s), [0_usize; 0]);
+}
+
 #[test]
 fn layer_choices_survive_edits() {
     // No layers in the fixture: just make sure refresh keeps working with an empty list and

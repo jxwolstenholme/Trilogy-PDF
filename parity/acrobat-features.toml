@@ -4635,8 +4635,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["measure.snap"]
 tools = ["measure_snap"]
-evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_tool_covers_all_targets", "crates/measure/src/tests.rs::nested_forms_transforms_curves_and_cycles_are_bounded", "crates/measure/src/tests.rs::snap_paths_endpoints_midpoints_and_intersections", "crates/ui-egui/tests/it/ui.rs::the_measure_snap_marker_shows_before_the_first_point", "crates/ui-egui/tests/it/ui.rs::shift_on_another_page_does_not_constrain_to_the_first_pages_points"]
-notes = "Paths, endpoints, midpoints and intersections of painted vector geometry, including transformed Form XObjects. On the page, a marker names the snap target for every point, the first included (#6116). Cubics flattened to 0.2 user units. Bounded extraction and dense-intersection limits are reported. Raster/text outlines, clipping and optional-content visibility are not interpreted."
+evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_tool_covers_all_targets", "crates/measure/src/tests.rs::nested_forms_transforms_curves_and_cycles_are_bounded", "crates/measure/src/tests.rs::snap_paths_endpoints_midpoints_and_intersections", "crates/ui-egui/tests/it/ui.rs::the_measure_snap_marker_shows_before_the_first_point", "crates/ui-egui/tests/it/ui.rs::shift_on_another_page_does_not_constrain_to_the_first_pages_points", "crates/automation/tests/it/measure_layers.rs::nothing_snaps_to_lines_on_a_layer_that_is_off", "crates/ui-egui/tests/it/area_corners.rs::points_stop_snapping_to_a_layer_while_it_is_off"]
+notes = "Paths, endpoints, midpoints and intersections of painted vector geometry, including transformed Form XObjects. On the page, a marker names the snap target for every point, the first included (#6116). Cubics flattened to 0.2 user units. Bounded extraction and dense-intersection limits are reported. Lines on a layer that is switched off are left out, also inside forms and while a point is being placed. Raster/text outlines and clipping are not interpreted."
 
 [[feature]]
 id = "comment.measure-info-panel"
@@ -4706,8 +4706,8 @@ tier = "P2"
 milestone = "M12"
 status = "shipped"
 tools = ["measure_reshape"]
-evidence = ["crates/ui-egui/tests/it/area_corners.rs::an_area_drawn_by_hand_is_put_right_by_dragging_its_corners", "crates/automation/tests/it/measure_room.rs::a_shape_that_crosses_itself_or_leaves_the_page_is_refused_and_nothing_changes"]
-notes = "The corners of a saved area or volume, and those of its cut-outs, are dragged with the Select tool, or given by the tool; the value is worked out again. A shape that would cross itself, leave the page or run past its cut-outs is refused."
+evidence = ["crates/ui-egui/tests/it/area_corners.rs::an_area_drawn_by_hand_is_put_right_by_dragging_its_corners", "crates/automation/tests/it/measure_room.rs::a_shape_that_crosses_itself_or_leaves_the_page_is_refused_and_nothing_changes", "crates/measure/src/reshape_tests.rs::however_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedule_says_so", "crates/automation/tests/it/measure_layers.rs::a_reshape_never_removes_a_cut_out_by_leaving_it_out_of_the_list", "crates/ui-egui/tests/it/area_corners.rs::a_drag_of_a_locked_area_says_why_it_stays"]
+notes = "The corners of a saved area or volume, and those of its cut-outs, are dragged with the Select tool, or given by the tool; the value is worked out again. A shape that would cross itself, leave the page, be flat or run past its cut-outs is refused. On a sheet with several scales the area starts at a corner under its own scale while it has one, so the drawing, the schedule and Recalculate measurements agree. A drag of a locked area, or in a file that forbids comments, says why nothing moves."
 
 [[feature]]
 id = "comment.measure-schedule"
@@ -4730,8 +4730,8 @@ milestone = "M12"
 status = "shipped"
 commands = []
 tools = ["layer_assign"]
-evidence = ["crates/automation/tests/it/automation.rs::take_offs_on_layers_total_rescale_and_export", "crates/ui-egui/tests/it/drawings.rs::a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer"]
-notes = "Annotations are put on optional content groups by name; the group is made when it is new."
+evidence = ["crates/automation/tests/it/automation.rs::take_offs_on_layers_total_rescale_and_export", "crates/ui-egui/tests/it/drawings.rs::a_markup_tool_is_one_command_away_and_draws_on_the_chosen_layer", "crates/ui-egui/tests/it/area_corners.rs::what_is_on_a_layer_that_is_off_has_no_handles_and_takes_no_press"]
+notes = "Annotations are put on optional content groups by name; the group is made when it is new. While its layer is off, a comment has no handles and takes no press on the page."
 
 [[feature]]
 id = "comment.markup-sets"

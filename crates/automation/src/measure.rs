@@ -157,12 +157,20 @@ impl Automation {
     }
     /// Move the corners of a saved area or volume, and with `cutouts` those of what is cut out of it.
     pub(crate) fn measurement_reshape(&mut self, a: &Args) -> Result<Value> {
-        let (page, index, _) = self.measured_area(a)?;
+        let (page, index, had) = self.measured_area(a)?;
         let points = self.points_on(a, page, a.get("points"))?;
         let edit = if let Some(outlines) = a.get("cutouts") {
             let outlines = outlines.as_array().filter(|l| l.len() <= measure::MAX_POINTS);
             let outlines = outlines.ok_or_else(|| ToolError::InvalidArgs("cutouts must be a list of outlines, each a list of [x,y]".into()))?;
             let cutouts = outlines.iter().map(|o| self.points_on(a, page, Some(o))).collect::<Result<Vec<_>>>()?;
+            if cutouts.len() != had.len() {
+                let had = if had.len() == 1 { "1 cut-out".to_owned() } else { format!("{} cut-outs", had.len()) };
+                return Err(ToolError::InvalidArgs(format!(
+                    "the area has {had} and cutouts lists {}: list every one, in order, or leave cutouts out to keep them as they are; \
+                     measure_cutout_remove takes one away and measure_cutout adds one",
+                    cutouts.len()
+                )));
+            }
             Edit::ReshapeArea { page, index, points, cutouts }
         } else {
             Edit::ReshapeAnnotation { page, index, points }

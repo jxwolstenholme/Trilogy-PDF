@@ -62,6 +62,7 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
         no_rotate,
         points: Vec::new(),
         cutouts: Vec::new(),
+        layer: None,
         text_box: None,
         popup: None,
     };
@@ -101,6 +102,7 @@ fn listed(page: usize, index: usize, contents: &str, parent: Option<(usize, usiz
         no_rotate: false,
         points: Vec::new(),
         cutouts: Vec::new(),
+        layer: None,
         text_box: None,
         popup: None,
     }
@@ -203,6 +205,7 @@ fn annotation(subtype: &str, contents: Option<&str>, fill_sign: bool) -> Annotat
         no_rotate: false,
         points: Vec::new(),
         cutouts: Vec::new(),
+        layer: None,
         text_box: None,
         popup: None,
     }
@@ -543,6 +546,7 @@ fn a_replace_text_group_makes_replace_text_defaults() {
         no_rotate: false,
         points: Vec::new(),
         cutouts: Vec::new(),
+        layer: None,
         text_box: None,
         popup: None,
     };

@@ -27,6 +27,9 @@ fn sound(doc: &Document, page: usize, kind: Kind, points: &[Point]) -> Result<()
         return Err(invalid("a corner can't go there: the sides of the area would cross"));
     }
     crate::validate_geometry(kind, points)?;
+    if flat(points) {
+        return Err(invalid("the corners lie on one line, so there is no area between them"));
+    }
     let (w, h) = crate::page(doc, page)?.display_size(doc);
     let sheet = [crate::view_to_user(doc, page, [0.0, 0.0])?, crate::view_to_user(doc, page, [w, h])?];
     let off = |k: usize| {
@@ -34,6 +37,13 @@ fn sound(doc: &Document, page: usize, kind: Kind, points: &[Point]) -> Result<()
         of(points, f64::max, f64::MIN) <= of(&sheet, f64::min, f64::MAX) || of(points, f64::min, f64::MAX) >= of(&sheet, f64::max, f64::MIN)
     };
     if off(0) || off(1) { Err(invalid("the area would be off the page")) } else { Ok(()) }
+}
+
+/// Whether an outline is a line and no area: narrower across than anybody could draw.
+fn flat(points: &[Point]) -> bool {
+    const NARROWEST: f64 = 1e-5;
+    let longest = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| distance(*a, *b)).fold(0.0, f64::max);
+    cutouts::covered(points, &[points.to_vec()]).is_ok_and(|area| area <= longest * NARROWEST)
 }
 
 /// Whether two sides of an outline that aren't neighbours meet.
@@ -57,6 +67,11 @@ fn clashes((outline, now): (&[Point], &[Vec<Point>]), (before, was): (&[Point], 
     };
     let over =
         |a: &Vec<Point>, b: &Vec<Point>| Ok::<_, crate::MeasureError>(cutouts::covered(a, std::slice::from_ref(b))? > size(a)?.min(size(b)?) * PART);
+    // One that is smaller than its cut-outs has no place for them wherever it is.
+    let largest = now.iter().map(size).try_fold(0.0, |most: f64, one| one.map(|one| most.max(one)))?;
+    if outline != before && size(&outline.to_vec())? < largest {
+        return Err(invalid("the area would be smaller than what is cut out of it"));
+    }
     for (i, hole) in now.iter().enumerate() {
         if past(outline, hole)? && !was.get(i).map_or(Ok(false), |h| past(before, h))? {
             return Err(invalid("a corner can't go there: what is cut out would run past the edge of the area"));
@@ -73,7 +88,8 @@ fn clashes((outline, now): (&[Point], &[Vec<Point>]), (before, was): (&[Point], 
 
 /// Give the area or volume at `page` and `index` the corners `points` (user space), and work its value out again. What is
 /// cut out of it stays where it is unless `holes` moves it too, and its scale, depth, description, layer and look stay. A
-/// shape that crosses itself or its cut-outs, or that is off the page, is refused.
+/// shape that crosses itself or its cut-outs, that is flat or off the page, or `holes` that aren't as many as the cut-outs it
+/// has, are refused.
 pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Point], holes: Option<&[Vec<Point>]>, meta: &Meta) -> Result<()> {
     let (_, d) = crate::annot(doc, page, index)?;
     let kind = shaped(doc, &d).ok_or_else(|| invalid("only an area or a volume has corners to move"))?;
@@ -95,6 +111,11 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     let points = open_polygon(&points).to_vec();
     sound(doc, page, kind, &points)?;
     let had = Extras::read(doc, &d, kind)?;
+    if let Some(given) = holes.map(<[_]>::len).filter(|given| *given != had.cutouts.len()) {
+        let has = had.cutouts.len();
+        let many = |n: usize| if n == 1 { format!("{n} cut-out") } else { format!("{n} cut-outs") };
+        return Err(invalid(&format!("the area has {}, and outlines were given for {given}: give one for each, in order", many(has))));
+    }
     let holes = holes.map_or_else(|| Ok(had.cutouts.clone()), |holes| moved(holes, &had.cutouts))?;
     clashes((&points, &holes), (open_polygon(&was), &had.cutouts))?;
     let extras = Extras { cutouts: holes, ..had };
@@ -102,9 +123,16 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     if !extras.cutouts.is_empty() && info.area <= info.gross.unwrap_or(info.area) * 1e-9 {
         return Err(invalid("the cut-outs leave nothing of the area"));
     }
-    // The scale found for it stays the one it had, also where the corner that was looked up has moved.
-    let had = scale_found(doc, page, &was)?;
-    let points = starting_under(doc, page, points, had.as_ref())?;
+    // Its own scale is what the schedule has to find for it, also after a time wholly in a part with another. Where none of its
+    // corners has that one, the scale found stays the one it was.
+    let user_unit = crate::page(doc, page)?.user_unit(doc);
+    let points = match starting_where(doc, page, &points, |set| is_own(&scale, set, user_unit))? {
+        Some(points) => points,
+        None => {
+            let had = scale_found(doc, page, &was)?;
+            starting_where(doc, page, &points, |set| set == had.as_ref())?.unwrap_or(points)
+        }
+    };
     pdfcraft_annot::set_measured_points(doc, page, index, &points, meta).map_err(|e| invalid(&e.to_string()))?;
     let (r, mut d) = crate::annot(doc, page, index)?;
     // The new box has no room for the caption yet.
@@ -125,27 +153,45 @@ fn set_at(viewports: &[crate::Viewport], at: Point) -> Option<&Scale> {
     viewports.iter().find(|(b, _)| crate::within(b, at)).and_then(|(_, scale)| scale.as_ref())
 }
 
-/// The outline `points` starting at a corner on the page where `scale` is what is set (`None` for no scale), so that the
-/// schedule and [`crate::rescale`], which go by where an area starts, find that one for it. As it is where none is.
-pub(crate) fn starting_under(doc: &Document, page: usize, mut points: Vec<Point>, scale: Option<&Scale>) -> Result<Vec<Point>> {
-    /// A corner on the page is looked up this close to where it is.
-    const THERE: f64 = 0.03;
-    if scale_found(doc, page, &points)?.as_ref() == scale {
-        return Ok(points);
-    }
+/// Whether `set`, the scale set over a place (`None` for none), gives the figures that `own` does.
+fn is_own(own: &Scale, set: Option<&Scale>, user_unit: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= b.abs() * 1e-9;
+    set.map_or_else(
+        || crate::schedule::on_paper(own, user_unit),
+        |set| {
+            let lengths =
+                near(own.x * own.distance_factor, set.x * set.distance_factor) && near(own.y * own.distance_factor, set.y * set.distance_factor);
+            lengths
+                && near(own.x * own.y * own.area_factor, set.x * set.y * set.area_factor)
+                && (&own.unit, &own.area_unit) == (&set.unit, &set.area_unit)
+        },
+    )
+}
+
+/// The outline `points` starting at a corner on the page with its own scale `own` set over it, so that the schedule and
+/// [`crate::rescale`], which go by where an area starts, find that one for it. As it is where no corner has it.
+pub(crate) fn starting_under(doc: &Document, page: usize, points: Vec<Point>, own: &Scale) -> Result<Vec<Point>> {
+    let user_unit = crate::page(doc, page)?.user_unit(doc);
+    Ok(starting_where(doc, page, &points, |set| is_own(own, set, user_unit))?.unwrap_or(points))
+}
+
+/// The outline `points` starting at a corner on the page where the scale that is set `fits` (`None` for no scale), or `None`
+/// when it has no such corner.
+fn starting_where(doc: &Document, page: usize, points: &[Point], fits: impl Fn(Option<&Scale>) -> bool) -> Result<Option<Vec<Point>>> {
     let p = crate::page(doc, page)?;
     let viewports = crate::viewports(doc, &p);
-    let under = |corner: &Point| {
-        let at = crate::scale_point(doc, &p, std::slice::from_ref(corner));
-        at.is_some_and(|at| distance(at, *corner) <= THERE && set_at(&viewports, at) == scale)
-    };
-    let first = open_polygon(&points).iter().position(under).unwrap_or(0);
-    if first > 0 {
-        // The first corner again at the end is one corner, and not where it starts any more.
-        points.truncate(open_polygon(&points).len());
-        points.rotate_left(first);
+    let under = |at: Option<Point>| at.is_some_and(|at| fits(set_at(&viewports, at)));
+    if under(crate::scale_point(doc, &p, points)) {
+        return Ok(Some(points.to_vec()));
     }
-    Ok(points)
+    let open = open_polygon(points);
+    let Some(first) = open.iter().position(|corner| crate::on_page(doc, &p, *corner) && under(crate::scale_point(doc, &p, &[*corner]))) else {
+        return Ok(None);
+    };
+    // The first corner again at the end is one corner, and not where it starts any more.
+    let mut points = open.to_vec();
+    points.rotate_left(first);
+    Ok(Some(points))
 }
 
 /// The cut-outs `holes` with the corners that weren't moved exactly where `had` has them.

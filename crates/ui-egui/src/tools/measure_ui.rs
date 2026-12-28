@@ -452,7 +452,8 @@ const SNAP_SMALL_FILE: usize = 8 * 1024 * 1024;
 /// Whether the snapping geometry of `page` as it is now is at hand, starting (on the queue) or
 /// collecting the read when it isn't.
 fn load_paths(state: &mut MeasureView, doc: &Document, page: usize) -> bool {
-    let generation = doc.edit_generation();
+    // An edit or a layer switched off or on: read again, once.
+    let generation = doc.measurement_paths_generation();
     let current = |p: usize, g: u64| p == page && g == generation;
     if state.paths.as_ref().is_some_and(|(p, g, _)| current(*p, *g)) {
         return true;
@@ -1009,6 +1010,38 @@ mod tests {
         assert!(state.pending_read.is_none());
         let geometry = state.paths.as_ref().and_then(|(_, _, g)| g.as_ref().ok()).expect("read");
         assert!(geometry.segment_count() > 0);
+    }
+
+    /// Switching a layer reads a big drawing again once, not each time the pointer moves.
+    #[test]
+    fn a_layer_switched_off_or_on_reads_the_drawing_once() {
+        let lines = "10 10 m 200 200 l S\n".repeat(measure::snap::Limits::WITHIN_A_FRAME.segments + 1);
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /Order [5 0 R] >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Properties << /L 5 0 R >> >> >>")
+            .stream("", format!("{lines} /OC /L BDC 10 250 m 200 250 l S EMC"))
+            .obj("<< /Type /OCG /Name (Existing) >>")
+            .build();
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open_new("plan.pdf", Arc::new(pdf)).unwrap();
+        let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
+        let snaps = |state: &MeasureView| {
+            let paths = state.paths.as_ref().and_then(|(_, _, g)| g.as_ref().ok()).expect("read");
+            paths.snap([100.0, 251.0], 5.0, state.snaps).unwrap().is_some()
+        };
+        for on in [true, false, true] {
+            session.set_layer_visible(id, 0, on);
+            let doc = session.get(id).unwrap();
+            assert!(!load_paths(&mut state, doc, 0), "nothing of the old layers is used meanwhile");
+            assert!(!takes_clicks(&state));
+            assert!(!load_paths(&mut state, doc, 0));
+            assert_eq!(state.reads.as_ref().map(|q| q.run_inline(9)), Some(1), "one read");
+            for _ in 0..3 {
+                assert!(load_paths(&mut state, doc, 0) && state.pending_read.is_none(), "then it is at hand");
+            }
+            assert_eq!(snaps(&state), on);
+        }
     }
 
     /// A small file can hold more than a frame can read: it goes to the queue, and comes whole.

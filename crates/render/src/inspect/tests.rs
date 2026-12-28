@@ -472,6 +472,7 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         no_rotate: true,
         points: Vec::new(),
         cutouts: Vec::new(),
+        layer: None,
         text_box: None,
         popup: None,
     };
@@ -2776,6 +2777,7 @@ mod group_tests {
             no_rotate: false,
             points: Vec::new(),
             cutouts: Vec::new(),
+            layer: None,
             text_box: None,
             popup: None,
         }

@@ -367,6 +367,14 @@ impl Walker<'_> {
         };
         corners().map_or(clip, |c| clip.within(c))
     }
+    /// Add a painted `path`, unless it is on a hidden layer: nothing is seen of it, so nothing snaps to it and it stops no room.
+    fn paint(&mut self, path: &mut Geometry, look: Look, clip: Clip) {
+        if self.layers.hidden() {
+            path.segs.clear();
+            path.tgts.clear();
+        }
+        self.geometry.paint(path, look, clip);
+    }
     fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
         self.streams = self.streams.saturating_add(1);
         let mut matrix = initial;
@@ -500,9 +508,7 @@ impl Walker<'_> {
                     {
                         path.edge(a, b);
                     }
-                    let mut look = ink.look(&paint, matrix);
-                    look.invisible |= self.layers.hidden();
-                    self.geometry.paint(&mut path, look, clip);
+                    self.paint(&mut path, ink.look(&paint, matrix), clip);
                     clip = after;
                     closures.clear();
                     current = None;
@@ -588,9 +594,9 @@ pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -
     read(doc, page_index, limits, HashSet::new())
 }
 
-/// The page's geometry with what the layers `hidden` hold marked as not showing: a room has no walls there.
-pub fn geometry_shown(doc: &Document, page_index: usize, hidden: HashSet<ObjRef>) -> Result<Geometry> {
-    read(doc, page_index, Limits::DEFAULT, hidden)
+/// The page's geometry within `limits`, without what is on the layers `hidden`.
+pub fn geometry_shown(doc: &Document, page_index: usize, limits: Limits, hidden: HashSet<ObjRef>) -> Result<Geometry> {
+    read(doc, page_index, limits, hidden)
 }
 
 fn read(doc: &Document, page_index: usize, limits: Limits, hidden: HashSet<ObjRef>) -> Result<Geometry> {

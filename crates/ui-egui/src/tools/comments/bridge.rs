@@ -286,8 +286,7 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         Vec::new()
     };
     let drawn_signature = a.fill_sign && a.subtype == "Ink" && rect.height() > 0.0;
-    let measured = matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"));
-    let handle_rule = if measured && !measured_area(a) {
+    let handle_rule = if measures(a) && !measured_area(a) {
         HandleRule::FixedPoints
     } else if kind == AnnotationKind::Callout && a.text_box.is_none() {
         HandleRule::NoResize
@@ -334,8 +333,12 @@ pub(crate) fn annotations(info: &DocInfo, map: &PageMap<'_>, tool: QuickTool, al
             members.entry(*p).or_default().push(m);
         }
     }
-    let mut shown: Vec<(usize, &Annotation)> =
-        all.iter().enumerate().filter(|(_, a)| a.is_comment() && a.subtype != "Popup" && map.shows(a.page) && pick(a)).collect();
+    // What is on a layer that is switched off isn't seen, so it has no handles and takes no press.
+    let mut shown: Vec<(usize, &Annotation)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.on_hidden_layer(info) && a.is_comment() && a.subtype != "Popup" && map.shows(a.page) && pick(a))
+        .collect();
     // In paint order (`/Annots`), not the inspection's: the framework takes the last listed as the topmost.
     shown.sort_by_key(|(_, a)| (a.page, a.index));
     shown.into_iter().filter_map(|(i, a)| marked(map, a, members.get(&i).map_or(&[][..], Vec::as_slice), allowed)).collect()
@@ -455,6 +458,17 @@ pub(crate) fn parts(
         Some(tip) => part.tip_now(tip),
         None => part,
     }]
+}
+
+/// Whether a comment is a measurement.
+fn measures(a: &Annotation) -> bool {
+    matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"))
+}
+
+/// Whether the comment `id` is a measurement.
+pub(super) fn is_measured(info: &DocInfo, id: AnnotationId) -> bool {
+    let (page, index) = key_of(id);
+    engine(info, page, index).is_some_and(measures)
 }
 
 fn engine(info: &DocInfo, page: usize, index: usize) -> Option<&Annotation> {
