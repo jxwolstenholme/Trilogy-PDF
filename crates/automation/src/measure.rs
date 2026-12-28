@@ -71,6 +71,28 @@ pub(crate) fn on_layer(a: &Args, edit: Edit) -> Result<Edit> {
     })
 }
 
+/// Leave out, or count in, the parts of `found` that the call names by number.
+fn choose_parts(a: &Args, found: &mut pdfcraft_engine::FoundRoom) -> Result<()> {
+    let named = |key: &str| -> Result<Vec<usize>> {
+        let wrong = || ToolError::InvalidArgs(format!("{key} must list parts by number, from 1 to {}", found.room.parts.len()));
+        let Some(given) = a.get(key).filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+        let all = given.as_array().ok_or_else(wrong)?;
+        let number =
+            |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1)).filter(|n| *n < found.room.parts.len());
+        all.iter().map(|v| number(v).ok_or_else(wrong)).collect()
+    };
+    let (out, floor) = (named("leave_out")?, named("count_in")?);
+    if out.iter().any(|n| floor.contains(n)) {
+        return Err(ToolError::InvalidArgs("a part can't be both left out and counted in".into()));
+    }
+    for (n, counted) in out.into_iter().map(|n| (n, false)).chain(floor.into_iter().map(|n| (n, true))) {
+        if !found.count_part(n, counted) {
+            return Err(failed("no plain outline is left with that choice of parts"));
+        }
+    }
+    Ok(())
+}
+
 impl Automation {
     /// What the measurements on each layer add up to.
     pub(crate) fn measurement_totals(&self, a: &Args) -> Result<Value> {
@@ -133,6 +155,28 @@ impl Automation {
         let found = found.ok_or_else(|| failed("there is no saved area or volume at that page and index"))?;
         Ok((page, index, found.extras.cutouts))
     }
+    /// Move the corners of a saved area or volume, and with `cutouts` those of what is cut out of it.
+    pub(crate) fn measurement_reshape(&mut self, a: &Args) -> Result<Value> {
+        let (page, index, had) = self.measured_area(a)?;
+        let points = self.points_on(a, page, a.get("points"))?;
+        let edit = if let Some(outlines) = a.get("cutouts") {
+            let outlines = outlines.as_array().filter(|l| l.len() <= measure::MAX_POINTS);
+            let outlines = outlines.ok_or_else(|| ToolError::InvalidArgs("cutouts must be a list of outlines, each a list of [x,y]".into()))?;
+            let cutouts = outlines.iter().map(|o| self.points_on(a, page, Some(o))).collect::<Result<Vec<_>>>()?;
+            if cutouts.len() != had.len() {
+                let had = if had.len() == 1 { "1 cut-out".to_owned() } else { format!("{} cut-outs", had.len()) };
+                return Err(ToolError::InvalidArgs(format!(
+                    "the area has {had} and cutouts lists {}: list every one, in order, or leave cutouts out to keep them as they are; \
+                     measure_cutout_remove takes one away and measure_cutout adds one",
+                    cutouts.len()
+                )));
+            }
+            Edit::ReshapeArea { page, index, points, cutouts }
+        } else {
+            Edit::ReshapeAnnotation { page, index, points }
+        };
+        self.apply_area(a, page, index, edit)
+    }
     pub(crate) fn measurement_cutout(&mut self, a: &Args) -> Result<Value> {
         let (page, index, mut cutouts) = self.measured_area(a)?;
         let new = a.get("cutouts").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= measure::MAX_POINTS);
@@ -156,7 +200,11 @@ impl Automation {
         self.apply_cutouts(a, page, index, cutouts)
     }
     fn apply_cutouts(&mut self, a: &Args, page: usize, index: usize, cutouts: Vec<Vec<measure::Point>>) -> Result<Value> {
-        let mut out = self.apply(a, Edit::SetCutouts { page, index, cutouts })?;
+        self.apply_area(a, page, index, Edit::SetCutouts { page, index, cutouts })
+    }
+    /// Apply `edit` to an area, and say what it then measures.
+    fn apply_area(&mut self, a: &Args, page: usize, index: usize, edit: Edit) -> Result<Value> {
+        let mut out = self.apply(a, edit)?;
         let all = self.doc(a)?.measurements().map_err(failed)?;
         if let Some(m) = all.measurements.iter().find(|m| m.page == page && m.index == index) {
             out["reading"] = json!(m.reading);
@@ -166,8 +214,7 @@ impl Automation {
     }
     pub(crate) fn measurement_add(&mut self, a: &Args, kind: Kind) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
-        let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
+        let scale = self.doc(a)?.measurement_scale_for(page, &points).map_err(failed)?;
         let edit = Edit::AddMeasurement(NewMeasurement {
             page,
             kind,
@@ -180,12 +227,59 @@ impl Automation {
         });
         self.apply(a, on_layer(a, edit)?)
     }
+    /// The room round a point: what it measures, or with `add` the area itself.
+    pub(crate) fn measurement_room(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let [x, y] = a.nums::<2>("at")?.ok_or_else(|| ToolError::InvalidArgs("at must be [x, y], a point inside the room".into()))?;
+        let doc = self.doc(a)?;
+        let at = doc.measurement_to_user(page, [x, y]).map_err(failed)?;
+        let defaults = measure::rooms::Options::default();
+        let given = a.opt_num("gap")?;
+        let gap = match given {
+            // In the scale's own unit, as every length is.
+            Some(gap) => gap * doc.measurement_scale(page, at).map(|s| measure::rooms::metres(&s)).map_err(failed)?,
+            None => defaults.gap,
+        };
+        let single_lines = a.opt_bool("single_lines")?.unwrap_or(defaults.single_lines);
+        let cut_out = a.opt_bool("cut_out")?.unwrap_or(false);
+        let deduct = a.opt_bool("deduct")?.unwrap_or(false);
+        let style = measure_style(a, Kind::Area)?;
+        let mut found = doc.room_job(page, at, measure::rooms::Options { gap, single_lines }, None)().found.map_err(failed)?;
+        choose_parts(a, &mut found)?;
+        let reading = found.reading(cut_out, deduct).map_err(failed)?;
+        let shown = |ring: &[measure::Point]| ring.iter().map(|p| doc.measurement_to_view(page, *p).map_err(failed)).collect::<Result<Vec<_>>>();
+        let room = &found.room;
+        let part = |(i, p): (usize, &measure::rooms::Part)| -> Result<Value> {
+            let holes = p.holes.iter().map(|h| shown(h)).collect::<Result<Vec<_>>>()?;
+            Ok(json!({"part":i.saturating_add(1),"points":shown(&p.outline)?,"holes":holes,"counted":p.counted,"reading":found.part_reading(i)}))
+        };
+        let about = json!({
+            "points": shown(&room.outline)?,
+            "shapes": room.shapes.iter().map(|s| shown(s)).collect::<Result<Vec<_>>>()?,
+            "openings": room.openings.iter().map(|o| shown(o)).collect::<Result<Vec<_>>>()?,
+            // What may be wrong with it: worth passing on to whoever will use the area.
+            "doubts": room.doubts.iter().map(|d| json!({"kind":d,"text":d.to_string()})).collect::<Vec<_>>(),
+            // The stretches of the outline with no wall and no doorway to go by, which the check_edge doubt is about.
+            "check": room.check.iter().map(|e| shown(e)).collect::<Result<Vec<_>>>()?,
+            // What along the walls could be floor or wall, and how it is counted.
+            "parts": room.parts.iter().enumerate().map(part).collect::<Result<Vec<_>>>()?,
+            "reading": reading,
+        });
+        if !a.opt_bool("add")?.unwrap_or(false) {
+            return Ok(json!({"added":false,"room":about}));
+        }
+        let edit =
+            found.edit(cut_out, deduct, style, a.opt_str("label")?.unwrap_or(""), a.opt_str("author")?.unwrap_or(super::comments::DEFAULT_AUTHOR));
+        let mut out = self.apply(a, on_layer(a, edit)?)?;
+        out["added"] = json!(true);
+        out["room"] = about;
+        Ok(out)
+    }
     pub(crate) fn measurement_info(&self, a: &Args) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance"))
             .ok_or_else(|| failed("type must be distance, perimeter, area, volume, count, angle, radius or diameter"))?;
-        let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
+        let scale = self.doc(a)?.measurement_scale_for(page, &points).map_err(failed)?;
         let mut reading = measure::reading_with(kind, &points, &scale, &extras(a)?).map_err(failed)?;
         circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))

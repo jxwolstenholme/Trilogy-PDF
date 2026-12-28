@@ -3,7 +3,7 @@
 Agent control for PdfCraft: a headless tool table over the engine, and an opt-in MCP server.
 
 - **Layer:** L7 (architecture §13), but headless. It depends on `engine`, `render` and `organize`, never on a UI toolkit.
-- **Status:** over a hundred tools; `pdfcraft-cli tools` lists the current set with their schemas (the count isn't repeated here, so it can't go stale). They cover inspection, rendering, text, page edits and organizing, page labels, bookmarks, comments and their review, form filling and authoring (fields, properties, scripts, data exchange, detection), redaction and sanitizing, password protection and signatures, calibrated 2D measurements and CSV export, adding text, images, links and stamps, optimizing, OCR, printing, export, metadata, undo/redo, save, combine, extract and split. Comment tools take geometry in the same top-left-origin points as everything else, and `comment_add` can mark text by searching for it (`find`). The MCP server also serves the open documents as resources, page images included. The running app's UI is driven separately, through the `ui.*` control channel in `pdfcraft-ui-egui`.
+- **Status:** over a hundred tools; `pdfcraft-cli tools` lists the current set with their schemas (the count isn't repeated here, so it can't go stale). They cover inspection, rendering, text, page edits and organizing, page labels, bookmarks, comments and their review, form filling and authoring (fields, properties, scripts, data exchange, detection), redaction and sanitizing, password protection and signatures, calibrated 2D measurements (the room round a point included) and CSV export, adding text, images, links and stamps, optimizing, OCR, printing, export, metadata, undo/redo, save, combine, extract and split. Comment tools take geometry in the same top-left-origin points as everything else, and `comment_add` can mark text by searching for it (`find`). The MCP server also serves the open documents as resources, page images included. The running app's UI is driven separately, through the `ui.*` control channel in `pdfcraft-ui-egui`.
 
 `fill_sign_add` text accepts line breaks, including blank lines. Its typewriter box grows to hold all wrapped rows, and saving/reopening preserves the contents and appearance.
 
@@ -52,6 +52,17 @@ standard reduction settings. Print reduces supported unmasked JPEGs to 300 ppi a
 at JPEG quality 85 and keeps lossless graphics and masked images at their original resolution
 and samples. The tool writes the destination only when the output is smaller and leaves the
 open document unchanged.
+
+## Drawing scales from title blocks
+
+`measure_scale_suggest` reads the scale each page states and changes nothing. A page has either a
+`suggestion` or a `reason` for having none; `needs_recognition` marks scans.
+A suggestion's `confident` is true only when the scale stands in the title block with its paper
+size and nothing speaks against it; have somebody check any other before setting it, and read its
+`notes`. `part_of_page` in `already_set` marks a scale that covers only a part of the page. `measure_scale_apply`
+sets the ones you accept in one undo step, refuses pages that already have a scale unless
+`replace` is true, and leaves measurements alone unless `rescale` is true. Check one printed
+dimension on each page first. See [Working with drawings](../../docs/drawings.md).
 
 ## Text search and cache limits
 
@@ -228,6 +239,25 @@ painted in a fallback colour". A page without warnings returns
 the PNG alone.
 
 
+## Tables to Excel
+
+`doc_tables {doc, pages?, boxes?, others?, join?}` lists the tables found on pages, with their cells as
+written on the page. `doc_export_tables {doc, path, pages?, boxes?, others?, join?, dates?, tables?}` writes them
+to an `.xlsx` file, a worksheet each; `tables` picks some by the numbers `doc_tables` gave.
+`boxes` (`[{page, rect: [left, top, right, bottom], columns?}]`) takes exactly what is in each box
+instead of looking for tables; with `others: true` the other tables on `pages` are found too, and a
+box takes the place of just those it overlaps. `columns` says where a box's columns part, when they
+come out wrong: `doc_tables` gives the places it used, to add to, move or remove. `join` (default
+true) puts a table that carries on over pages together. Dates are text unless `dates` is `uk`, which
+writes them as dates, read day/month/year; `dates_left_as_text` counts those it could not be sure of.
+
+`warnings` and `pages` name the pages with no text, with damaged content, with no table, with one column of figures alone, not read
+in full, or with a table that may be the rest of the one before it (`may_be_one_table`) or be two
+(`may_be_two_tables`: its headings stand again among its rows, or it was joined to the page before after a total or under a title of its own), and each table counts what to check: `cells_with_two_figures` (columns or rows that could
+not be told apart, kept as text), `figure_lines_left_out` (lines with figures near the table that
+are not in it), `word_lines_left_out` (lines of words that look like its headings or the rest of its
+last row and are not in it) and `figures_kept_as_text` (figures with a footnote mark, a word, a name or words that may be another column's in the same cell).
+
 ## Existing text and document fonts
 
 `text_font_files` discovers eligible installed files on request (or specified confined folders),
@@ -337,6 +367,15 @@ moves the target, in model radii, so the model moves the other way. Every view f
 at the same size, whatever its direction. U3D models are refused
 with an error, and the annotation's own views, lighting and render modes are not applied yet.
 
+## Comparing drawing sets
+
+`doc_overlay_sets` takes the PDFs of both issues (`old_paths`, `new_paths`) and makes one new document: a summary, then an overlay of each pair of sheets. Sheets are numbered from 1 through each set, across its files.
+
+1. Call it with `preview: true`. It returns the sheets of each set with their drawing numbers, the pairs, and the files that could not be opened. Nothing is compared. A sheet's `doubt` says why its number may have been read wrongly, and a pair's `to_check` why it needs a person. `same_files` names the files that are in both sets.
+2. Correct the pairs with `pairs` (`[[old sheet, new sheet]]`), `leave_out_old` and `leave_out_new`, and call it again without `preview`. A doubtful pair is not compared until `pairs` names it, which confirms it.
+
+The result holds `warnings` about the sets and a `sheets` list, each with its `result`: changed, unchanged, added, removed, not compared or left out, and notes. `may_be_different` is true when a pair's numbers match but the sheets look like different drawings: check those first. `confirmed` says that a number of the pair was in doubt and that `pairs` confirmed it. Unchanged means that nothing visible differs. A sheet that is not compared needs a person to look at it. Passwords go in `old_passwords` and `new_passwords`.
+
 ## Viewer navigation history
 
 A running PdfCraft instance launched with `--control PORT` exposes its per-tab history through
@@ -390,3 +429,14 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Area schedule
+
+`measure_details {doc, items: [{page: 1, index: 1}], name?, floor?, use?, basis?}` says what saved
+areas are for, one or several in one undoable step; what is not passed stays, and an empty text or
+`basis: "none"` takes it away. `measure_schedule {doc}` lists every measured area in m2 and sq ft
+with the totals by basis, floor and use and `net_to_gross` (null when it can't be given), and
+`measure_schedule_export {doc, out}` writes it as `.xlsx` or `.csv`. Areas without a scale have
+`status: "no_scale"` and no figure, and are counted in `no_scale` and kept out of the totals.
+`notes` says in words what is missing or needs checking. `comments_paste` puts a copied measurement
+under the scale of its new page, and `warnings` says when its figure changed.

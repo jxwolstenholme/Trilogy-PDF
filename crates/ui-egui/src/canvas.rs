@@ -1913,15 +1913,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     let mut body_out = BodyOut::default();
     let date_text = crate::date_text_for_pdf(&app.session);
-    // The dynamic stamps' lines, filled in for now: the built-in ones write the default line, a custom stamp its own.
-    let by_line = app.session.stamp_line(crate::stamps_ui::DEFAULT_LINE, &app.comment_prefs.author);
+    // The stamps' lines, filled in for now: the built-in ones say who and when, a custom stamp its own.
+    let by_line = app.session.stamp_signature(app.comment_prefs.signer(), true, true, true);
     let custom_line = match tool {
-        QuickTool::CustomStamp(i) => app
-            .custom_stamps
-            .get(i)
-            .and_then(|stamp| stamp.line.as_deref())
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| app.session.stamp_line(line, &app.comment_prefs.author)),
+        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).and_then(|stamp| stamp.filled_line(&app.session, app.comment_prefs.signer())),
         _ => None,
     };
     let custom_stamp = match tool {
@@ -1970,7 +1965,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             signature: app.signature.as_ref(),
             initials: app.initials.as_ref(),
         },
-        by_line: &by_line,
+        by_line: by_line.as_deref(),
         custom_stamp,
     };
     let cx = PageBodyCx {
@@ -2237,7 +2232,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         app.notify_error(why);
     }
     if let Some((page, area)) = body_out.snapshot {
-        app.finish_marquee(ui.ctx(), index, (page, area));
+        if app.quick_tool == QuickTool::TableBox {
+            crate::workflows::tables_ui::box_drawn(app, doc_id, page, area);
+            tool = app.quick_tool;
+        } else {
+            app.finish_marquee(ui.ctx(), index, (page, area));
+        }
     }
     let link_open = follow_link(app, index, clicked_link);
     if let Some((page, link)) = javascript_link {

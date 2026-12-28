@@ -11,10 +11,12 @@ use crate::{
 };
 
 mod labels;
+mod measured;
 mod run;
 mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
+pub use measured::Carried;
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
@@ -187,6 +189,19 @@ pub enum Edit {
         index: usize,
         cutouts: Vec<Vec<measure::Point>>,
     },
+    /// Give the area or volume at `page` and `index` other corners (user space), and what is cut out of it as well: as
+    /// [`Edit::ReshapeAnnotation`] does for the outline alone. A shape that crosses itself is refused.
+    ReshapeArea {
+        page: usize,
+        index: usize,
+        points: Vec<measure::Point>,
+        cutouts: Vec<Vec<measure::Point>>,
+    },
+    /// Give the measured areas at `items`, as (page, index), a name, floor, use or basis.
+    SetAreaDetails {
+        items: Vec<(usize, usize)>,
+        change: measure::details::Change,
+    },
     /// Do `edit`, which adds comments or measurements, and put what it adds on the layer called
     /// `layer` (made when the document has none of that name).
     OnLayer {
@@ -286,7 +301,7 @@ pub enum Edit {
         dy: f64,
     },
     /// Reshape a line, connected lines, a polygon or a cloud: its points in user space (a line's
-    /// two ends, the others' corners).
+    /// two ends, the others' corners). A measured area or volume is worked out again.
     ReshapeAnnotation {
         page: usize,
         index: usize,
@@ -742,6 +757,8 @@ pub enum Edit {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
+    /// Merge marked-up copies of the document into it: [`Session::merge_markups`](crate::Session::merge_markups).
+    MergeMarkups(crate::merge::MergeRequest),
     /// Paste copied comments (XFDF from [`Session::export_comments`]) onto `page` as new
     /// comments: copies under names of their own, so nothing is replaced and pasting twice
     /// gives two sets; replies keep their copied parent.

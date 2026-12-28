@@ -1,18 +1,18 @@
 //! The Measure panel: the tools, the drawing scale, the layer and look of new measurements, and the take-off so far.
 
 use super::{
-    DEFAULT_LAYER, MeasureView, RATIOS, ScaleScope, Tool, format_ratio, page_unit_of, parse_ratio, ratio_of_fields, refresh_listing, saved_area,
-    scale_fields, set_ratio, sync_ratio_text,
+    DEFAULT_LAYER, Line, MeasureView, RATIOS, Resized, ScaleScope, Tool, format_ratio, page_unit_of, parse_ratio, ratio_of_fields, refresh_listing,
+    saved_area, scale_fields, set_ratio, sync_ratio_text,
 };
 use crate::{LeftPanel, PdfCraftApp, QuickTool};
-use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
+use craft::behavior::{CancelReason, DisplayOrder, EditEvent, IconId, ItemSource, Selection};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
 use craft::ui::{
     buttons::{Button, ToggleButton},
     choice::Checkbox,
-    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
-    form::{Field, SliderField},
+    contract::{Bind, CollectionEvent, EditResponse, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
+    form::{Field, Help, SliderField},
     layout_components::Row,
     list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart},
     notices::Notice,
@@ -26,6 +26,7 @@ use craft::ui::{
 use pdfcraft_engine::{
     Document, Edit,
     measure::{self, Kind, PageUnit, Scale, Total},
+    scale_suggest::PageRatio,
 };
 
 /// The part of a layer's row that shows or hides it.
@@ -58,14 +59,27 @@ fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
     PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
 }
 
+/// What the scale to set is given by.
+#[derive(Clone, Copy)]
+enum Source {
+    /// 1:N, for the paper as it is.
+    Ratio(f64),
+    /// The line drawn and its real length.
+    Line,
+    /// The page length and the real distance.
+    Fields,
+}
+
 /// What the panel was asked to do this pass, done once it has let go of the document.
 #[derive(Default)]
 struct Asked {
     tool: Option<Tool>,
-    /// A 1:N typed or picked, applied at once.
-    ratio: Option<f64>,
-    /// Apply the scale fields as they are.
-    apply: bool,
+    /// Set the scale.
+    scale: Option<Source>,
+    /// The sheet size before another was chosen, which gives `scale`.
+    resized: Option<f64>,
+    /// Read the scales from the title blocks.
+    suggest: bool,
     /// Show the page and select the measurement there: (page, index).
     select: Option<(usize, usize)>,
     /// Turn this layer of the document on or off.
@@ -98,6 +112,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let selected = app.views[index].session.comments.selection().len();
     let primary = app.views[index].session.comments.primary();
     let state = &mut app.views[index].session.measure;
+    keep_line(state, current, ui.ctx().cumulative_frame_nr());
     refresh(state, doc, page, units);
     match current {
         Some(tool) => reading(ui, state, tool),
@@ -108,6 +123,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
+    let room = if current == Some(Tool::Room) { super::room::section(ui, state, doc, &app.comment_prefs.author) } else { None };
     // What changes from one take-off to the next stays by the tools; the results come before the settings
     // that are chosen once.
     next_measurement(ui, state, doc, current, selected, &mut asked);
@@ -115,6 +131,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(area) = primary.or(state.cut_area.filter(|_| cutting)).and_then(|at| saved_area(state, at)).filter(|m| !m.extras.cutouts.is_empty()) {
         Section::new(tl!("Cut-outs")).show(ui, |ui, _| cutouts_section(ui, area, doc.allows_annotation(), &mut asked));
     }
+    let chosen = app.views[index].session.comments.selection();
+    let queued = app.views[index].session.pending_edit.is_some();
+    let state = &mut app.views[index].session.measure;
+    let details = Section::new(tl!("Area details"))
+        .show(ui, |ui, _| super::schedule::details_section(ui, state, &chosen, doc.allows_annotation(), queued))
+        .inner;
     Section::new(tl!("Drawing scale")).show(ui, |ui, _| scale_section(ui, state, doc, page, units, &mut asked));
     if doc.info.pages.len() > 1 {
         Section::new(tl!("Scales in this file")).show(ui, |ui, _| scales_section(ui, state, page, &mut asked));
@@ -125,29 +147,31 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if state.snap_enabled {
         Section::new(tl!("Snapping")).initially_open(false).show(ui, |ui, _| snap_section(ui, state));
     }
-    if let Some(n) = asked.ratio
-        && set_ratio(state, n)
-    {
-        state.error = None;
-    }
-    let mut edit = None;
-    if (asked.apply || asked.ratio.is_some()) && doc.allows_annotation() {
-        match scale_edit(state, doc, page, units) {
+    let mut edit = room;
+    if let Some(source) = asked.scale.filter(|_| doc.allows_annotation()) {
+        let on = state.calibration.as_ref().filter(|_| matches!(source, Source::Line)).map_or(page, |line| line.page);
+        match scale_from(state, doc, on, units, source) {
             Ok(made) => {
                 edit = Some(made);
+                state.own_edit = Some(asked.resized);
+                // A line across the page in view and the next one: show what was set.
+                if on != page && state.scale_scope == ScaleScope::This {
+                    asked.page = Some(on);
+                }
                 // The next scale is for the page shown unless somebody says otherwise again.
                 if !scale_targets(state, page, doc.info.pages.len()).is_ok_and(|on| on.contains(&page)) {
                     state.seeded_page = None;
                 }
                 state.scale_scope = ScaleScope::This;
                 state.calibration = None;
+                state.unread_number = false;
                 state.error = None;
+                // The line just calibrated from has done its work: the next click measures.
+                if current == Some(Tool::Calibrate) {
+                    asked.tool = Some(Tool::Distance);
+                }
             }
             Err(e) => state.error = Some(e),
-        }
-        // The line just calibrated from has done its work: the next click measures.
-        if current == Some(Tool::Calibrate) {
-            asked.tool = Some(Tool::Distance);
         }
     }
     if asked.assign {
@@ -156,6 +180,15 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     if let Some((page, index, cutouts)) = asked.cutouts {
         edit = Some(Edit::SetCutouts { page, index, cutouts });
+    }
+    let details = details.unwrap_or_default();
+    // Details typed until this moment are kept too: a field is left by the click that asks for something else.
+    edit = match (details.edit, edit) {
+        (Some(details), Some(asked)) => Some(Edit::Batch { label: asked.label().to_string(), edits: vec![details, asked] }),
+        (details, asked) => asked.or(details),
+    };
+    if details.open {
+        super::schedule::open(app);
     }
     if let Some(to) = asked.page {
         app.views[index].go_to_page(to);
@@ -183,6 +216,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         });
     }
+    if asked.suggest {
+        app.run_command(ui.ctx(), "measure.suggest_scales");
+    }
     if asked.export {
         export_csv(app, false);
     }
@@ -206,15 +242,34 @@ fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
     app.quick_tool = QuickTool::Measure(tool);
 }
 
+/// Let go of a line drawn to calibrate from once it is given up: for another tool, or by closing the panel or going to
+/// another document since the panel asked for its length.
+fn keep_line(state: &mut MeasureView, tool: Option<Tool>, frame: u64) {
+    let away = state.shown_in.replace(frame).is_none_or(|last| last.saturating_add(1) < frame);
+    if tool != Some(Tool::Calibrate) || away && state.calibration.as_ref().is_some_and(|line| line.asked) {
+        state.calibration = None;
+    }
+    if let Some(line) = state.calibration.as_mut() {
+        line.asked = true;
+    }
+}
+
 /// Bring what the panel shows of the document up to date: the saved measurements and their totals after an edit, the
-/// scale fields on a page not shown before.
+/// scale fields on a page not shown before or whose scale was changed elsewhere, as by Undo.
 fn refresh(state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit) {
     refresh_listing(state, doc);
     if state.scales_at != Some(doc.edit_generation()) {
         state.scales_at = Some(doc.edit_generation());
-        state.scales = scales_by_page(doc, units);
+        let now = doc.measurement_page_scales();
+        state.scales = scales_by_page(doc, &now, units);
+        sheet_size_of(state, now);
     }
-    if state.seeded_page != Some(page) {
+    let arrived = state.seeded_page != Some(page);
+    if arrived || state.seeded_scale.as_ref().is_none_or(|(at, ..)| *at != doc.edit_generation()) {
+        // A line on a page left behind is given up.
+        if state.seeded_page.is_some_and(|before| before != page) && state.calibration.as_ref().is_some_and(|line| line.page != page) {
+            state.calibration = None;
+        }
         state.seeded_page = Some(page);
         // One page unit (the one the scale's unit gives) and what it measures.
         if let Ok(a) = doc.measurement_to_user(page, [0.0, 0.0])
@@ -222,14 +277,75 @@ fn refresh(state: &mut MeasureView, doc: &Document, page: usize, units: crate::u
             && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
             && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
         {
+            let set = doc.measurement_scale_set(page, a).is_ok_and(|set| set.is_some());
+            let before = state.seeded_scale.replace((doc.edit_generation(), scale.clone(), set));
+            // What is entered and not applied outlives edits that leave the scale alone.
+            if !arrived && before.is_some_and(|(_, before, was)| before == scale && was == set) {
+                return;
+            }
+            // The fields keep the units a scale just set was entered in.
+            if !arrived && set && fields_give(state, reading.value / page_unit_of(None, &scale.unit, units).points(), &scale.unit, units) {
+                state.blank = None;
+                if !state.ratio_dirty {
+                    sync_ratio_text(state, units);
+                }
+                return;
+            }
             state.drawing_points = 1.0;
             state.real_distance = reading.value;
             state.unit = scale.unit;
             state.page_unit = None;
             state.precision = scale.precision;
+            state.blank = (!set).then(|| scale_fields(state));
         }
-        sync_ratio_text(state, units);
+        // One typed and not applied yet is still what the person wants, now for this page.
+        if !state.ratio_dirty {
+            sync_ratio_text(state, units);
+        }
     }
+}
+
+/// The scale the fields give, as "1 in = 1 ft".
+fn fields_text(state: &MeasureView, units: crate::units::Unit) -> Option<String> {
+    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+    let scale = Scale::ratio([0.0, 0.0], [1.0, 0.0], state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision);
+    scale.ok().map(|scale| scale.ratio)
+}
+
+/// Take the scales the pages have `now`. When Undo or Redo changed them over a choice of sheet size, the size goes back
+/// or on with them.
+fn sheet_size_of(state: &mut MeasureView, now: Vec<Option<Scale>>) {
+    let before = std::mem::replace(&mut state.page_scales, now);
+    let own = state.own_edit.take();
+    if before == state.page_scales {
+        return;
+    }
+    match own {
+        Some(Some(size)) => {
+            let made = Resized { scales: [before, state.page_scales.clone()], reduction: [size, state.reduction] };
+            if !state.resized.contains(&made) {
+                state.resized.push(made);
+            }
+        }
+        // Another scale was set, which can be one there was before.
+        Some(None) => {}
+        None => {
+            let back = |r: &Resized| match (&r.scales, r.reduction) {
+                ([from, to], [small, large]) if *to == before && *from == state.page_scales && large == state.reduction => Some(small),
+                ([from, to], [small, large]) if *from == before && *to == state.page_scales && small == state.reduction => Some(large),
+                _ => None,
+            };
+            if let Some(size) = state.resized.iter().rev().find_map(back) {
+                state.reduction = size;
+            }
+        }
+    }
+}
+
+/// Whether the scale fields say that a point on the page is `per_point` of `unit`.
+fn fields_give(state: &MeasureView, per_point: f64, unit: &str, units: crate::units::Unit) -> bool {
+    let given = state.real_distance / (state.drawing_points * page_unit_of(state.page_unit, &state.unit, units).points());
+    state.unit.trim() == unit && (given - per_point).abs() <= per_point.abs() * 1e-6
 }
 
 /// The tools as toggles, the one in hand on. The tool picked, if another one was.
@@ -253,6 +369,7 @@ fn tool_label(tool: Tool) -> &'static str {
         Tool::Distance => tl!("Distance"),
         Tool::Perimeter => tl!("Perimeter"),
         Tool::Area => tl!("Area"),
+        Tool::Room => tl!("Room area"),
         Tool::Rectangle => tl!("Rectangle"),
         Tool::Cutout => tl!("Cut out rectangle"),
         Tool::CutoutShape => tl!("Cut out shape"),
@@ -306,7 +423,7 @@ fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Optio
 }
 
 /// `scale` of `page` as it is worded: "1:50" for a plain drawing scale.
-fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Unit) -> Option<String> {
+pub(crate) fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Unit) -> Option<String> {
     let a = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
     let b = doc.measurement_to_user(page, [PageUnit::Mm.points(), 0.0]).ok()?;
     let mut read = MeasureView { drawing_points: 1.0, page_unit: Some(PageUnit::Mm), unit: scale.unit.clone(), ..MeasureView::default() };
@@ -315,10 +432,10 @@ fn scale_name(doc: &Document, page: usize, scale: Scale, units: crate::units::Un
 }
 
 /// The scales set in the file, in the order they first come up, and the pages with each.
-fn scales_by_page(doc: &Document, units: crate::units::Unit) -> Vec<(Option<String>, Vec<usize>)> {
-    let mut same: Vec<(Option<Scale>, Vec<usize>)> = Vec::new();
-    for (page, scale) in doc.measurement_page_scales().into_iter().enumerate() {
-        match same.iter_mut().find(|(s, _)| *s == scale) {
+fn scales_by_page(doc: &Document, scales: &[Option<Scale>], units: crate::units::Unit) -> Vec<(Option<String>, Vec<usize>)> {
+    let mut same: Vec<(&Option<Scale>, Vec<usize>)> = Vec::new();
+    for (page, scale) in scales.iter().enumerate() {
+        match same.iter_mut().find(|(s, _)| **s == *scale) {
             Some((_, pages)) => pages.push(page),
             None => same.push((scale, vec![page])),
         }
@@ -326,7 +443,7 @@ fn scales_by_page(doc: &Document, units: crate::units::Unit) -> Vec<(Option<Stri
     let mut named: Vec<(Option<String>, Vec<usize>)> = Vec::new();
     for (scale, pages) in same {
         // Two that read the same, such as one in metres and one in millimetres, are one to a reader.
-        let name = scale.zip(pages.first()).and_then(|(scale, page)| scale_name(doc, *page, scale, units));
+        let name = scale.clone().zip(pages.first()).and_then(|(scale, page)| scale_name(doc, *page, scale, units));
         match named.iter_mut().find(|(n, _)| *n == name) {
             Some((_, all)) => all.extend(pages),
             None => named.push((name, pages)),
@@ -404,62 +521,74 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         Some(scale) => Notice::new(Tone::Good, crate::i18n::fmt(tl!("This page is set to {scale}."), &[("scale", &scale)])).lines(paper).show(ui),
         None => Notice::new(Tone::Warn, tl!("No scale is set on this page, so lengths are read as true size on paper.")).lines(paper).show(ui),
     };
-    if let Some(typed) = state.calibration.as_mut() {
+    let editable = doc.allows_annotation();
+    if let Some(Line { real: typed, unit, .. }) = state.calibration.as_mut() {
         Notice::new(Tone::Info, tl!("Now enter the real length of the line you drew, such as 5400 mm, 5.4 m or 17' 8\".")).show(ui);
         let field = Field::new(tl!("Real length"))
             .id_salt("measure-calibrated")
+            .help(Help::Text(crate::i18n::fmt(tl!("A number without a unit is in {unit}."), &[("unit", unit)]).into()))
             .show(ui, |ui, _| TextField::new(tl!("Real length"), Bind::bound(typed)).submits().show(ui));
         let entered = field.inner.as_ref().is_some_and(|t| t.submitted);
         if Button::new(tl!("Set scale from this line")).enabled(!typed.trim().is_empty()).show(ui).clicked() || entered {
-            let typed = typed.clone();
-            match real_length(&typed, &state.unit) {
-                Ok((length, unit)) => {
-                    state.real_distance = length;
-                    state.unit = unit;
-                    asked.apply = true;
-                    sync_ratio_text(state, units);
-                }
-                Err(e) => state.error = Some(e),
-            }
+            asked.scale = Some(Source::Line);
         }
     }
-    // "1:N" fills the fields below and applies at once, as does picking a common scale.
-    let fields = scale_fields(state);
+    // "1:N" fills the fields below and applies on Enter, as does picking a common scale at once. Typed and left, it
+    // waits for the button, so what is chosen below goes with it.
     let before = state.ratio_text.clone();
+    // Fields that give no 1:N, such as 1 in = 1 ft, are said in their own words: that is what Apply scale sets.
+    let shown = if state.ratio_text.is_empty() && state.blank.as_ref() != Some(&scale_fields(state)) { fields_text(state, units) } else { None };
     let ratio_text = &mut state.ratio_text;
-    let typed = Field::new(tl!("Drawing scale"))
-        .id_salt("measure-ratio")
-        .show(ui, |ui, _| TextField::new(tl!("Scale"), Bind::bound(ratio_text)).submits().show(ui));
-    state.ratio_dirty |= state.ratio_text != before;
-    if typed.inner.as_ref().is_some_and(|t| t.submitted || t.response.lost_focus()) && std::mem::take(&mut state.ratio_dirty) {
-        match parse_ratio(&state.ratio_text) {
-            Some(n) => asked.ratio = Some(n * state.reduction),
-            None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
-        }
+    let typed = Field::new(tl!("Drawing scale")).id_salt("measure-ratio").show(ui, |ui, _| {
+        TextField::new(tl!("Scale"), Bind::bound(ratio_text)).placeholder(shown.clone().unwrap_or_default()).submits().enabled(editable).show(ui)
+    });
+    if state.ratio_text != before {
+        type_ratio(state);
+    }
+    if typed.inner.as_ref().is_some_and(|t| t.submitted) && state.ratio_dirty {
+        apply_typed(state, asked);
+    }
+    if state.ratio_dirty {
+        let text = match parse_ratio(&state.ratio_text) {
+            Some(n) => waiting(state, n, page, doc.info.pages.len()),
+            None => tl!("Enter a scale such as 1:50.").to_owned(),
+        };
+        Notice::new(Tone::Info, text).show(ui);
     }
     let ratios: Vec<Entry<String>> = RATIOS.iter().map(|&n| Entry::new(format_ratio(n), format_ratio(n))).collect();
+    // While something else waits none of them is in use, and each can be picked.
+    let in_use = if state.ratio_dirty || state.calibration.is_some() { String::new() } else { state.ratio_text.clone() };
     let common = Field::new(tl!("Common scales"))
         .id_salt("measure-common")
-        .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(state.ratio_text.clone()), &ratios).show(ui));
+        .show(ui, |ui, _| Select::new(tl!("Common scales"), Bind::given(in_use.clone()), &ratios).enabled(editable).show(ui));
     if let Some(text) = common.inner.as_ref().and_then(|c| c.value())
-        && let Some(n) = parse_ratio(text)
-        && *text != state.ratio_text
+        && (state.ratio_dirty || state.calibration.is_some() || *text != state.ratio_text)
     {
-        asked.ratio = Some(n * state.reduction);
+        state.ratio_text.clone_from(text);
+        type_ratio(state);
+        apply_typed(state, asked);
     }
     let sizes: Vec<Entry<usize>> = REDUCTIONS.iter().enumerate().map(|(i, (name, _))| Entry::new(i, tl!(name))).collect();
     let at = REDUCTIONS.iter().position(|(_, by)| (by - state.reduction).abs() < 1e-9).unwrap_or(0);
     let size = Field::new(tl!("Sheet printed at"))
         .id_salt("measure-reduction")
-        .show(ui, |ui, _| Select::new(tl!("Sheet printed at"), Bind::given(at), &sizes).show(ui));
+        .show(ui, |ui, _| Select::new(tl!("Sheet printed at"), Bind::given(at), &sizes).enabled(editable).show(ui));
     if let Some((_, by)) = size.inner.as_ref().and_then(|c| c.value()).and_then(|i| REDUCTIONS.get(*i))
         && (by - state.reduction).abs() > 1e-9
     {
         // The scale already chosen is the drawing's own: only what the paper makes of it changes.
-        if let Some(n) = ratio_of_fields(state, units) {
-            asked.ratio = Some(n / state.reduction * by);
+        let chosen = ratio_of_fields(state, units).filter(|_| !state.ratio_dirty).map(|n| n / state.reduction * by);
+        let before = std::mem::replace(&mut state.reduction, *by);
+        match chosen {
+            // A line gives the scale of the paper as it is; this is for when it is given up.
+            Some(n) if state.calibration.is_some() => _ = set_ratio(state, n),
+            Some(n) => {
+                state.ratio_dirty = true;
+                asked.scale = Some(Source::Ratio(n));
+                asked.resized = Some(before);
+            }
+            None => {}
         }
-        state.reduction = *by;
     }
     if doc.info.pages.len() > 1 {
         let scopes = [
@@ -477,44 +606,123 @@ fn scale_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, pag
         }
     }
     Checkbox::new(Bind::bound(&mut state.update_existing)).label(tl!("Correct existing measurements too")).show(ui);
+    let mut apply = false;
     Row::new().wrap(true).show(ui, |ui, _| {
         if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
             asked.tool = Some(Tool::Calibrate);
         }
-        asked.apply |= Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
+        asked.suggest |= Button::new(tl!("Suggest scales from title blocks…")).enabled(editable).show(ui).clicked();
+        apply |= Button::new(tl!("Apply scale")).enabled(editable).show(ui).clicked();
     });
-    Section::new(tl!("More scale options")).initially_open(false).show(ui, |ui, _| advanced_scale(ui, state, units));
-    // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
-    if scale_fields(state) != fields {
+    let fields = scale_fields(state);
+    let more = Section::new(tl!("More scale options")).initially_open(false).show(ui, |ui, _| advanced_scale(ui, state, units));
+    // A hand edit of the fields leaves the 1:N field showing the old ratio, or one typed before: say the new one. The
+    // unit is also a line's, whose length can be typed without one.
+    let after = scale_fields(state);
+    if after != fields {
+        if (after.0, after.1, after.3) != (fields.0, fields.1, fields.3) {
+            state.calibration = None;
+        } else if let Some(line) = state.calibration.as_mut() {
+            line.unit.clone_from(&state.unit);
+        }
         sync_ratio_text(state, units);
+    }
+    if !apply {
+        return;
+    }
+    // Whichever was entered last is applied.
+    if more.inner.unwrap_or(false) || std::mem::take(&mut state.unread_number) {
+        state.unread_number = false;
+        state.error = Some(not_a_number());
+    } else if state.ratio_dirty {
+        apply_typed(state, asked);
+    } else if state.calibration.is_some() {
+        asked.scale = Some(Source::Line);
+    } else if state.blank.as_ref() == Some(&after) {
+        state.error = Some(tl!("Enter a scale such as 1:50.").into());
+    } else {
+        asked.scale = Some(Source::Fields);
     }
 }
 
-/// The scale as "this much paper is this much building", its decimals and the part of the page it covers.
-fn advanced_scale(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit) {
+/// The text of the "1:N" field was entered: it is what waits to be applied, and nothing entered before is.
+fn type_ratio(state: &mut MeasureView) {
+    state.ratio_dirty = true;
+    state.calibration = None;
+    state.unread_number = false;
+}
+
+/// Ask for the scale typed as "1:N" to be applied, or say that it can't be read. It waits until it is applied.
+fn apply_typed(state: &mut MeasureView, asked: &mut Asked) {
+    match parse_ratio(&state.ratio_text) {
+        Some(n) => asked.scale = Some(Source::Ratio(n * state.reduction)),
+        None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
+    }
+}
+
+/// That 1:`n` is typed and not applied, and to which pages it will be.
+fn waiting(state: &MeasureView, n: f64, page: usize, count: usize) -> String {
+    let scale = format_ratio(n);
+    let listed = craft::pages::parse_pages(&state.scale_pages, count).ok().filter(|pages| !pages.is_empty());
+    match (state.scale_scope, listed) {
+        (ScaleScope::This, _) if count > 1 => crate::i18n::fmt(
+            tl!("{scale} is not applied yet. Press Enter in the field or choose Apply scale to set it on page {page}."),
+            &[("scale", &scale), ("page", &page.saturating_add(1).to_string())],
+        ),
+        (ScaleScope::Pages, Some(pages)) => crate::i18n::fmt(
+            tl!("{scale} is not applied yet. Press Enter in the field or choose Apply scale to set it on these pages: {pages}."),
+            &[("scale", &scale), ("pages", &craft::pages::format_pages(&pages))],
+        ),
+        (ScaleScope::All, _) if count > 1 => crate::i18n::fmt(
+            tl!("{scale} is not applied yet. Press Enter in the field or choose Apply scale to set it on all pages."),
+            &[("scale", &scale)],
+        ),
+        _ => crate::i18n::fmt(tl!("{scale} is not applied yet. Press Enter in the field or choose Apply scale."), &[("scale", &scale)]),
+    }
+}
+
+/// The scale as "this much paper is this much building", its decimals and the part of the page it covers. Whether one of
+/// the numbers is still being typed and can't be read as it is.
+fn advanced_scale(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::units::Unit) -> bool {
+    let mut unfinished = false;
+    let mut unread = state.unread_number;
+    let mut look = |shown: Option<&EditResponse<Option<f64>>>, value: Option<f64>| {
+        let Some(shown) = shown else { return };
+        unfinished |= shown.unparsed;
+        // A field left empty or on something that is no number shows its old value again.
+        let refused = matches!(shown.events.last(), Some(EditEvent::Cancel { reason, .. }) if *reason != CancelReason::Escape);
+        if refused || value.is_none() {
+            unread = true;
+        } else if !shown.events.is_empty() {
+            unread = false;
+        }
+    };
     let page_unit = page_unit_of(state.page_unit, &state.unit, units);
     let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
     let mut drawing = Some(state.drawing_points);
     let mut picked_unit = unit_kind(page_unit);
-    Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
-        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui);
+    let shown = Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
+        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui)
     });
+    look(shown.inner.as_deref(), drawing);
     state.drawing_points = drawing.unwrap_or(state.drawing_points);
     if picked_unit != unit_kind(page_unit) {
         state.page_unit = page_unit_of_kind(picked_unit);
     }
     let mut real = Some(state.real_distance);
-    Field::new(tl!("Real distance")).id_salt("measure-real").show(ui, |ui, _| {
-        NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui);
-    });
+    let shown = Field::new(tl!("Real distance"))
+        .id_salt("measure-real")
+        .show(ui, |ui, _| NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui));
+    look(shown.inner.as_deref(), real);
     state.real_distance = real.unwrap_or(state.real_distance);
     Field::new(tl!("Unit")).id_salt("measure-unit").show(ui, |ui, _| {
         TextField::new(tl!("Unit"), Bind::bound(&mut state.unit)).show(ui);
     });
     let mut precision = Some(f64::from(state.precision));
-    Field::new(tl!("Decimals")).id_salt("measure-decimals").show(ui, |ui, _| {
-        NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui);
-    });
+    let shown = Field::new(tl!("Decimals"))
+        .id_salt("measure-decimals")
+        .show(ui, |ui, _| NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui));
+    look(shown.inner.as_deref(), precision);
     state.precision = precision.map_or(state.precision, |p| p.round().clamp(0.0, 6.0) as u8);
     Checkbox::new(Bind::bound(&mut state.whole_page)).label(tl!("Entire page")).show(ui);
     if !state.whole_page {
@@ -522,7 +730,8 @@ fn advanced_scale(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::unit
         for (i, name) in [tl!("X"), tl!("Y"), tl!("Width"), tl!("Height")].into_iter().enumerate() {
             if let Some(v) = state.rect.get_mut(i) {
                 let mut value = Some(*v);
-                NumberField::new(name, Bind::bound(&mut value)).range(0.0..=1e9).show(ui);
+                let shown = NumberField::new(name, Bind::bound(&mut value)).range(0.0..=1e9).show(ui);
+                look(Some(&shown), value);
                 *v = value.unwrap_or(*v);
             }
         }
@@ -530,6 +739,16 @@ fn advanced_scale(ui: &mut egui::Ui, state: &mut MeasureView, units: crate::unit
     Field::new(tl!("Viewport")).id_salt("measure-viewport").show(ui, |ui, _| {
         TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).show(ui);
     });
+    // Said once the pointer is up: a line more in the panel would move the button being clicked from under it.
+    if unread && state.error.is_none() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        state.error = Some(not_a_number());
+    }
+    state.unread_number = unread;
+    unfinished
+}
+
+fn not_a_number() -> String {
+    tl!("A number of the scale could not be read, so it was not used. Enter it again, such as 2.5.").into()
 }
 
 /// A typed length and its unit; a bare number is in `unit`.
@@ -550,23 +769,45 @@ fn scale_targets(state: &MeasureView, page: usize, count: usize) -> Result<Vec<u
     }
 }
 
+/// The edit that sets the scale `source` gives, with the scale fields brought to say it. When it can't be made they stay
+/// as they were, and what was entered goes on waiting.
+fn scale_from(state: &mut MeasureView, doc: &Document, page: usize, units: crate::units::Unit, source: Source) -> Result<Edit, String> {
+    let before = (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit);
+    let text = state.ratio_text.clone();
+    let dirty = state.ratio_dirty;
+    let set = match source {
+        Source::Ratio(n) => set_ratio(state, n).then_some(()).ok_or_else(|| tl!("Enter a scale such as 1:50.").to_owned()),
+        Source::Line => set_from_line(state, units),
+        Source::Fields => Ok(()),
+    };
+    let made = set.and_then(|()| scale_edit(state, doc, page, units));
+    if made.is_err() {
+        (state.drawing_points, state.real_distance, state.unit, state.page_unit) = before;
+        (state.ratio_text, state.ratio_dirty) = (text, dirty);
+    }
+    made
+}
+
+/// Bring the scale fields to say that the line drawn is as long as was typed.
+fn set_from_line(state: &mut MeasureView, units: crate::units::Unit) -> Result<(), String> {
+    let line = state.calibration.as_ref().filter(|line| !line.real.trim().is_empty());
+    let line = line.ok_or_else(|| tl!("Enter the real length of the line you drew, such as 5400 mm, or put it aside with Escape.").to_owned())?;
+    let paper = line.paper;
+    let (length, unit) = real_length(&line.real, &line.unit)?;
+    state.drawing_points = paper / page_unit_of(state.page_unit, &unit, units).points();
+    state.real_distance = length;
+    state.unit = unit;
+    sync_ratio_text(state, units);
+    Ok(())
+}
+
 /// The edit that puts the panel's scale on the pages it is for, and corrects the measurements there.
 fn scale_edit(state: &MeasureView, doc: &Document, page: usize, units: crate::units::Unit) -> Result<Edit, String> {
     let page_unit = page_unit_of(state.page_unit, &state.unit, units);
     let set = |page: usize| -> Result<Edit, String> {
-        let info = doc.info.pages.get(page).ok_or("the page is not in the document")?;
-        let (a, b) = (doc.measurement_to_user(page, [0.0, 0.0])?, doc.measurement_to_user(page, [1.0, 0.0])?);
-        let scale =
-            Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())?;
-        let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-        let a = info.view_to_user(x as f32, y as f32);
-        let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-        Ok(Edit::SetMeasurementScale {
-            page,
-            bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
-            name: state.name.clone(),
-            scale,
-        })
+        let (paper, real) = ((state.drawing_points, page_unit), (state.real_distance, state.unit.as_str()));
+        let part = (!state.whole_page).then_some(state.rect);
+        PageRatio { page, name: &state.name, paper, real, precision: state.precision, part }.edit(doc)
     };
     let pages = scale_targets(state, page, doc.info.pages.len())?;
     let mut edits: Vec<Edit> = pages.iter().copied().map(set).collect::<Result<_, _>>()?;
@@ -766,7 +1007,7 @@ fn listing_section(ui: &mut egui::Ui, state: &MeasureView, asked: &mut Asked) {
 }
 
 /// Rows of the panel's lists as an item source, keyed by position.
-struct PanelRows(usize);
+pub(super) struct PanelRows(pub(super) usize);
 
 impl DisplayOrder<usize> for PanelRows {
     fn len(&self) -> usize {
@@ -787,9 +1028,15 @@ pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
         if let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name) {
             start(app, index, tool);
         }
+        if id == "measure.suggest_scales" {
+            app.open_scale_suggest();
+        }
         if id == "measure.rescale" {
             app.views[index].session.pending_edit = Some(Edit::RescaleMeasurements { page: None });
         }
+    }
+    if id == "measure.schedule" {
+        super::schedule::open(app);
     }
     if id == "measure.export" {
         export_csv(app, false);

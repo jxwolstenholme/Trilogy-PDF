@@ -52,6 +52,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
         | Edit::PasteComments { .. }
+        | Edit::MergeMarkups(_)
         | Edit::AddCustomStamp { .. }
         | Edit::AddModel3d { .. }
         | Edit::DeleteAnnotation { .. }
@@ -77,6 +78,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetMeasurementScale { .. }
         | Edit::RescaleMeasurements { .. }
         | Edit::SetCutouts { .. }
+        | Edit::ReshapeArea { .. }
+        | Edit::SetAreaDetails { .. }
         | Edit::SetLayer { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
@@ -394,6 +397,8 @@ pub(crate) struct EditCtx {
     /// What became of the PDF/A and PDF/UA identification when the edit's applied redactions
     /// removed the catalog's XMP packet.
     pub(crate) redaction_identification: pdfcraft_redact::Identification,
+    /// What the edit did that should be said once it is kept.
+    pub(crate) notices: Vec<crate::EditNotice>,
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
@@ -455,6 +460,7 @@ impl EditCtx {
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
+            notices: Vec::new(),
             prepared: None,
             permissions: None,
         }
@@ -688,6 +694,21 @@ fn run_on_layer(doc: &mut pdfcraft_cos::Document, layer: &str, edit: &Edit, cx: 
     Ok(())
 }
 
+/// Give an annotation other corners. A measured area is worked out again from them, and from those of its cut-outs.
+fn reshape(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
+    match edit {
+        Edit::ReshapeArea { page, index, points, cutouts } => {
+            measure::reshape::set_outline(doc, *page, *index, points, Some(cutouts), &cx.meta())?;
+        }
+        Edit::ReshapeAnnotation { page, index, points } if measure::reshape::is_shaped(doc, *page, *index) => {
+            measure::reshape::set_outline(doc, *page, *index, points, None, &cx.meta())?;
+        }
+        Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -788,7 +809,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RescaleMeasurements { page } => {
             measure::rescale(doc, *page, &cx.meta())?;
         }
-        Edit::SetCutouts { page, index, cutouts } => measure::cutouts::set_cutouts(doc, *page, *index, cutouts, &cx.meta())?,
+        Edit::SetCutouts { page, index, cutouts } => measure::reshape::set_holes(doc, *page, *index, cutouts, &cx.meta())?,
+        Edit::SetAreaDetails { items, change } => measure::details::set(doc, items, change, &cx.meta())?,
         Edit::OnLayer { layer, edit } => run_on_layer(doc, layer, edit, cx)?,
         Edit::SetLayer { items, layer } => items.iter().try_for_each(|(page, at)| pdfcraft_annot::set_layer(doc, *page, *at, layer.as_deref()))?,
         Edit::MeasurementGroup(g) => {
@@ -797,6 +819,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }
+        Edit::MergeMarkups(request) => {
+            let meta = cx.meta();
+            if crate::merge::merge_into(doc, None, request, &meta, &mut |_, _| true)?.added == 0 {
+                return Err(pdfcraft_xfdf::DataError::NothingImported.into());
+            }
+        }
         Edit::PasteComments { xfdf, page, offset } => {
             // Names from the edit's own id generator: unique to this paste within the document.
             let prefix = cx.meta().id;
@@ -804,6 +832,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             if report.comments == 0 {
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
+            super::measured::pasted(doc, &report, cx)?;
             note_skipped(doc, &report);
             note_actions_dropped(doc, &report);
         }
@@ -927,8 +956,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_annot::set_marked(doc, *page, *index, *marked, author, &cx.meta())?;
         }
         Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
-        Edit::MoveAnnotation { page, index, dx, dy } => pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
-        Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
+        Edit::MoveAnnotation { page, index, dx, dy } => {
+            pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?;
+            measure::reshape::keep_scale(doc, *page, *index)?;
+        }
+        Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => reshape(doc, edit, cx)?,
         Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
         Edit::SetMarkupRange { page, index, quads } => pdfcraft_annot::set_quads(doc, *page, *index, quads, &cx.meta())?,
         Edit::ResizeAnnotation { page, index, rect } => pdfcraft_annot::set_rect(doc, *page, *index, *rect, &cx.meta())?,
@@ -1311,6 +1343,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     // as a PDF when it is not a data file. A file the PDF reader cannot open keeps
                     // the data importer's error.
                     let mut data = doc.clone();
+                    let measured = measure::carried::readable(doc);
                     match pdfcraft_xfdf::import(&mut data, bytes) {
                         Ok(report) => {
                             check_import_permission(cx.permissions.as_ref(), report.comments > 0, report.fields > 0 || !report.rejected.is_empty())?;
@@ -1320,6 +1353,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             if report.fields == 0 && report.comments == 0 && !report.rejected.is_empty() {
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
+                            super::measured::imported(&mut data, measured, &report, cx)?;
                             note_skipped(&mut data, &report);
                             note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);

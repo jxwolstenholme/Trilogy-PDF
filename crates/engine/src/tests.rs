@@ -1085,6 +1085,39 @@ fn full_save_is_readable_and_smaller_after_deletes() {
     assert_eq!(page_texts(&s2, id2), ["Page 4", "Page 5"]);
 }
 
+/// Which layer hides a comment, as the file is read and as the comments are listed again after an edit.
+#[test]
+fn a_comment_is_known_by_the_layer_that_hides_it() {
+    let note = |oc: &str| format!("<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] {oc} >>");
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [5 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>")
+        .obj("<< /Type /OCG /Name (On) >>")
+        .obj("<< /Type /OCG /Name (Off) >>")
+        .obj(note(""))
+        .obj(note("/OC 4 0 R"))
+        .obj(note("/OC 5 0 R"))
+        .obj(note("/OC 12 0 R"))
+        .obj(note("/OC 13 0 R"))
+        .obj(note("/OC 14 0 R"))
+        .obj("<< /Type /OCMD /OCGs [5 0 R] >>")
+        .obj("<< /Type /OCMD /OCGs 5 0 R /P /AllOff >>")
+        .obj("<< /Type /OCMD /OCGs 5 0 R >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(pdf), None).unwrap();
+    let hidden = |s: &Session| {
+        let info = &s.get(id).unwrap().info;
+        info.annotations.iter().filter(|a| a.on_hidden_layer(info)).map(|a| a.index).collect::<Vec<_>>()
+    };
+    assert_eq!(hidden(&s), [2, 3, 5]);
+    s.apply(id, Edit::LockAnnotation { page: 0, index: 0, locked: true }).unwrap();
+    assert_eq!(hidden(&s), [2, 3, 5]);
+    s.set_layer_visible(id, 1, true);
+    assert_eq!(hidden(&s), [0_usize; 0]);
+}
+
 #[test]
 fn layer_choices_survive_edits() {
     // No layers in the fixture: just make sure refresh keeps working with an empty list and
@@ -1987,7 +2020,17 @@ fn copy_restricted_documents_refuse_extraction_unless_opened_by_the_owner() {
     assert!(d.allows_printing() && d.allows_modification() && d.allows_assembly(), "only copying is withheld");
     assert_eq!(d.check_copying(), Err(EditError::NotPermitted("copying text and images")));
     assert!(d.page_image_file(0, 0).unwrap_err().contains("don't allow copying"));
-    let extracting = ["edit.snapshot", "export.image", "export.text", "export.docx", "export.pptx", "export.html", "export.rtf", "export.all_images"];
+    let extracting = [
+        "edit.snapshot",
+        "export.image",
+        "export.text",
+        "export.docx",
+        "export.xlsx",
+        "export.pptx",
+        "export.html",
+        "export.rtf",
+        "export.all_images",
+    ];
     let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
     for c in extracting {
         assert!(!enabled(&s, id, c), "{c} is disabled");
@@ -16153,12 +16196,13 @@ fn xfa_hidden_master_instances_remain_addressable_across_reopen_matrix() {
 #[test]
 fn stamp_lines_fill_in_the_name_date_and_time() {
     let s = Session::new().with_clock(|| 1_700_000_000);
-    assert_eq!(s.stamp_line("Received {date} {time} by {name}", " Ada "), "Received Nov 14, 2023 10:13 pm by Ada");
+    assert_eq!(s.stamp_line("Received {date} {time} by {name}", " Ada "), "Received 14 Nov 2023 10:13 pm by Ada");
     // Review on #2345 (gabglus): placeholders inside the author's name are kept as written.
-    assert_eq!(s.stamp_line("By {name} — {date} {time}", "Ada {date} {time}"), "By Ada {date} {time} — Nov 14, 2023 10:13 pm");
+    assert_eq!(s.stamp_line("By {name} — {date} {time}", "Ada {date} {time}"), "By Ada {date} {time} — 14 Nov 2023 10:13 pm");
     assert_eq!(s.stamp_line("{name}{name}", "{name}"), "{name}{name}");
-    assert_eq!(s.stamp_by_line("Ada"), "By Ada at 10:13 pm, Nov 14, 2023");
-    assert_eq!(s.stamp_by_line(""), "at 10:13 pm, Nov 14, 2023");
+    assert_eq!(s.stamp_by_line("Ada"), "By Ada at 10:13 pm, 14 Nov 2023");
+    assert_eq!(s.stamp_line("By {name} at {time}, {date}", " "), "at 10:13 pm, 14 Nov 2023");
+    assert_eq!(s.stamp_by_line(""), "at 10:13 pm, 14 Nov 2023");
     assert_eq!(s.stamp_line(&"{date}".repeat(100), "Ada").chars().count(), MAX_STAMP_LINE);
 }
 

@@ -74,6 +74,7 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         | Shape::TextBox { rect, .. }
         | Shape::Typewriter { rect, .. }
         | Shape::Stamp { rect, .. }
+        | Shape::WordStamp { rect, .. }
         | Shape::TypedSignature { rect, .. }
         | Shape::Mark { rect, .. } => {
             let r = normalize(*rect);
@@ -134,9 +135,11 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
 /// Validate a polygon's corners and compute its `/Rect`: room for half the line, and with a
 /// cloud of `cloud` intensity, for the farthest its bumps reach (`appearance::cloud_reach`).
 pub(crate) fn polygon_rect(vertices: &[[f64; 2]], width: f64, cloud: Option<f64>) -> Result<[f64; 4], AnnotError> {
-    let b = bounds(vertices.iter().copied())
-        .filter(|b| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)) && b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0);
+    let b = bounds(vertices.iter().copied()).filter(|_| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)));
     let b = b.ok_or_else(|| AnnotError::Invalid("invalid polygon (it needs three points)".into()))?;
+    if b[2] - b[0] < 1.0 || b[3] - b[1] < 1.0 {
+        return Err(AnnotError::Invalid("the shape is too small: it must be at least 1 point wide and 1 point high".into()));
+    }
     let reach = cloud.map_or(0.0, |intensity| {
         let perimeter: f64 = vertices.iter().zip(vertices.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
         appearance::cloud_reach(perimeter, appearance::cloud_bump(width, intensity))
@@ -191,9 +194,9 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::Stamp { stamp, .. } => match stamp.group() {
             StampGroup::Dynamic => "Dynamic stamp",
             StampGroup::SignHere => "Sign Here",
-            StampGroup::StandardBusiness => "Stamp",
+            StampGroup::StandardBusiness | StampGroup::Trilogy => "Stamp",
         },
-        Shape::CustomStamp { .. } => "Stamp",
+        Shape::WordStamp { .. } | Shape::CustomStamp { .. } => "Stamp",
         Shape::TypedSignature { .. } => "Signature",
         Shape::Polygon { cloud: true, .. } => "Cloud",
         Shape::Polygon { .. } => "Polygon",
@@ -315,6 +318,23 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+/// The keys of a stamp whose label this crate draws, placed on page `page`.
+fn drawn_stamp(doc: &Document, d: &mut Dict, page: usize, name: &str, by: Option<&str>, color: Rgb) {
+    d.set(b"C".to_vec(), rgb(color));
+    d.set(b"Name".to_vec(), Object::name(name));
+    // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
+    // their own artwork.
+    d.set(b"PCStamp".to_vec(), Object::Bool(true));
+    if let Some(b) = by {
+        d.set(b"PCByLine".to_vec(), PdfString::text(b));
+    }
+    // The label is drawn for the page as displayed. A later page rotation is a new edit.
+    let turn = pdfcraft_model::pages(doc).get(page).map_or(0, |p| p.rotation(doc));
+    if matches!(turn, 90 | 180 | 270) {
+        d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
+    }
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -375,20 +395,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
         }
-        Shape::Stamp { stamp, by, .. } => {
-            d.set(b"C".to_vec(), rgb(style.color));
-            d.set(b"Name".to_vec(), Object::name(stamp.name()));
-            // Marks the stamp as drawn by PdfCraft: other stamps with standard names keep
-            // their own artwork.
-            d.set(b"PCStamp".to_vec(), Object::Bool(true));
-            if let Some(b) = by {
-                d.set(b"PCByLine".to_vec(), PdfString::text(b));
-            }
-            // The label is drawn for the page as displayed. A later page rotation is a new edit.
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-            if matches!(turn, 90 | 180 | 270) {
-                d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
-            }
+        Shape::Stamp { stamp, by, .. } => drawn_stamp(doc, &mut d, new.page, stamp.name(), by.as_deref(), style.color),
+        Shape::WordStamp { words, by, .. } => {
+            d.set(b"PCStampWords".to_vec(), PdfString::text(words));
+            drawn_stamp(doc, &mut d, new.page, "PCWords", by.as_deref(), style.color);
         }
         Shape::TypedSignature { contours, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));

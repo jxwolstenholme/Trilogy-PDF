@@ -2295,6 +2295,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-sheet"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+
+[[package]]
 name = "craft-stream-codecs"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
@@ -2712,6 +2717,18 @@ name = "craft-xfdf"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-xlsx"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+dependencies = [
+ "craft-drawingml",
+ "craft-opc",
+ "craft-sheet",
  "craft-xml",
  "thiserror 2.0.21",
 ]
@@ -6452,6 +6469,7 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-geom",
  "pdfcraft-model",
+ "pdfcraft-testkit",
  "proptest",
  "thiserror 2.0.21",
 ]
@@ -6480,6 +6498,7 @@ dependencies = [
  "craft-mcp-server",
  "craft-prc",
  "craft-wordmodel",
+ "craft-xlsx",
  "flate2",
  "pdfcraft-cos",
  "pdfcraft-engine",
@@ -6489,6 +6508,7 @@ dependencies = [
  "pdfcraft-platform",
  "pdfcraft-prc-render",
  "pdfcraft-render",
+ "pdfcraft-testkit",
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "serde_json",
@@ -6592,12 +6612,14 @@ dependencies = [
 name = "pdfcraft-engine"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "craft-cms",
  "craft-docpath",
  "craft-font-catalog",
  "craft-image-codecs",
  "craft-tiff",
+ "craft-xlsx",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",
@@ -6630,6 +6652,8 @@ dependencies = [
  "pdfcraft-xfa",
  "pdfcraft-xfdf",
  "rustix 1.1.6",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "url",
@@ -6639,6 +6663,7 @@ dependencies = [
 name = "pdfcraft-export"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "craft-docx",
  "craft-html",
  "craft-markdown",
@@ -6646,6 +6671,7 @@ dependencies = [
  "craft-pptx",
  "craft-rtf",
  "craft-wordmodel",
+ "craft-xlsx",
  "craft-xml",
  "craft-zip",
  "flate2",

@@ -57,7 +57,8 @@ impl Automation {
         if !args.is_object() {
             return Err(ToolError::InvalidArgs("arguments must be a JSON object".into()));
         }
-        let def = tools::find(name).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
+        let unreleased = || tools::find_unreleased(name).filter(|_| self.unreleased);
+        let def = tools::find(name).or_else(unreleased).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
         tools::check_args(def, args)?;
         let a = Args(args);
         let out = match name {
@@ -872,12 +873,14 @@ impl Automation {
             "measure_distance" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Distance)?,
             "measure_perimeter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Perimeter)?,
             "measure_area" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Area)?,
+            "measure_room" => self.measurement_room(&a)?,
             "measure_angle" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Angle)?,
             "measure_radius" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Radius)?,
             "measure_diameter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Diameter)?,
             "measure_count" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Count)?,
             "measure_volume" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Volume)?,
             "measure_totals" => self.measurement_totals(&a)?,
+            "measure_reshape" => self.measurement_reshape(&a)?,
             "measure_cutout" => self.measurement_cutout(&a)?,
             "measure_cutout_remove" => self.measurement_cutout_remove(&a)?,
             "measure_rescale" => self.measurement_rescale(&a)?,
@@ -885,8 +888,13 @@ impl Automation {
             "measure_info" => self.measurement_info(&a)?,
             "measure_list" => self.measurement_list(&a)?,
             "measure_scale" => self.measurement_scale(&a)?,
+            "measure_scale_suggest" => self.scales_suggested(&a)?,
+            "measure_scale_apply" => self.scales_apply(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
             "measure_export" => self.measurement_export(&a)?,
+            "measure_details" => self.area_details(&a)?,
+            "measure_schedule" => self.area_schedule(&a)?,
+            "measure_schedule_export" => self.area_schedule_export(&a)?,
             "measure_groups" => self.measurement_groups(&a)?,
             "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
                 self.measurement_group_edit(&a, name)?
@@ -894,6 +902,10 @@ impl Automation {
             "comment_list" => self.comment_list(&a)?,
             "comment_add" => self.comment_add(&a)?,
             "stamp_custom" => self.stamp_custom(&a)?,
+            "stamp_words" => self.stamp_words(&a)?,
+            "stamp_set_list" => self.stamp_set_list(&a)?,
+            "stamp_set_save" => self.stamp_set_save(&a)?,
+            "stamp_set_place" => self.stamp_set_place(&a)?,
             "model_add" => self.model_add(&a)?,
             "comment_reply" => self.comment_reply(&a)?,
             "comment_set_status" => self.comment_set_status(&a)?,
@@ -917,11 +929,15 @@ impl Automation {
             "form_detect_fields" => self.form_detect_fields(&a)?,
             "doc_compare" => self.doc_compare(&a)?,
             "doc_overlay" => self.doc_overlay(&a)?,
+            "doc_overlay_sets" => self.doc_overlay_sets(&a)?,
+            "comments_merge" => self.comments_merge(&a)?,
             "action_list" => self.action_list()?,
             "pdfa_verify" => self.pdfa_verify(&a)?,
             "print_readiness" => self.print_readiness(&a)?,
             "print_inks" => self.print_inks(&a)?,
             "doc_export_office" => self.doc_export_office(&a)?,
+            "doc_tables" => self.doc_tables(&a)?,
+            "doc_export_tables" => self.doc_export_tables(&a)?,
             "pdfa_convert" => self.pdfa_convert(&a)?,
             "standards_remove_id" => {
                 let standard = match a.str("standard")? {

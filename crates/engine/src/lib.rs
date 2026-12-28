@@ -13,8 +13,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod actions;
+pub mod area_schedule;
 pub mod autotag;
 mod bates_files;
+#[cfg(test)]
+mod carried_tests;
 pub use bates_files::{BATES_AFFIX_CHARS, BATES_MAX_BYTES, BATES_MAX_DIGITS, BATES_MAX_FILES, BatesError, BatesFormat, BatesSpan};
 mod bookmarks;
 pub mod build_info;
@@ -24,6 +27,7 @@ pub mod camera_edges;
 pub mod catalog;
 pub mod commands;
 mod comments;
+pub mod company_stamps;
 pub mod compare;
 mod copy_image;
 pub use copy_image::{PagePicture, picture_at};
@@ -42,6 +46,8 @@ mod layers;
 pub mod links;
 mod live_scripts;
 mod mark_picture;
+pub mod merge;
+mod merge_sheets;
 pub mod model3d;
 mod object_clip;
 pub mod ocr;
@@ -56,16 +62,20 @@ pub mod printcheck;
 mod protection;
 mod rename;
 mod rich_copy;
+mod rooms;
+pub mod scale_suggest;
 pub mod scan_clean;
 mod scan_colours;
 mod scan_fields;
 mod session;
+pub mod sheet_sets;
 pub mod signature_image;
 pub mod signature_scan;
 mod sources;
 pub mod spooler;
 mod stamp_preview;
 pub mod suggest_outline;
+pub mod tables;
 #[cfg(test)]
 mod test_hooks;
 pub mod text_fonts;
@@ -170,7 +180,7 @@ pub use comments::{SummarySort, comment_kind, comment_summary, comment_type_name
 use document::page_runs;
 pub use document::{Document, EditNotice, TextNotice, display_bytes_for, render_password_for};
 use document::{carry_verdict_marks, display_bytes, info_fields, recovered_render_password, same_pages, shown_under_redactions, undrawn_notices};
-pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
+pub use edit::{BATCH_LABELS, Carried, EDIT_LABELS, Edit};
 pub use error::{CopyOf, EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
 pub use history::Label;
@@ -182,6 +192,7 @@ use pictures::{embed_image, fit_picture, mark_source, model_poster};
 use protection::unrestricted;
 pub use protection::{Changes, Printing, Protection, SecuritySummary};
 pub use rename::{RenameError, new_file_name, rename_target};
+pub use rooms::{FoundRoom, RoomSearch};
 pub use session::Session;
 pub use sources::{CombineSource, Combined, combine_source_check, mark_source_check, office_to_pdf, source_page_count};
 use sources::{open_source, open_source_with};
@@ -225,5 +236,7 @@ mod measurement_group_tests;
 mod overlay_tests;
 #[cfg(test)]
 mod scale_shared_tests;
+#[cfg(test)]
+mod tables_tests;
 #[cfg(test)]
 mod tests;

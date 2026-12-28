@@ -284,6 +284,17 @@ impl<'a> Inspector<'a> {
                 }
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_annot::summaries`: an outline that can't be read is left out.
+            let cutouts = match d.get(b"PCMeasureCutouts") {
+                Ok(Object::Array(all)) => all
+                    .iter()
+                    .filter_map(|ring| {
+                        let v: Vec<f32> = ring.as_array().ok()?.iter().map(|o| o.as_float().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+                        (v.len() >= 6 && v.len().is_multiple_of(2)).then(|| v.as_chunks::<2>().0.to_vec())
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             // A callout: its arrow point and knee, and its text box (keep in step with
             // `pdfcraft_annot::summaries`).
             let (points, text_box) = match self.callout(d, rect) {
@@ -333,10 +344,12 @@ impl<'a> Inspector<'a> {
                 state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
                 quads,
                 locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
+                layer: self.layer_of(d),
                 intent: self.name(d, b"IT"),
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
+                cutouts,
                 text_box,
                 popup,
             };
@@ -513,6 +526,26 @@ impl<'a> Inspector<'a> {
         };
         scripts.remaining = remaining;
         Some(source)
+    }
+
+    /// The layer an annotation is on: its `/OC`, a group or a membership of just one that shows with it.
+    fn layer_of(&self, d: &Dictionary) -> Option<ObjectId> {
+        let oc = d.get(b"OC").ok()?;
+        let of = self.dict(oc)?;
+        if self.name(of, b"Type").as_deref() != Some("OCMD") {
+            return self.resolved_id(oc);
+        }
+        if of.has(b"VE") || self.name(of, b"P").is_some_and(|p| p.ends_with("Off")) {
+            return None;
+        }
+        let groups = of.get(b"OCGs").ok()?;
+        match self.resolve(groups) {
+            Object::Array(all) => match all.as_slice() {
+                [one] => self.resolved_id(one),
+                _ => None,
+            },
+            _ => self.resolved_id(groups),
+        }
     }
 
     /// What an action does when a link or a bookmark runs it. Only a go-to's `/D` is a place in

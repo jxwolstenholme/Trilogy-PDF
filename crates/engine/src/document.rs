@@ -111,6 +111,8 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// Pasted or imported measurements that read differently now, were kept or have no figure.
+    Measurements(crate::Carried),
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -132,6 +134,7 @@ impl std::fmt::Display for EditNotice {
                 )
             }
             EditNotice::RedactionElsewhere(e) => elsewhere_text(e, f),
+            EditNotice::Measurements(c) => c.fmt(f),
             EditNotice::RedactionIdentification(id) => {
                 use pdfcraft_redact::Claim;
                 write!(f, "the document's XMP metadata held the redacted text and was removed")?;
@@ -408,6 +411,12 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// Every measured area in m² and sq ft, with the totals by basis, floor and use.
+    pub fn area_schedule(&self) -> Result<measure::schedule::Schedule, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        let hidden: Vec<_> = self.info.layers.iter().filter(|l| !l.visible).map(|l| pdfcraft_cos::ObjRef::new(l.id.0, l.id.1)).collect();
+        Ok(measure::schedule::schedule_hiding(&e.cos, &measure::list(&e.cos), &hidden))
+    }
     /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
     /// and leave on others, each with the existing scales the scaled pages could use instead.
     pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
@@ -430,6 +439,17 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at_or(&e.cos, page, at, per_point, unit).map_err(|e| e.to_string())
     }
+    /// The scale a measurement with corners `points` goes by: that of its first corner on the page, or of the
+    /// place on the page nearest to them when none is on it. Without one it measures true size, in inches.
+    pub fn measurement_scale_for(&self, page: usize, points: &[measure::Point]) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for(&e.cos, page, points).map_err(|e| e.to_string())
+    }
+    /// [`Self::measurement_scale_for`], with the unit [`Self::measurement_scale_or`] takes.
+    pub fn measurement_scale_for_or(&self, page: usize, points: &[measure::Point], per_point: f64, unit: &str) -> Result<measure::Scale, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        measure::scale_for_or(&e.cos, page, points, per_point, unit).map_err(|e| e.to_string())
+    }
     /// The scale set on each page, taken at its middle; `None` for a page without one.
     pub fn measurement_page_scales(&self) -> Vec<Option<measure::Scale>> {
         self.editor.as_ref().map(|e| measure::page_scales(&e.cos)).unwrap_or_default()
@@ -447,25 +467,36 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::user_to_view(&e.cos, page, point).map_err(|e| e.to_string())
     }
+    /// The lines of `page` that points snap to: those on no layer that is switched off.
     pub fn measurement_paths(&self, page: usize) -> Result<measure::snap::Geometry, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry(&e.cos, page).map_err(|e| e.to_string())
+        measure::snap::geometry_shown(&e.cos, page, measure::snap::Limits::DEFAULT, self.hidden_layers()).map_err(|e| e.to_string())
     }
 
     /// [`Self::measurement_paths`] within `limits`.
     pub fn measurement_paths_within(&self, page: usize, limits: measure::snap::Limits) -> Result<measure::snap::Geometry, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry_with_limits(&e.cos, page, limits).map_err(|e| e.to_string())
+        measure::snap::geometry_shown(&e.cos, page, limits, self.hidden_layers()).map_err(|e| e.to_string())
     }
 
     /// [`Self::measurement_paths`] as work to run away from the UI: a heavy drawing takes
     /// seconds to read (millions of segments). It works on a copy of the document as it is now.
     pub fn measurement_paths_job(&self, page: usize) -> impl FnOnce() -> Result<measure::snap::Geometry, String> + Send + 'static {
         let cos = self.editor.as_ref().map(|e| e.cos.clone());
+        let off = self.hidden_layers();
         move || {
             let cos = cos.ok_or("the document can't be read")?;
-            measure::snap::geometry(&cos, page).map_err(|e| e.to_string())
+            measure::snap::geometry_shown(&cos, page, measure::snap::Limits::DEFAULT, off).map_err(|e| e.to_string())
         }
+    }
+
+    /// A number that changes with every edit and with the layers that are switched off: what [`Self::measurement_paths`] gave
+    /// holds for one.
+    pub fn measurement_paths_generation(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.generation, self.layers_shown()).hash(&mut hash);
+        hash.finish()
     }
 
     /// A counter that changes with every edit (for caches of derived data).

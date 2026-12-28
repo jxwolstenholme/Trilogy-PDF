@@ -388,6 +388,8 @@ pub struct Annotation {
     pub quads: Vec<[f32; 8]>,
     /// The Locked flag (`/F` bit 8): the comment can't be moved, resized, restyled or deleted.
     pub locked: bool,
+    /// The layer it is on (`/OC`), by object number and generation ([`Layer::id`]).
+    pub layer: Option<(u32, u16)>,
     /// `/IT`, the intent: `FreeTextCallout`, `PolygonCloud`, `FreeTextTypeWriter`…
     pub intent: Option<String>,
     /// A Fill & Sign mark: typed text, a check, cross, dot or line, or a typed, drawn or picture
@@ -401,6 +403,8 @@ pub struct Annotation {
     /// (their corners, `/Vertices`), or a callout (its arrow point and knee: `/CL` without its
     /// end, which follows the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// What is cut out of a measured area, each by its corners, in user space.
+    pub cutouts: Vec<Vec<[f32; 2]>>,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`): where it sits and whether it is open.
@@ -477,6 +481,11 @@ pub struct Popup {
 }
 
 impl Annotation {
+    /// Whether it is on a layer of `info` that is switched off, so that nothing is drawn of it.
+    pub fn on_hidden_layer(&self, info: &super::DocInfo) -> bool {
+        self.layer.is_some_and(|id| info.layers.iter().any(|l| l.id == id && !l.visible))
+    }
+
     /// A checkmark reply (`/StateModel /Marked`): "Marked" or "Unmarked" rather than a review status.
     pub fn is_mark(&self) -> bool {
         matches!(self.state.as_deref(), Some("Marked" | "Unmarked"))
@@ -937,6 +946,8 @@ mod review_state_tests {
                 fill_sign: false,
                 no_rotate: false,
                 points: Vec::new(),
+                cutouts: Vec::new(),
+                layer: None,
                 text_box: None,
                 popup: None,
             })

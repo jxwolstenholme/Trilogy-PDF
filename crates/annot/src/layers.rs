@@ -78,6 +78,24 @@ pub fn layer_of(doc: &Document, annotation: &Dict) -> Option<String> {
     name_of(doc, annotation.get(b"OC")?.as_ref()?)
 }
 
+/// The one layer an annotation dictionary shows and hides with: its `/OC`, or the only group of a membership dictionary that
+/// shows with it. `None` for no layer and for several.
+pub(crate) fn shown_with(doc: &Document, annotation: &Dict) -> Option<ObjRef> {
+    let group = annotation.reference(b"OC")?;
+    let of = doc.get(group);
+    let of = of.as_dict()?;
+    if of.name(b"Type") != Some(b"OCMD".as_slice()) {
+        return Some(group);
+    }
+    if of.name(b"P").is_some_and(|p| p.ends_with(b"Off")) || of.get(b"VE").is_some() {
+        return None;
+    }
+    of.reference(b"OCGs").filter(|r| !matches!(&*doc.get(*r), Object::Array(_))).or_else(|| match array(doc, of, b"OCGs").as_slice() {
+        [Object::Ref(one)] => Some(*one),
+        _ => None,
+    })
+}
+
 /// Put annotation `index` of `page` on the layer called `name`, made when missing, or take it off
 /// its layer. A locked annotation is refused.
 pub fn set_layer(doc: &mut Document, page: usize, index: usize, name: Option<&str>) -> Result<(), AnnotError> {

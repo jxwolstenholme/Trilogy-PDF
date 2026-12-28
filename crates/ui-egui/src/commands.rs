@@ -570,6 +570,7 @@ impl PdfCraftApp {
             "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
             "doc.overlay" => crate::overlay_ui::open_dialog(self, ctx),
+            "doc.overlay_sets" => crate::sets_ui::open(self),
             "standards.pdfa" => self.open_pdfa(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),
             "actions.distribution" => crate::actions_ui::open_wizard(self, ctx, Some("Prepare for Distribution")),
@@ -932,11 +933,15 @@ impl PdfCraftApp {
             "edit.links_from_urls" => self.links_from_urls(ctx),
             "edit.remove_links" => self.remove_all_links(ctx),
             "comment.import" => self.import_comments_dialog(),
+            "comment.merge" => crate::merge_ui::open_dialog(self, ctx),
             "form.import_data" => self.import_data_dialog(),
             "comment.stamp" => {
                 self.left = crate::LeftPanel::Tool("stamp");
                 self.reveal_tools();
             }
+            "comment.stamp.words" => self.create_words_stamp(ctx),
+            "comment.stamp.save_set" => self.save_stamp_set(),
+            "comment.stamp.load_set" => self.load_stamp_set(),
             "comment.export" => self.export_data_dialog(ctx, true, false),
             "comment.summarize" => self.open_summarize(ctx),
             "edit.column_select" => self.quick_tool = crate::QuickTool::ColumnSelect,
@@ -962,6 +967,7 @@ impl PdfCraftApp {
                 }
             }
             "export.docx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Docx),
+            "export.xlsx" => crate::workflows::tables_ui::open(self, ctx),
             "export.pptx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Pptx),
             "export.html" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Html),
             "export.rtf" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Rtf),

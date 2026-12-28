@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::length::LengthUnit;
 use crate::{
-    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_at,
+    Kind, Listing, MAX_POINTS, Measurement, Point, Reading, Result, Scale, angle, cutouts, format_value, invalid, nums, open_polygon, scale_for,
 };
 
 const COUNT: &str = "Count";
@@ -269,7 +269,7 @@ fn unit_factor(from: &str, to: &str) -> Option<f64> {
 const LOCKED: i64 = 64 | 128 | 512;
 
 /// Recalculate the measurements on `page` (every page with `None`) with the scale now in force
-/// where each starts, and draw their new values. Counts and angles have no scale, and locked
+/// where each starts (a length that was moved: where its own scale is set, if a point of it lies there), and draw their new values. Counts and angles have no scale, and locked
 /// measurements and ones that can't be read stay as they are. Returns how many changed.
 pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<usize> {
     let Listing { measurements, .. } = crate::list(doc);
@@ -278,12 +278,14 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if page.is_some_and(|p| p != m.page) || matches!(m.reading.kind, Kind::Angle | Kind::Count) {
             continue;
         }
-        let Some(at) = m.points.first() else { continue };
-        let scale = scale_at(doc, m.page, *at)?;
-        if scale == m.scale {
+        if m.points.is_empty() {
             continue;
         }
         let Ok((r, d)) = crate::annot(doc, m.page, m.index) else { continue };
+        let scale = scale_for(doc, m.page, &crate::reshape::from_scale(doc, &d, &m))?;
+        if scale == m.scale {
+            continue;
+        }
         if locked(doc, &d) {
             continue;
         }
@@ -291,18 +293,22 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if !d.contains(b"PCMeasureValue") && d.contains(b"AP") {
             continue;
         }
-        let mut extras = m.extras.clone();
-        // A depth stays the same length when the new scale counts in another unit.
-        if let Some(depth) = extras.depth {
-            let factor =
-                unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
-            extras.depth = Some(depth * factor);
-        }
-        let info = crate::reading_with(m.reading.kind, &m.points, &scale, &extras)?;
+        let (info, extras) = under(&m, &scale)?;
         restate(doc, (r, d), &info, &scale, &extras, meta)?;
         changed += 1;
     }
     Ok(changed)
+}
+
+/// What a measurement reads with `scale` in place of its own, and what else it is measured with then.
+pub(crate) fn under(m: &Measurement, scale: &Scale) -> Result<(Reading, Extras)> {
+    let mut extras = m.extras.clone();
+    // A depth stays the same length when the new scale counts in another unit.
+    if let Some(depth) = extras.depth {
+        let factor = unit_factor(&m.scale.unit, &scale.unit).ok_or_else(|| invalid("a volume's depth can't be converted to the new scale's unit"))?;
+        extras.depth = Some(depth * factor);
+    }
+    Ok((crate::reading_with(m.reading.kind, &m.points, scale, &extras)?, extras))
 }
 
 /// Whether an annotation is kept from being changed.

@@ -13,7 +13,7 @@ use crate::{PdfCraftApp, QuickTool, RightPanel};
 const DIALOG_KEY: &str = "overlay";
 
 /// The colour pairs offered: the older revision's, the newer one's.
-const COLOURS: [(&str, &str, Rgb, Rgb); 4] = [
+pub(super) const COLOURS: [(&str, &str, Rgb, Rgb); 4] = [
     ("red_blue", "Old in red, new in blue", [0.88, 0.11, 0.14], [0.0, 0.42, 0.9]),
     ("red_green", "Old in red, new in green", [0.88, 0.11, 0.14], [0.0, 0.55, 0.25]),
     ("magenta_cyan", "Old in magenta, new in cyan", [0.85, 0.0, 0.55], [0.0, 0.6, 0.75]),

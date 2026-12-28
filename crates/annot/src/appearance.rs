@@ -29,6 +29,71 @@ pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 
     shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
 }
 
+/// How a stamp draws `text`: whether its Thai is shaped in the Thai face, and whether the Latin, Greek and Cyrillic
+/// letters the standard fonts lack ("Ł") come from the bundled face.
+fn stamp_faces(text: &str) -> (bool, bool) {
+    let thai = shaped_text::thai_refusal(text).is_none();
+    (thai, shaped_text::fallback_pieces(text, thai, true).is_ok())
+}
+
+/// The width of a stamp's `text` at `size` in `face`, as [`stamp_text`] draws it.
+pub(crate) fn stamp_text_width(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
+    let (thai, latin) = stamp_faces(text);
+    shaped_text::fallback_width(text, size, thai, latin, |s, size| face.text_width(s, size))
+}
+
+/// The characters of a stamp's `text` that no font here draws, which come out as `?`, in order.
+pub fn undrawable_on_stamp(text: &str) -> impl Iterator<Item = char> + '_ {
+    let (thai, latin) = stamp_faces(text);
+    text.chars()
+        .filter(move |c| !(pdfcraft_fonts::win_ansi_encodable(*c) || thai && shaped_text::is_thai(*c) || latin && shaped_text::latin_fallback(*c)))
+}
+
+/// Shows a stamp's `text` inside `BT … ET`, centred between `left` and `right` on the baseline `y`, in `face` (which
+/// `fonts` names `resource`) at `size`, or smaller when that is too wide. The fonts of the letters `face` lacks are
+/// added to `fonts`.
+fn stamp_text(out: &mut Vec<u8>, fonts: &mut Dict, text: &str, (face, resource): (pdfcraft_fonts::Std14, &str), size: f64, place: StampPlace) {
+    let StampPlace { left, right, y } = place;
+    let size = stamp_text_size(face, text, size, right - left);
+    let (thai, latin) = stamp_faces(text);
+    let (pieces, shaped) = shaped_text::fallback_appearance_lines(&[text.to_owned()], thai, latin, fonts);
+    let x = left + (right - left - stamp_text_width(face, text, size)) / 2.0;
+    out.extend(format!("/{resource} {} Tf\n", n(size)).bytes());
+    let mut current = None;
+    for pieces in &pieces {
+        shaped.show_line(out, pieces, x, y, size, resource, win_ansi, |s| face.text_width(s, size), &mut current);
+    }
+}
+
+/// Where [`stamp_text`] puts its text.
+struct StampPlace {
+    left: f64,
+    right: f64,
+    y: f64,
+}
+
+/// `size`, or less where `text` is wider than `room` at it.
+fn stamp_text_size(face: pdfcraft_fonts::Std14, text: &str, size: f64, room: f64) -> f64 {
+    let width = stamp_text_width(face, text, size);
+    if width > room && width > 0.0 { size * (room / width).max(0.0) } else { size }
+}
+
+/// A stamp's `/Font` resources: its line's Helvetica and its words' bold.
+fn stamp_fonts() -> Dict {
+    let font = |base: &str| {
+        let mut f = Dict::new();
+        f.set(b"Type".to_vec(), Object::name("Font"));
+        f.set(b"Subtype".to_vec(), Object::name("Type1"));
+        f.set(b"BaseFont".to_vec(), Object::name(base));
+        f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        Object::Dict(f)
+    };
+    let mut fonts = Dict::new();
+    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
+    fonts.set(b"Helv".to_vec(), font("Helvetica"));
+    fonts
+}
+
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
     wrap_with(text, size, width, text_width)
@@ -568,8 +633,8 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 /// they can't, which would come out as `?`: what it is (for the message) and the character. The
 /// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
 /// build has one), a line's caption, a measurement's label, a
-/// dynamic stamp's "By …" line, and a redaction mark's overlay text (drawn when it is applied). `None` when all of
-/// it can be drawn.
+/// stamp's words and line (whose other letters the bundled face draws, [`undrawable_on_stamp`]), and a
+/// redaction mark's overlay text (drawn when it is applied). `None` when all of it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
@@ -578,7 +643,11 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
-            ("the stamp's \"By\" line", text(b"PCByLine")?)
+            let first = |key: &[u8]| text(key).and_then(|t| undrawable_on_stamp(&t).next());
+            return match first(b"PCStampWords") {
+                Some(c) => Some(("the stamp's words", c)),
+                None => Some(("the stamp's \"By\" line", first(b"PCByLine")?)),
+            };
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
@@ -1205,7 +1274,7 @@ fn draw_line(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
 }
 
 /// What is cut out of a measured area (`/PCMeasureCutouts`); an outline that can't be read is left out.
-fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
+pub(crate) fn cutouts(d: &Dict) -> Vec<Vec<(f64, f64)>> {
     let Some(all) = d.get(b"PCMeasureCutouts").and_then(Object::as_array) else { return Vec::new() };
     all.iter()
         .filter_map(|ring| {
@@ -1428,23 +1497,13 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         let mut content = std::mem::take(c).into_bytes();
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
-            let mut size = band * crate::CUSTOM_LINE_TEXT;
-            let tw = text_width(l, size);
-            if tw > w - 4.0 && tw > 0.0 {
-                size *= ((w - 4.0) / tw).max(0.0);
-            }
-            let tw = text_width(l, size);
-            let ty = y0 + (band - size * 0.72) / 2.0;
-            content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
-            content.extend(literal(&win_ansi(l)));
-            content.extend_from_slice(b" Tj\nET\n");
-            let mut f = Dict::new();
-            f.set(b"Type".to_vec(), Object::name("Font"));
-            f.set(b"Subtype".to_vec(), Object::name("Type1"));
-            f.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-            let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(f));
+            let face = pdfcraft_fonts::Std14::Helvetica;
+            let size = stamp_text_size(face, l, band * crate::CUSTOM_LINE_TEXT, w - 4.0);
+            let place = StampPlace { left: x0 + 2.0, right: x1 - 2.0, y: y0 + (band - size * 0.72) / 2.0 };
+            let mut fonts = stamp_fonts();
+            content.extend_from_slice(b"BT\n0.2 0.2 0.2 rg\n");
+            stamp_text(&mut content, &mut fonts, l, (face, "Helv"), size, place);
+            content.extend_from_slice(b"ET\n");
             res.set(b"Font".to_vec(), Object::Dict(fonts));
         }
         let mut xo = Dict::new();
@@ -1510,8 +1569,13 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             if !matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) {
                 return None;
             }
-            let kind = crate::StampKind::from_name(other)?;
+            let words = d.get(b"PCStampWords").and_then(Object::as_string).map(PdfString::to_text);
+            let kind = crate::StampKind::from_name(other);
             let by = d.get(b"PCByLine").and_then(|o| o.as_string()).map(PdfString::to_text);
+            if let Some(words) = words {
+                return Some(turned(stamp(&words, false, draw, col, by.as_deref(), opacity, res)));
+            }
+            let kind = kind?;
             let sign_here = kind.group() == crate::StampGroup::SignHere;
             return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }

@@ -11,7 +11,7 @@ use crate::{OrganizeError, walk};
 
 /// The annotation subtypes copied as comments: the markup annotations of ISO 32000-2 Table 171,
 /// except redaction marks (`Redact`) and `Projection`.
-const COMMENTS: [&[u8]; 16] = [
+pub(crate) const COMMENTS: [&[u8]; 16] = [
     b"Text",
     b"FreeText",
     b"Line",
@@ -87,31 +87,99 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
         }
         lists.push(Some(annots));
     }
+    let count = planned.len();
+    place(dst, &mut copier, &pages, lists, planned, &HashSet::new(), None)?;
+    Ok(count)
+}
+
+/// Copy the comments of `planned`, each into the object chosen for it, and list them on their
+/// pages: (index into `pages`, object, dictionary as it is in the source). Each brings its pop-up,
+/// also one that only its `/Parent` ties to it, but not those of the comments in `there`, which are
+/// on the page already. With `refused`, a comment that can't be copied is left out and noted there
+/// by its place in `planned`, with why, and so are its replies; without, it is an error.
+pub(crate) fn place(
+    dst: &mut Document,
+    copier: &mut Copier,
+    pages: &[(ObjRef, ObjRef)],
+    mut lists: Vec<Option<PageAnnots>>,
+    planned: Vec<(usize, ObjRef, Dict)>,
+    there: &HashSet<ObjRef>,
+    mut refused: Option<&mut Vec<(usize, OrganizeError)>>,
+) -> Result<(), OrganizeError> {
+    let src = copier.src;
+    let tolerant = refused.is_some();
     let mut annot_pages = HashMap::new();
-    for (i, target, dict) in &planned {
-        let copy = copier.copy_value(dst, &Object::Dict(dict.clone()), Some(*target))?;
-        dst.set(*target, copy);
-        annot_pages.insert(*target, pages[*i].1);
+    let mut failed: HashSet<ObjRef> = HashSet::new();
+    for (n, (i, target, dict)) in planned.iter().enumerate() {
+        let before = copier.mark();
+        match (copier.copy_value(dst, &Object::Dict(dict.clone()), Some(*target)), refused.as_deref_mut()) {
+            (Ok(copy), _) => {
+                dst.set(*target, copy);
+                if let Some((_, page)) = pages.get(*i) {
+                    annot_pages.insert(*target, *page);
+                }
+            }
+            (Err(e), None) => return Err(e),
+            (Err(e), Some(refused)) => {
+                copier.take_back(dst, before);
+                failed.insert(*target);
+                refused.push((n, e));
+            }
+        }
     }
-    for (i, target, _) in &planned {
+    if let Some(refused) = refused.filter(|_| !failed.is_empty()) {
+        let mut answers: HashMap<ObjRef, Vec<usize>> = HashMap::new();
+        for (n, (_, target, dict)) in planned.iter().enumerate() {
+            if let Some(to) = dict.reference(b"IRT").and_then(|p| copier.map.get(&p)).filter(|to| *to != target) {
+                answers.entry(*to).or_default().push(n);
+            }
+        }
+        let mut pending: Vec<ObjRef> = failed.iter().copied().collect();
+        while let Some(gone) = pending.pop() {
+            for n in answers.remove(&gone).unwrap_or_default() {
+                if let Some((_, target, _)) = planned.get(n).filter(|(_, t, _)| failed.insert(*t)) {
+                    refused.push((n, OrganizeError::Invalid("the comment it answers can't be brought in".into())));
+                    pending.push(*target);
+                }
+            }
+        }
+        for (i, target, _) in planned.iter().filter(|(_, t, _)| failed.contains(t)) {
+            annot_pages.remove(target);
+            if let Some(annots) = lists.get_mut(*i).and_then(Option::as_mut) {
+                annots.remove(*target);
+            }
+            dst.free(*target);
+        }
+    }
+    for (i, target, _) in planned.iter().filter(|(_, t, _)| !failed.contains(t)) {
         if let Some(popup) = dst.get(*target).as_dict().and_then(|d| d.reference(b"Popup"))
-            && let Some(annots) = lists[*i].as_mut()
+            && let Some(annots) = lists.get_mut(*i).and_then(Option::as_mut)
+            && let Some((_, page)) = pages.get(*i)
         {
             annots.push(popup);
-            annot_pages.insert(popup, pages[*i].1);
+            annot_pages.insert(popup, *page);
         }
     }
     // A pop-up that only its `/Parent` ties to a copied comment comes along too.
-    for (i, (from, to)) in pages.iter().enumerate() {
-        let Some(annots) = lists[i].as_mut() else { continue };
+    for ((from, to), annots) in pages.iter().zip(&mut lists) {
+        let Some(annots) = annots.as_mut() else { continue };
         for (popup, parent) in page_popups(src, *from) {
-            if copier.map.contains_key(&popup) || !copier.map.contains_key(&parent) {
+            if there.contains(&parent) || copier.map.contains_key(&popup) || !copier.map.get(&parent).is_some_and(|c| !failed.contains(c)) {
                 continue;
             }
+            let before = copier.mark();
             let r = dst.add(Object::Null);
             copier.map.insert(popup, r);
-            let copy = copier.copy_value(dst, &src.get(popup), Some(r))?;
-            dst.set(r, copy);
+            match copier.copy_value(dst, &src.get(popup), Some(r)) {
+                Ok(copy) => dst.set(r, copy),
+                // Its comment is there; only where its window opens is lost.
+                Err(_) if tolerant => {
+                    copier.take_back(dst, before);
+                    dst.free(r);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             annots.push(r);
             annot_pages.insert(r, *to);
         }
@@ -122,8 +190,7 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
         }
     }
     copier.fix_annotations(dst, &annot_pages)?;
-    register_layers(dst, src, &copier.ocgs)?;
-    Ok(planned.len())
+    register_layers(dst, src, &copier.ocgs)
 }
 
 /// Choose the object a comment is copied into: the comment of `annots` with its name, or a new
@@ -162,7 +229,7 @@ fn reserve(dst: &mut Document, src: &Document, annots: &mut PageAnnots, mut dict
 /// Resolve `dict`'s `/IRT` entry: `None` when `/IRT` is absent or resolves to `null`,
 /// `Some(Some(r))` when it references annotation object `r` (directly or through indirect
 /// reference objects), or `Some(None)` for any other non-reference value.
-fn irt_parent(src: &Document, dict: &Dict) -> Option<Option<ObjRef>> {
+pub(crate) fn irt_parent(src: &Document, dict: &Dict) -> Option<Option<ObjRef>> {
     let v = dict.get(b"IRT")?;
     if matches!(v, Object::Null) {
         return None;
@@ -256,8 +323,8 @@ fn page_popups(src: &Document, page: ObjRef) -> Vec<(ObjRef, ObjRef)> {
 /// redaction mark or a form widget.
 /// A page's `/Annots` while comments are added to it, indexed so that placing each comment does not
 /// scan the whole list.
-struct PageAnnots {
-    list: Vec<Object>,
+pub(crate) struct PageAnnots {
+    pub(crate) list: Vec<Object>,
     members: HashSet<ObjRef>,
     /// The annotations on the page before the import, by `/NM`, in list order.
     names: HashMap<String, Vec<ObjRef>>,
@@ -272,7 +339,7 @@ struct PageAnnots {
 
 impl PageAnnots {
     /// The `/Annots` of `page`, with inline annotation dictionaries made indirect objects.
-    fn read(dst: &mut Document, page: ObjRef) -> Self {
+    pub(crate) fn read(dst: &mut Document, page: ObjRef) -> Self {
         let list: Vec<Object> = dst
             .get(page)
             .as_dict()
@@ -304,7 +371,7 @@ impl PageAnnots {
     }
 
     /// Add `r` at the end, unless the page already lists it.
-    fn push(&mut self, r: ObjRef) {
+    pub(crate) fn push(&mut self, r: ObjRef) {
         if self.removed.remove(&r) {
             self.list.retain(|a| a.as_ref() != Some(r));
         }

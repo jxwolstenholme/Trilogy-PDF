@@ -274,3 +274,50 @@ fn drawings_line_up_by_two_points_clicked_on_each() {
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 3, "and the overlay opens");
 }
+
+/// A plan with one line, from just over the left edge of the page to the middle of it.
+const LINE_OVER_THE_EDGE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << >> >> endobj
+4 0 obj << /Length 24 >> stream
+-2.0 400.0 m 300 400 l S
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF
+";
+
+#[test]
+fn an_area_started_off_the_page_is_drawn_at_the_page_scale() {
+    let mut h = harness_with(vec![("plan.pdf", LINE_OVER_THE_EDGE.to_vec())]);
+    h.set_option("zoom", "100").unwrap();
+    let id = h.state().active_ids().unwrap().1;
+    let scale = pdfcraft_engine::measure::Scale::new(0.1, "m", 2).unwrap();
+    // The strip along that edge is at another scale: the first corner on the page is what counts, not the edge.
+    let strip = pdfcraft_engine::measure::Scale::new(0.5, "m", 2).unwrap();
+    for (width, scale) in [(600.0, scale), (100.0, strip)] {
+        let edit = pdfcraft_engine::Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, width, 800.0], name: "Plan".into(), scale };
+        h.state_mut().session.apply(id, edit).unwrap();
+    }
+    h.run_steps(3);
+    for (tool, ends) in
+        [("measure.rectangle", vec![(0.002, 0.5), (0.3, 0.6)]), ("measure.area", vec![(0.002, 0.5), (0.3, 0.5), (0.3, 0.6), (0.002, 0.6)])]
+    {
+        assert!(h.execute(tool));
+        h.run_steps(3);
+        for (x, y) in ends {
+            click(&mut h, x, y);
+        }
+        if tool == "measure.area" {
+            assert_eq!(h.state().views[0].session.measure.scale.as_ref().map(|s| s.x), Some(0.1), "while it is drawn");
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    }
+    let drawn = h.state().session.get(id).unwrap().measurements().unwrap().measurements;
+    assert_eq!(drawn.len(), 2);
+    for m in drawn {
+        assert!(m.points[0][0] < 0.0, "it took the end of the line: {:?}", m.points);
+        assert_eq!((m.reading.unit.as_str(), m.scale.x), ("m^2", 0.1), "{:?}", m.reading);
+    }
+}

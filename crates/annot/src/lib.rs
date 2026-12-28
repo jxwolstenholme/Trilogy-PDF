@@ -25,6 +25,7 @@ mod layers;
 mod lookup;
 mod model3d;
 mod modify;
+mod recolour;
 mod threed;
 mod types;
 
@@ -47,18 +48,21 @@ pub use model3d::{Model3d, Model3dKind, model_3d, model_3d_annotations};
 pub(crate) use modify::n;
 pub use modify::{
     add_reply, add_text_replacement, deletable, delete_annotation, erase_ink, fillable, goes_with, lift_annotation, move_annotation, release_members,
-    set_border_color, set_border_shape, set_contents, set_fill, set_font_size, set_locked, set_marked, set_part_opacity, set_points, set_popup,
-    set_quads, set_rect, set_review_state, set_style, with_replies_and_popups,
+    set_border_color, set_border_shape, set_contents, set_fill, set_font_size, set_locked, set_marked, set_measured_points, set_part_opacity,
+    set_points, set_popup, set_quads, set_rect, set_review_state, set_style, with_replies_and_popups,
 };
+pub use recolour::{Tone, recolour};
 pub use threed::{Activation as Activation3d, MAX_MODEL_BYTES, ModelFormat, NewModel3d, PosterPicture, add_3d_model, check_model};
 pub use types::{
     AttachIcon, BorderShape, FillMark, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, NoteIcon, OverlayFont, OverlayLook, ReviewState, Rgb,
     Shape, StampGroup, StampKind, Style, StyleChange, TextReplacement, rect_quad,
 };
+pub use word_stamps::{readable_ink, stamp_contrast, stamp_line_fits, words_stamp_size};
 
 pub mod appearance;
 pub mod links;
 pub mod text_style;
+mod word_stamps;
 
 #[cfg(test)]
 mod tests;

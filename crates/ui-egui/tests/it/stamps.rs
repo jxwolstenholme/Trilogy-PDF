@@ -2,7 +2,7 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::QuickTool;
 
 #[test]
@@ -391,4 +391,256 @@ fn custom_stamp_creation_refuses_restricted_pdfs_but_keeps_unrestricted_pdfs_and
     image::RgbImage::from_pixel(24, 12, image::Rgb([40, 100, 180])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     add(&mut h, "image.png", png);
     assert_eq!(h.state().custom_stamps.len(), 2, "an image still reaches the library");
+}
+
+/// The stamps palette open over a document, with `author` in Preferences and pickers answering `picks`.
+fn palette(author: &'static str, picks: Vec<craft::host::Picked>) -> Harness<'static, pdfcraft_ui_egui::PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 920.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::app_with_files(std::sync::Arc::new(craft::host::ScriptedFiles::answering(picks)));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "author", author).unwrap();
+        app
+    });
+    h.run_steps(6);
+    assert!(h.execute("comment.stamp"));
+    h.run_steps(3);
+    h
+}
+
+/// Optional visual evidence, kept outside the repository by whoever runs the test.
+fn shot(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, name: &str) {
+    if let Ok(dir) = std::env::var("PDFCRAFT_STAMP_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
+    }
+}
+
+/// Click the middle of the page, and return the text and line the placed stamp was saved with.
+fn place(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>) -> (Option<String>, Option<String>) {
+    let at = h.state().views[0].page_screen_rect(0).unwrap().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(4);
+    let app = h.state();
+    let pdf = pdfcraft_cos::Document::open(app.session.save_bytes(app.views[0].id).unwrap()).unwrap();
+    let stamp = pdf.scan_objects().find_map(|(_, o)| o.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Stamp")).cloned()).expect("placed");
+    let text = |key: &[u8]| stamp.get(key).and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text);
+    (text(b"PCStampWords"), text(b"PCByLine"))
+}
+
+/// Run frames until a background job's answer shows as `seen`.
+fn wait(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, seen: impl Fn(&pdfcraft_ui_egui::PdfCraftApp) -> bool) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if seen(h.state()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the job never finished");
+}
+
+#[test]
+fn a_company_stamp_is_chosen_from_its_group_and_signed() {
+    let mut h = palette("Zoë Müller", vec![]);
+    for label in ["APPROVED", "APPROVED WITH COMMENTS", "REVISE AND RESUBMIT", "FOR INFORMATION", "SUPERSEDED", "DRAFT", "RECEIVED", "PAID"] {
+        h.get_by_label(&format!("{label}, Trilogy"));
+    }
+    h.get_by_label("Stamps are signed as Zoë Müller.");
+    shot(&mut h, "palette.png");
+    h.get_by_label("REVISE AND RESUBMIT, Trilogy").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Stamp(pdfcraft_engine::StampKind::TrilogyRevise));
+    let (_, line) = place(&mut h);
+    assert!(line.unwrap().starts_with("By Zoë Müller at "));
+    shot(&mut h, "placed.png");
+}
+
+#[test]
+fn without_a_name_the_palette_says_so_and_opens_where_to_set_it() {
+    for author in [" ", "Guest"] {
+        no_name_is_said_and_can_be_set(author);
+    }
+}
+
+/// `author` is what the app has when no one gave a name.
+fn no_name_is_said_and_can_be_set(author: &'static str) {
+    let mut h = palette(author, vec![]);
+    h.get_by_label("No name is set, so stamps show only the date and time.");
+    shot(&mut h, "no-name.png");
+    h.get_by_label("PAID, Trilogy").click();
+    h.run_steps(2);
+    let (_, line) = place(&mut h);
+    let line = line.unwrap();
+    assert!(!line.starts_with("By") && line.contains(':'), "the date and time alone: {line:?}");
+    h.get_by_label("Set your name…").click();
+    h.run_steps(8);
+    name_field_is_in_view_with_the_focus(&mut h, "name-field.png");
+    // The field takes what is typed at once.
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name on new comments").type_text("Ada");
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Ada.");
+}
+
+/// The field is inside the part of Preferences that scrolls, whole, and has the keyboard focus.
+fn name_field_is_in_view_with_the_focus(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, name: &str) {
+    shot(h, name);
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name on new comments");
+    assert!(field.is_focused(), "the name field has the focus");
+    let (at, top, bottom) = (field.rect(), h.get_by_label("Search settings").rect().bottom(), h.get_by_label("OK").rect().top());
+    assert!(at.top() >= top && at.bottom() <= bottom, "the field at {at:?} is shown between {top} and {bottom}");
+    // Its page is brought to the top, rather than the field to the nearest edge as the focus alone would.
+    assert!(at.top() - top < bottom - at.bottom(), "the field at {at:?} is in the upper half of {top} to {bottom}");
+}
+
+#[test]
+fn change_name_goes_to_the_field_even_with_preferences_searched_or_opened_before() {
+    let mut h = palette("Ada", vec![]);
+    h.get_by_label("Change name…").click();
+    h.run_steps(8);
+    name_field_is_in_view_with_the_focus(&mut h, "change-name.png");
+    // Focus stays where the person puts it afterwards.
+    h.get_by_label("Search settings").click();
+    h.run_steps(3);
+    h.get_by_label("Search settings").type_text("language");
+    h.run_steps(4);
+    assert!(h.query_by_label("Name on new comments").is_none(), "searching still filters the rows");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    h.get_by_label("Change name…").click();
+    h.run_steps(8);
+    name_field_is_in_view_with_the_focus(&mut h, "change-name-again.png");
+}
+
+#[test]
+fn a_name_the_stamps_cannot_print_is_warned_about_before_placing() {
+    let h = palette("Łukasz Żółć", vec![]);
+    assert!(h.query_by_label_contains("can't print").is_none(), "these letters print");
+    let mut h = palette("ნინო Ada", vec![]);
+    let warned = h.get_by_label_contains("can't print");
+    let said = warned.accesskit_node().label().unwrap_or_default();
+    assert!(said.contains("ნიო") && !said.contains("Ada"), "names the letters: {said}");
+    shot(&mut h, "letters.png");
+}
+
+#[test]
+fn a_picture_with_too_many_pixels_is_refused_with_the_reason() {
+    let mut png = Vec::new();
+    image::RgbImage::new(1, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    // The header claims a size the file doesn't have, as a hostile one would.
+    png[16..24].copy_from_slice(&[0, 0, 0x4e, 0x20, 0, 0, 0x4e, 0x20]);
+    let mut h = palette("Ada", vec![]);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_custom_stamp(&ctx, "plan.png".into(), png);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Create Custom Stamp").is_none());
+    assert!(h.query_all_by_label_contains("20000 × 20000 pixels").next().is_some());
+}
+
+#[test]
+fn a_library_with_a_stamp_that_cannot_be_shared_saves_the_rest_and_names_it() {
+    use craft::host::Picked;
+    use pdfcraft_engine::company_stamps::{CustomStamp, StampWords, read_set_file};
+    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-stamp-set-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let set = dir.join("set.json");
+    let mut h = palette("Ada", vec![Picked::Saved { path: set.clone(), file_type: None }]);
+    let words = StampWords { words: "Checked".into(), color: [0.0; 3], name: true, date: true, time: true };
+    let good = CustomStamp::from_words("Site", words).unwrap();
+    let broken = CustomStamp { name: "Old logo".into(), words: None, file: "logo.png".into(), data: std::sync::Arc::new(vec![7; 9]), ..good.clone() };
+    h.state_mut().custom_stamps = vec![broken.clone(), good.clone()];
+    assert!(h.execute("comment.stamp.save_set"));
+    for _ in 0..200 {
+        h.run_steps(1);
+        if h.query_all_by_label_contains("Old logo").any(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Saved 1 stamp"))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(read_set_file(&set).unwrap().unwrap(), std::slice::from_ref(&good));
+    assert!(h.query_all_by_label_contains("Saved 1 stamp").next().is_some());
+    assert_eq!(h.state().custom_stamps, [broken, good], "the person's own stamps stay as they were");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_stamp_is_made_from_words_kept_and_placed() {
+    let mut h = palette("Ada", vec![]);
+    for _ in 0..2 {
+        h.get_by_label("Create stamp from words…").scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label("Create stamp from words…").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Create Stamp from Words");
+        h.get_by_label("Words").click();
+        h.run_steps(1);
+        h.get_by_label("Words").type_text("Vérifié sur site");
+        h.run_steps(2);
+        h.get_by_label("Add the time").scroll_to_me();
+        h.run_steps(3);
+        h.get_by_label("Add the time").click();
+        h.run_steps(2);
+        shot(&mut h, "words.png");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        // The same stamp made again is the one already there.
+        assert_eq!(h.state().custom_stamps.len(), 1);
+        assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
+    }
+    let (words, line) = place(&mut h);
+    assert_eq!(words.as_deref(), Some("Vérifié sur site"));
+    let line = line.unwrap();
+    assert!(line.starts_with("By Ada, ") && !line.contains(':'), "no time: {line:?}");
+    let saved = h.state().settings_snapshot();
+    let mut again = crate::control::new_app();
+    again.apply_settings(&saved);
+    assert_eq!(again.custom_stamps, h.state().custom_stamps, "kept with the settings");
+}
+
+#[test]
+fn a_stamp_set_goes_to_a_colleague_and_a_bad_file_changes_nothing() {
+    use craft::host::Picked;
+    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-stamp-set-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (set, bad) = (dir.join("set.json"), dir.join("bad.json"));
+    std::fs::write(&bad, b"{\"trilogy_stamp_set\":1,\"stamps\":[").unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(60, 20, image::Rgb([20, 120, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+
+    let mut mine = palette("Ada", vec![Picked::Saved { path: set.clone(), file_type: None }]);
+    let ctx = mine.ctx.clone();
+    mine.state_mut().start_custom_stamp(&ctx, "logo.png".into(), png);
+    mine.run_steps(3);
+    mine.get_by_label("OK").click();
+    mine.run_steps(3);
+    mine.get_by_label("Save stamp set…").scroll_to_me();
+    mine.run_steps(3);
+    shot(&mut mine, "sets.png");
+    mine.get_by_label("Save stamp set…").click();
+    wait(&mut mine, |_| set.exists());
+
+    let picks = [&set, &set, &bad].map(|p| Picked::Paths(vec![p.clone()])).to_vec();
+    let mut theirs = palette("Grace", picks);
+    assert!(theirs.execute("comment.stamp.load_set"));
+    wait(&mut theirs, |app| !app.custom_stamps.is_empty());
+    assert_eq!(theirs.state().custom_stamps, mine.state().custom_stamps);
+    for notice in ["You already have every stamp in that set", "No stamps were loaded. That stamp set is damaged."] {
+        assert!(theirs.execute("comment.stamp.load_set"));
+        for _ in 0..200 {
+            theirs.run_steps(1);
+            if theirs.query_all_by_label_contains(notice).next().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(theirs.query_all_by_label_contains(notice).next().is_some(), "says {notice:?}");
+        assert_eq!(theirs.state().custom_stamps, mine.state().custom_stamps);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

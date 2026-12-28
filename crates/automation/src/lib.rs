@@ -15,9 +15,11 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod a11y;
+mod area_schedule;
 mod batch;
 mod bates;
 mod comments;
+mod company_stamps;
 mod content;
 mod conventions;
 pub mod file_access;
@@ -29,6 +31,7 @@ mod links;
 pub mod mcp;
 mod measure;
 mod measure_groups;
+mod merge_markups;
 mod model3d;
 mod model_render;
 mod ocr_engines;
@@ -39,8 +42,11 @@ mod printing;
 mod reading;
 mod redact;
 mod rename_ink;
+mod scale_suggest;
+mod sheet_sets;
 mod signing;
 mod spots_to_process;
+mod tables;
 mod text_cache;
 mod tools;
 
@@ -53,7 +59,7 @@ use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, Reque
 use serde_json::{Value, json};
 
 pub use pdfcraft_render::Pixels;
-pub use tools::{ToolDef, tools};
+pub use tools::{ToolDef, tools, unreleased_tools};
 
 use text_cache::TextCache;
 
@@ -111,6 +117,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// Whether calls reach [`unreleased_tools`].
+    unreleased: bool,
 }
 
 impl Default for Automation {
@@ -134,6 +142,7 @@ impl Automation {
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            unreleased: false,
         }
     }
 
@@ -158,6 +167,12 @@ impl Automation {
     /// Use a fixed clock for saves (deterministic output in tests).
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.session = std::mem::take(&mut self.session).with_clock(clock);
+        self
+    }
+
+    /// Let calls reach the tools that aren't offered yet ([`unreleased_tools`]), for their tests. They stay out of every list.
+    pub fn with_unreleased_tools(mut self) -> Self {
+        self.unreleased = true;
         self
     }
 
