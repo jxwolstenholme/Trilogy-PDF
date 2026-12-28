@@ -440,12 +440,10 @@ fn correcting_the_measurements_with_the_scale_gives_the_right_figure_wherever_th
 }
 
 #[test]
-fn a_cut_out_can_t_be_dragged_to_a_sliver() {
+fn a_thin_wall_on_a_small_scale_sheet_can_be_cut_out() {
     let mut d = sheet();
-    let (outline, hole) = (square(40.0, 100.0, 100.0), square(60.0, 120.0, 20.0));
-    measured(&mut d, outline, vec![hole.clone()]);
-    let sliver = vec![[60.0, 120.0], [80.0, 120.0], [80.0, 120.25], [60.0, 120.25]];
-    assert!(reshape::set_holes(&mut d, 0, 0, &[sliver], &Meta::default()).unwrap_err().to_string().contains("one line"));
-    // Small, but as wide as it is high.
-    reshape::set_holes(&mut d, 0, 0, &[square(60.0, 120.0, 0.6)], &Meta::default()).unwrap();
+    measured(&mut d, square(40.0, 100.0, 100.0), vec![square(60.0, 120.0, 20.0)]);
+    // A 75 mm stud wall at 1:500 is under half a point wide.
+    let wall = vec![[60.0, 120.0], [80.0, 120.0], [80.0, 120.425], [60.0, 120.425]];
+    reshape::set_holes(&mut d, 0, 0, &[wall], &Meta::default()).unwrap();
 }

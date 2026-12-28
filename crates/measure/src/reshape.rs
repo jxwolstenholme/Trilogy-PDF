@@ -41,21 +41,8 @@ fn sound(doc: &Document, page: usize, kind: Kind, points: &[Point]) -> Result<()
 
 /// Whether an outline is a line and no area: narrower across than anybody could draw.
 fn flat(points: &[Point]) -> bool {
-    narrow(points, longest(points), 1e-5)
-}
-
-/// Whether a cut-out is as good as a line: longer than a point, and under half of one across, as one dragged flat is left.
-fn sliver(points: &[Point]) -> bool {
-    let longest = longest(points);
-    longest > 1.0 && narrow(points, longest, 0.5)
-}
-
-fn longest(points: &[Point]) -> f64 {
-    points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| distance(*a, *b)).fold(0.0, f64::max)
-}
-
-fn narrow(points: &[Point], longest: f64, least: f64) -> bool {
-    cutouts::covered(points, &[points.to_vec()]).is_ok_and(|area| area <= longest * least)
+    let longest = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| distance(*a, *b)).fold(0.0, f64::max);
+    cutouts::covered(points, &[points.to_vec()]).is_ok_and(|area| area <= longest * 1e-5)
 }
 
 /// Whether two sides of an outline that aren't neighbours meet.
@@ -309,7 +296,7 @@ fn moved(holes: &[Vec<Point>], had: &[Vec<Point>]) -> Result<Vec<Vec<Point>>> {
     if holes.iter().zip(had).any(|(new, old)| new != old && crosses(new)) {
         return Err(invalid("a corner can't go there: the sides of the cut-out would cross"));
     }
-    if holes.iter().any(|new| !had.contains(new) && (flat(new) || sliver(new))) {
+    if holes.iter().any(|new| !had.contains(new) && flat(new)) {
         return Err(invalid("the corners of the cut-out lie on one line, so there is nothing to cut out"));
     }
     cutouts::validate(&holes)?;
