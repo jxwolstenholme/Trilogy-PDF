@@ -12,6 +12,7 @@ mod batch_secrets;
 mod bates_remove;
 mod button_caption;
 mod comments_merge;
+mod company_stamps;
 mod doc_info_boxes;
 mod document_actions;
 mod find_text;

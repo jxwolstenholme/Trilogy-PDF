@@ -18,6 +18,7 @@ mod a11y;
 mod batch;
 mod bates;
 mod comments;
+mod company_stamps;
 mod content;
 mod conventions;
 pub mod file_access;
