@@ -942,16 +942,18 @@ pub fn scale_for_or(doc: &Document, page_index: usize, points: &[Point], per_poi
 /// as it is shown. An outline can hang over its edge, where no scale is set; with every corner over
 /// it, the place on the page nearest to one of them.
 fn scale_point(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Option<Point> {
+    const EDGE: f64 = 0.01;
     let shown = p.crop(doc);
-    if let Some(at) = points.iter().find(|at| within(&shown, **at)) {
-        return Some(*at);
-    }
     // Just inside the edge: a scale set over the whole page can end a rounding error short of it.
     let onto = |v: f64, low: f64, high: f64| {
-        let inset = ((high - low) / 2.0).min(0.01);
+        let inset = ((high - low) / 2.0).min(EDGE);
         v.max(low + inset).min(high - inset)
     };
     let nearest = |at: &Point| [onto(at[0], shown[0], shown[2]), onto(at[1], shown[1], shown[3])];
+    let page = [shown[0] - EDGE, shown[1] - EDGE, shown[2] + EDGE, shown[3] + EDGE];
+    if let Some(at) = points.iter().find(|at| within(&page, **at)) {
+        return Some(nearest(at));
+    }
     points.iter().map(|at| (distance(*at, nearest(at)), nearest(at))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
 }
 /// [`scale_at_or`] on a page already found, so a listing walks the page tree once.

@@ -20,7 +20,7 @@ mod schedule;
 mod whole_text;
 pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel, scale_name};
-pub(crate) use schedule::pass as schedule_pass;
+pub(crate) use schedule::{is_open as schedule_open, pass as schedule_pass};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {

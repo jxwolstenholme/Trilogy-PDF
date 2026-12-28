@@ -456,10 +456,12 @@ fn the_whole_of_a_cut_text_shows_beside_the_figures_not_over_them() {
         let first = painted(&h).into_iter().find(|(t, _)| t == "4,305.56").expect("the first area's figure").1;
         let cut: Vec<_> = painted(&h).into_iter().filter(|(t, r)| t.ends_with('…') && (r.center().y - first.center().y).abs() < 6.0).collect();
         assert!(cut.iter().filter(|(t, _)| t.starts_with("Se")).count() == 3, "its name, floor and use are cut at {size:?}: {cut:?}");
+        let texts = painted(&h).len();
         for (text, at) in cut {
             h.hover_at(egui::pos2(at.right() - 4.0, at.center().y));
             h.run_steps(60);
             let now = painted(&h);
+            assert_eq!(now.len(), texts + 1, "one card and no other at {size:?}");
             let stem = text.trim_end_matches('…').trim_end();
             let full = now.iter().find(|(t, _)| t.starts_with(stem) && !t.ends_with('…')).unwrap_or_else(|| panic!("{text} at {size:?}"));
             assert!(whole(&h, &full.0), "all of it is in view at {size:?}: {full:?}");
@@ -467,5 +469,13 @@ fn the_whole_of_a_cut_text_shows_beside_the_figures_not_over_them() {
             let covered: Vec<_> = now.iter().filter(|(t, r)| figure(t) && r.intersects(full.1.expand(4.0))).collect();
             assert!(covered.is_empty(), "{covered:?} under {full:?} at {size:?}");
         }
+        // Going through the rows with the keyboard puts nothing over them.
+        let page = painted(&h).into_iter().find(|(t, r)| t == "1" && (r.center().y - first.center().y).abs() < 6.0).expect("its page").1;
+        click(&mut h, page.center(), egui::Modifiers::NONE);
+        h.hover_at(egui::pos2(size.x / 2.0, 2.0));
+        h.key_press(egui::Key::ArrowDown);
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(60);
+        assert_eq!(painted(&h).len(), texts, "at {size:?}: {:?}", painted(&h));
     }
 }

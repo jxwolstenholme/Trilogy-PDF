@@ -293,8 +293,12 @@ fn an_area_started_off_the_page_is_drawn_at_the_page_scale() {
     h.set_option("zoom", "100").unwrap();
     let id = h.state().active_ids().unwrap().1;
     let scale = pdfcraft_engine::measure::Scale::new(0.1, "m", 2).unwrap();
-    let edit = pdfcraft_engine::Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 600.0, 800.0], name: "Plan".into(), scale };
-    h.state_mut().session.apply(id, edit).unwrap();
+    // The strip along that edge is at another scale: the first corner on the page is what counts, not the edge.
+    let strip = pdfcraft_engine::measure::Scale::new(0.5, "m", 2).unwrap();
+    for (width, scale) in [(600.0, scale), (100.0, strip)] {
+        let edit = pdfcraft_engine::Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, width, 800.0], name: "Plan".into(), scale };
+        h.state_mut().session.apply(id, edit).unwrap();
+    }
     h.run_steps(3);
     for (tool, ends) in
         [("measure.rectangle", vec![(0.002, 0.5), (0.3, 0.6)]), ("measure.area", vec![(0.002, 0.5), (0.3, 0.5), (0.3, 0.6), (0.002, 0.6)])]
@@ -303,6 +307,9 @@ fn an_area_started_off_the_page_is_drawn_at_the_page_scale() {
         h.run_steps(3);
         for (x, y) in ends {
             click(&mut h, x, y);
+        }
+        if tool == "measure.area" {
+            assert_eq!(h.state().views[0].session.measure.scale.as_ref().map(|s| s.x), Some(0.1), "while it is drawn");
         }
         h.key_press(egui::Key::Enter);
         h.run_steps(4);

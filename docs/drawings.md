@@ -84,6 +84,7 @@ How the figures are made:
 - Totals add the exact areas, so they can differ in the last decimal from the rounded figures above them. Sq ft is converted from the exact m² (1 m² = 10.7639 sq ft).
 - Each area uses the scale its page has now. If the drawing shows a different figure, the schedule says so. Check which scale is right: **Recalculate measurements** makes the drawing follow the page's scale.
 - An area that hangs over the edge of its page goes by the scale at its first corner on the page.
+- On a sheet with a scale for only part of it, an area drawn from a first corner outside that part reads "No scale", even if it reaches in. An area pasted outside that part keeps the scale it was copied with and is counted, until you choose **Recalculate measurements** or correct the measurements on that page.
 - Areas on a page with no scale are listed as "No scale" and left out of the totals, also after the page is resized. If another program or an earlier version resized the page, set the page's scale before you rely on the schedule: the change of size is not recorded there.
 - Net to gross is blank when GIA or NIA is missing, when a GIA or NIA area had to be left out, or when an area in the file could not be read, because the percentage would be wrong. When some floors have only GIA or only NIA, a note beside the overall percentage says so.
 - An area on a hidden layer still counts, with a note.

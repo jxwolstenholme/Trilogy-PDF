@@ -451,6 +451,11 @@ fn refresh(app: &mut PdfCraftApp) -> bool {
     true
 }
 
+/// Whether the window is open.
+pub(crate) fn is_open(app: &PdfCraftApp) -> bool {
+    app.dialogs.get::<ScheduleDialog>().is_some()
+}
+
 /// Once per frame while the window is open: keeps it up to date and does what its buttons ask.
 pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let _ = app.dialogs.take_by_id::<ScheduleDialog>(window_id());

@@ -256,3 +256,62 @@ fn on_a_sheet_of_two_scales_an_area_goes_by_its_first_corner_on_the_page() {
         }
     }
 }
+
+#[test]
+fn a_scale_changed_later_is_looked_up_past_a_first_corner_off_the_page() {
+    let mut a = Automation::new();
+    let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":1}))["doc"].as_u64().unwrap();
+    let set = |a: &mut Automation, rect: [i64; 4], per_point: f64| {
+        ok(a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":per_point,"unit":"m","rect":rect}));
+    };
+    set(&mut a, [0, 0, 306, 792], 0.1);
+    set(&mut a, [306, 0, 612, 792], 0.2);
+    // It starts off the page beside one part, and its first corner on the page is in the other.
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":block(-3.0, 50.0, 400.0, 50.0)}));
+    set(&mut a, [306, 0, 612, 792], 0.3);
+    let near = |v: &Value, want: f64, what: &str| assert!((v.as_f64().unwrap() - want).abs() < want * 1e-4, "{what}: {v} is not {want}");
+    let (counted, drawn) = read(&mut a, doc, 1)[0].clone();
+    near(&counted, 20000.0 * 0.09, "the schedule");
+    near(&drawn, 20000.0 * 0.04, "the drawing, until it is corrected");
+    ok(&mut a, "measure_rescale", json!({"doc":doc}));
+    near(&read(&mut a, doc, 1)[0].1, 20000.0 * 0.09, "corrected");
+}
+
+#[test]
+fn an_area_that_starts_on_the_very_edge_of_its_page_has_the_page_scale() {
+    let mut a = Automation::new();
+    for (w, h) in [(595.276, 841.89), (841.89, 595.276), (1190.55, 841.89), (1683.78, 1190.55), (2383.94, 1683.78)] {
+        let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":1}))["doc"].as_u64().unwrap();
+        ok(&mut a, "page_scale", json!({"doc":doc,"width":w,"height":h}));
+        scale(&mut a, doc, 1, 0.1);
+        // The bottom right corner of the sheet, then a point on its right and its bottom edge.
+        for (at, first) in [[w, h], [w, 100.0], [100.0, h]].into_iter().enumerate() {
+            let points = json!([first, [200.0, 200.0], [300.0, 150.0]]);
+            ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":points}));
+            let all = ok(&mut a, "measure_schedule", json!({"doc":doc}));
+            assert_eq!(all["rows"][at]["status"], "counted", "from {first:?} on {w} x {h}");
+        }
+    }
+}
+
+#[test]
+fn outside_the_scaled_part_of_a_sheet_only_an_area_that_brings_a_scale_is_counted() {
+    let mut a = Automation::new();
+    let doc = ok(&mut a, "doc_create", json!({"from":"blank","pages":2}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m","rect":[0, 0, 306, 792]}));
+    scale(&mut a, doc, 2, 0.2);
+    // Drawn from outside it, though it reaches in.
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":starting(block(206.0, 50.0, 200.0, 100.0), 1)}));
+    assert_eq!(ok(&mut a, "measure_schedule", json!({"doc":doc}))["rows"][0]["status"], "no_scale");
+    // Copied from a page at another scale to the same place.
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":2,"points":block(350.0, 50.0, 100.0, 100.0)}));
+    let copied = ok(&mut a, "comments_copy", json!({"doc":doc,"comments":[[2,1]]}))["xfdf"].clone();
+    let pasted = ok(&mut a, "comments_paste", json!({"doc":doc,"page":1,"xfdf":copied}));
+    assert_eq!(pasted["warnings"], Value::Null);
+    let (counted, drawn) = read(&mut a, doc, 1)[1].clone();
+    near(&counted, 400.0);
+    near(&drawn, 400.0);
+    // Correcting the measurements on the page takes that scale away, as the page has none there.
+    ok(&mut a, "measure_rescale", json!({"doc":doc,"page":1}));
+    assert_eq!(ok(&mut a, "measure_schedule", json!({"doc":doc}))["rows"][1]["status"], "no_scale");
+}
