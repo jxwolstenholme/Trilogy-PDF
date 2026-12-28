@@ -186,3 +186,62 @@ fn points_stop_snapping_to_a_layer_while_it_is_off() {
         y += 35.0;
     }
 }
+
+#[test]
+fn delete_takes_nothing_that_went_with_its_layer() {
+    let mut h = selected_square();
+    let id = h.state().active_ids().unwrap().1;
+    let count = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.annotations.len();
+    // Another on no layer, selected with it.
+    h.state_mut().session.apply(id, Edit::AddMeasurement(NewMeasurement { label: "Shown".into(), ..square() })).unwrap();
+    h.run_steps(4);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(2);
+    show_layer(&mut h, "GIA", false);
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 1)]);
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    show_layer(&mut h, "GIA", true);
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0)], "one that shows stays selected");
+    show_layer(&mut h, "GIA", false);
+    assert!(h.state().views[0].session.comments.selection().is_empty());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(4);
+    assert_eq!(count(&h), 2);
+}
+
+#[test]
+fn an_area_moved_across_a_scale_boundary_keeps_its_figure() {
+    let mut h = opened(sheet(""), true);
+    let id = h.state().active_ids().unwrap().1;
+    let detail =
+        Edit::SetMeasurementScale { page: 0, bbox: [200.0, 0.0, 400.0, 300.0], name: "Detail".into(), scale: Scale::new(0.02, "m", 2).unwrap() };
+    let mut small = square();
+    small.points.iter_mut().for_each(|p| p[0] += 160.0);
+    small.scale = Scale::new(0.02, "m", 2).unwrap();
+    for edit in [detail, Edit::AddMeasurement(small)] {
+        h.state_mut().session.apply(id, edit).unwrap();
+    }
+    h.run_steps(4);
+    select(&mut h);
+    let agree = |h: &mut Harness<'static, PdfCraftApp>, left: f64| {
+        let points = &saved(h)[0].points;
+        let least = points.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+        assert!((least - left).abs() < 2.0, "moved: {points:?}");
+        for _ in 0..2 {
+            assert!((saved(h)[0].reading.value - 4.0).abs() < 1e-6, "{:?}", saved(h)[0].reading);
+            let schedule = h.state().session.get(id).unwrap().area_schedule().unwrap();
+            assert!((schedule.rows[0].m2.unwrap() - 4.0).abs() < 1e-6 && schedule.outdated == 0, "{:?}", schedule.rows[0]);
+            assert!(h.execute("measure.rescale"));
+            h.run_steps(4);
+        }
+    };
+    // Dragged by its edge from 216 to 156, then on by an arrow key.
+    drag(&mut h, [266.0, 56.0], [206.0, 56.0]);
+    agree(&mut h, 156.0);
+    let before = saved(&h)[0].points.clone();
+    select(&mut h);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(4);
+    assert_ne!(saved(&h)[0].points, before);
+    agree(&mut h, 155.0);
+}

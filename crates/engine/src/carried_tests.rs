@@ -215,3 +215,44 @@ fn a_figure_a_file_made_up_is_put_right() {
     let back = String::from_utf8(exported(&session, other)).unwrap();
     assert!(!back.contains(&lie) && !back.contains(&hex(&lie)), "{back}");
 }
+
+/// Moved together or pasted so that they start in a part of the page with another scale, measurements that still reach into
+/// their own part keep their figures, and recalculating changes none.
+#[test]
+fn measurements_that_straddle_two_scales_keep_their_own() {
+    let mut session = Session::new();
+    let id = open(&mut session, "plan.pdf");
+    for (bbox, per_point) in [([0.0, 0.0, 300.0, 792.0], 0.1), ([300.0, 0.0, 612.0, 792.0], 0.02)] {
+        let scale = Scale::new(per_point, "m", 2).unwrap();
+        session.apply(id, Edit::SetMeasurementScale { page: 0, bbox, name: "Part".into(), scale }).unwrap();
+    }
+    let at = |x: f64| SQUARE.map(|p| [p[0] + x, p[1]]).to_vec();
+    let depth = Extras { depth: Some(3.0), ..Extras::default() };
+    for (kind, points, extras) in [
+        (Kind::Area, at(250.0), Extras::default()),
+        (Kind::Volume, at(250.0), depth),
+        (Kind::Distance, vec![[350.0, 300.0], [450.0, 300.0]], Extras::default()),
+        (Kind::Perimeter, vec![[350.0, 400.0], [400.0, 420.0], [450.0, 400.0]], Extras::default()),
+    ] {
+        let scale = Scale::new(0.02, "m", 2).unwrap();
+        let new =
+            NewMeasurement { page: 0, kind, points, scale, style: crate::Style::default(), label: String::new(), author: String::new(), extras };
+        session.apply(id, Edit::AddMeasurement(new)).unwrap();
+    }
+    let figures = |session: &Session| all(session, id).iter().map(|m| m.reading.label.clone()).collect::<Vec<_>>();
+    let drawn = figures(&session);
+    // 350 to 450 becomes 250 to 350.
+    let edits = (0..4).map(|index| Edit::MoveAnnotation { page: 0, index, dx: -100.0, dy: 0.0 }).collect();
+    session.apply(id, Edit::Batch { label: "Move comments".into(), edits }).unwrap();
+    session.apply(id, Edit::RescaleMeasurements { page: None }).unwrap();
+    assert_eq!(figures(&session), drawn);
+    // Pasted beside them, onto the boundary again.
+    for index in 0..4 {
+        let xfdf = session.export_comments(id, &[(0, index)]).unwrap();
+        session.apply(id, Edit::PasteComments { xfdf, page: 0, offset: Some([-20.0, 100.0]) }).unwrap();
+    }
+    let twice = [drawn.clone(), drawn].concat();
+    assert_eq!(figures(&session), twice);
+    session.apply(id, Edit::RescaleMeasurements { page: None }).unwrap();
+    assert_eq!(figures(&session), twice);
+}

@@ -1,8 +1,8 @@
 //! Moving the corners of an area or a volume that is already saved.
 use pdfcraft_annot::Meta;
-use pdfcraft_cos::{Dict, Document};
+use pdfcraft_cos::{Dict, Document, Object};
 
-use crate::{Extras, Kind, Point, Result, Scale, cutouts, distance, invalid, open_polygon};
+use crate::{Extras, Kind, Measurement, Point, Result, Scale, cutouts, distance, invalid, open_polygon};
 
 /// Points this close to where they were haven't been moved: a view keeps them less exactly than the file does.
 const STILL: f64 = 0.002;
@@ -142,6 +142,57 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     crate::extras::restate(doc, (r, d), &info, &scale, &extras, meta)
 }
 
+/// Which point of a length its scale is looked up at, counted from 0, when that isn't the first: an area starts at another
+/// corner instead, but a length has its direction.
+const FROM: &[u8] = b"PCMeasureFrom";
+
+/// After the measurement at `page` and `index` was moved as a whole: let its scale be found where its own is set, if one of its
+/// points lies there. What isn't a measurement with a scale stays as it is.
+pub fn keep_scale(doc: &mut Document, page: usize, index: usize) -> Result<()> {
+    let Ok((r, d)) = crate::annot(doc, page, index) else { return Ok(()) };
+    // A radius or a diameter is a length once it is moved off the points it was fitted to.
+    let kind = match crate::claimed_kind(doc, &d) {
+        Some(Kind::Distance | Kind::Radius | Kind::Diameter) => Kind::Distance,
+        Some(kind @ (Kind::Perimeter | Kind::Area | Kind::Volume)) => kind,
+        _ => return Ok(()),
+    };
+    let Some(Ok(own)) = d.get(b"Measure").map(|m| Scale::read(doc, m)) else { return Ok(()) };
+    let Ok(points) = crate::vertices(doc, &d, kind) else { return Ok(()) };
+    let changed = if kind.is_polygon() {
+        let starting = starting_under(doc, page, points.clone(), &own)?;
+        let numbers = || starting.iter().flatten().map(|v| Object::Real(*v)).collect();
+        (starting != points).then(|| (crate::vertex_key(kind), Some(Object::Array(numbers()))))
+    } else {
+        let p = crate::page(doc, page)?;
+        let (viewports, user_unit) = (crate::viewports(doc, &p), p.user_unit(doc));
+        let owned = |at: Point| {
+            crate::on_page(doc, &p, at) && crate::scale_point(doc, &p, &[at]).is_some_and(|at| is_own(&own, set_at(&viewports, at), user_unit))
+        };
+        let from = points.iter().position(|at| owned(*at)).filter(|from| *from > 0).and_then(|from| i64::try_from(from).ok());
+        (from.is_some() || d.contains(FROM)).then_some((FROM, from.map(Object::Int)))
+    };
+    let Some((key, value)) = changed else { return Ok(()) };
+    let set = |d: &mut Dict| match value {
+        Some(value) => d.set(key.to_vec(), value),
+        None => {
+            d.remove(key);
+        }
+    };
+    doc.update_dict(r, set).map_err(|e| invalid(&e.to_string()))
+}
+
+/// The points of the measurement `m`, whose annotation is `d`, from the one its scale is looked up at.
+pub(crate) fn from_scale(doc: &Document, d: &Dict, m: &Measurement) -> Vec<Point> {
+    let mut points = m.points.clone();
+    if matches!(m.reading.kind, Kind::Distance | Kind::Perimeter)
+        && let Some(from) = d.get(FROM).and_then(|n| doc.resolve(n).as_int()).and_then(|n| usize::try_from(n).ok())
+        && from < points.len()
+    {
+        points.rotate_left(from);
+    }
+    points
+}
+
 /// The scale that is set where [`crate::scale_for`] looks for the one of `points`.
 fn scale_found(doc: &Document, page: usize, points: &[Point]) -> Result<Option<Scale>> {
     let p = crate::page(doc, page)?;
@@ -200,6 +251,9 @@ fn moved(holes: &[Vec<Point>], had: &[Vec<Point>]) -> Result<Vec<Vec<Point>>> {
         holes.iter().enumerate().map(|(i, h)| open_polygon(&still(h, had.get(i).map_or(&[], Vec::as_slice))).to_vec()).collect();
     if holes.iter().zip(had).any(|(new, old)| new != old && crosses(new)) {
         return Err(invalid("a corner can't go there: the sides of the cut-out would cross"));
+    }
+    if holes.iter().any(|new| !had.contains(new) && flat(new)) {
+        return Err(invalid("the corners of the cut-out lie on one line, so there is nothing to cut out"));
     }
     cutouts::validate(&holes)?;
     Ok(holes)

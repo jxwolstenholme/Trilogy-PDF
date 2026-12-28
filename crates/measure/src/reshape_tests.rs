@@ -1,6 +1,7 @@
 //! Moving the corners of a saved area, on a sheet whose parts have scales of their own.
 use std::sync::Arc;
 
+use super::extras::totals;
 use super::schedule::{Status, schedule};
 use super::*;
 use pdfcraft_testkit::Pdf;
@@ -32,10 +33,11 @@ fn square(x: f64, y: f64, side: f64) -> Vec<Point> {
     vec![[x, y], [x + side, y], [x + side, y + side], [x, y + side]]
 }
 fn measured(d: &mut Document, points: Vec<Point>, cutouts: Vec<Vec<Point>>) {
+    measured_as(d, Kind::Area, points, Extras { cutouts, ..Extras::default() });
+}
+fn measured_as(d: &mut Document, kind: Kind, points: Vec<Point>, extras: Extras) {
     let scale = scale_for(d, 0, &points).unwrap();
-    let extras = Extras { cutouts, ..Extras::default() };
-    let new =
-        NewMeasurement { page: 0, kind: Kind::Area, points, scale, style: Style::default(), label: String::new(), author: String::new(), extras };
+    let new = NewMeasurement { page: 0, kind, points, scale, style: Style::default(), label: String::new(), author: String::new(), extras };
     add(d, &new, &Meta::default()).unwrap();
 }
 fn corners(d: &Document) -> Vec<Point> {
@@ -43,6 +45,10 @@ fn corners(d: &Document) -> Vec<Point> {
 }
 fn reshape(d: &mut Document, points: &[Point]) -> Result<()> {
     reshape::set_outline(d, 0, 0, points, None, &Meta::default())
+}
+fn shift(d: &mut Document, dx: f64, dy: f64) {
+    pdfcraft_annot::move_annotation(d, 0, 0, dx, dy, &Meta::default()).unwrap();
+    reshape::keep_scale(d, 0, 0).unwrap();
 }
 /// The figures of the drawing and of the schedule, and whether the schedule says that they differ.
 fn figures(d: &Document) -> (f64, Option<f64>, bool) {
@@ -105,9 +111,9 @@ impl Dice {
 }
 
 #[test]
-fn however_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedule_says_so() {
+fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedule_says_so() {
     let mut dice = Dice(7);
-    let (mut kept, mut told, mut back) = (0, 0, 0);
+    let (mut kept, mut told, mut back, mut moved) = (0, 0, 0, 0);
     for start in [40.0, 270.0, 380.0].into_iter().cycle().take(90) {
         let mut d = sheet();
         let first = square(start, 200.0, 60.0);
@@ -118,23 +124,23 @@ fn however_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedul
         let mut left = false;
         for step in 0..14 {
             let mut points = corners(&d);
-            match dice.roll(5) {
+            let how = dice.roll(5);
+            match how {
                 0 => {
                     let by = dice.point()[0] - points[0][0];
                     points.iter_mut().for_each(|p| p[0] += by);
                 }
-                // Moved as a whole, as a comment is: the next corner that is dragged puts right what that leaves.
-                1 => {
-                    pdfcraft_annot::move_annotation(&mut d, 0, 0, dice.point()[0] - points[0][0], 0.0, &Meta::default()).unwrap();
-                    continue;
-                }
+                // Moved as a whole, as a comment is.
+                1 => shift(&mut d, dice.point()[0] - points[0][0], 0.0),
                 _ => {
                     let at = dice.roll(points.len() as u64) as usize;
                     points[at] = dice.point();
                 }
             }
             let before = corners(&d);
-            if reshape(&mut d, &points).is_err() {
+            if how == 1 {
+                moved += 1;
+            } else if reshape(&mut d, &points).is_err() {
                 assert_eq!(corners(&d), before, "a refused shape changes nothing");
                 continue;
             }
@@ -148,6 +154,8 @@ fn however_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedul
                 kept += 1;
                 back += usize::from(left);
                 assert_eq!(changed, 0, "nothing to recalculate: {what}");
+                let total = totals(&list(&again).measurements).iter().map(|t| t.value).sum::<f64>();
+                assert!(same(total, drawn), "totals {total}: {what}");
                 if own > 0.0 {
                     assert!(same(scheduled.unwrap(), drawn) && !outdated, "{what}");
                 } else {
@@ -164,7 +172,7 @@ fn however_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedul
             assert!(scheduled.is_none_or(|m2| same(m2, drawn)) && !outdated, "recalculated: {what}, then {drawn} {scheduled:?}");
         }
     }
-    assert!(kept > 100 && told > 20 && back > 20, "the drags go everywhere: {kept} {told} {back}");
+    assert!(kept > 100 && told > 20 && back > 20 && moved > 50, "the drags go everywhere: {kept} {told} {back} {moved}");
 }
 
 #[test]
@@ -203,4 +211,92 @@ fn as_many_cut_outs_are_given_as_there_are() {
     }
     reshape::set_outline(&mut d, 0, 0, &outline, Some(&[square(62.0, 120.0, 10.0), holes[1].clone()]), &Meta::default()).unwrap();
     assert_eq!(list(&d).measurements[0].extras.cutouts.len(), 2);
+}
+
+#[test]
+fn an_area_moved_half_into_another_scale_keeps_its_own() {
+    let mut d = sheet();
+    measured(&mut d, square(360.0, 100.0, 200.0), vec![square(420.0, 120.0, 20.0)]);
+    let was = figures(&d);
+    assert!(same(was.0, 9900.0));
+    // Its first corner is in the other part, then in no part, and its right side still in its own.
+    for dx in [-120.0, 40.0] {
+        shift(&mut d, dx, 0.0);
+        assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 0);
+        let (drawn, scheduled, outdated) = figures(&d);
+        assert!(same(drawn, was.0) && same(scheduled.unwrap(), was.0) && !outdated, "{drawn} {scheduled:?}");
+    }
+    // With none of it left in its own part the schedule says so, until it is recalculated.
+    shift(&mut d, -240.0, 0.0);
+    let (drawn, scheduled, outdated) = figures(&d);
+    assert!(same(drawn, was.0) && same(scheduled.unwrap(), 396.0) && outdated, "{drawn} {scheduled:?}");
+    assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 1);
+    assert!(same(figures(&d).0, 396.0));
+}
+
+#[test]
+fn volumes_and_lengths_that_are_moved_keep_their_scale_while_a_point_is_under_it() {
+    let mut dice = Dice(11);
+    let depth = Extras { depth: Some(3.0), ..Extras::default() };
+    let (mut kept, mut second) = (0, 0);
+    for (kind, shape, extras) in [
+        (Kind::Volume, square(0.0, 0.0, 120.0), depth),
+        (Kind::Distance, vec![[0.0, 0.0], [120.0, 30.0]], Extras::default()),
+        (Kind::Perimeter, vec![[0.0, 0.0], [60.0, 30.0], [120.0, 0.0]], Extras::default()),
+    ] {
+        for start in [40.0, 380.0].into_iter().cycle().take(20) {
+            let mut d = sheet();
+            let from: Vec<Point> = shape.iter().map(|p| [p[0] + start, p[1] + 200.0]).collect();
+            let own = part(from[0]);
+            measured_as(&mut d, kind, from.clone(), extras.clone());
+            let was = list(&d).measurements[0].reading.value;
+            let mut at = start;
+            for _ in 0..10 {
+                let to = dice.point()[0];
+                shift(&mut d, to - at, 0.0);
+                at = to;
+                let now = corners(&d);
+                if kind != Kind::Volume {
+                    let as_drawn = now.iter().zip(&from).all(|(a, b)| (a[0] - b[0] - at + start).abs() < 1e-6 && a[1] == b[1]);
+                    assert!(as_drawn, "a length is never turned round: {now:?}");
+                }
+                if now.iter().any(|p| part(*p) == own) {
+                    kept += 1;
+                    second += usize::from(part(now[0]) != own);
+                    let mut again = d.clone();
+                    assert_eq!(rescale(&mut again, None, &Meta::default()).unwrap(), 0, "{kind:?} {now:?}");
+                    assert!(same(list(&again).measurements[0].reading.value, was));
+                }
+            }
+            // Wholly in the other part it is recalculated by that one.
+            shift(&mut d, if start < 250.0 { 400.0 } else { 40.0 } - at, 0.0);
+            rescale(&mut d, None, &Meta::default()).unwrap();
+            assert!(!same(list(&d).measurements[0].reading.value, was), "{kind:?}");
+        }
+    }
+    assert!(kept > 100 && second > 10, "{kept} {second}");
+}
+
+#[test]
+fn a_shape_that_is_too_small_is_not_said_to_lack_corners() {
+    let mut d = sheet();
+    measured(&mut d, square(40.0, 100.0, 100.0), Vec::new());
+    let said = reshape(&mut d, &square(40.0, 100.0, 0.5)).unwrap_err().to_string();
+    assert!(said.contains("too small") && !said.contains("three"), "{said}");
+}
+
+#[test]
+fn a_cut_out_can_t_be_made_flat() {
+    let mut d = sheet();
+    let (outline, hole) = (square(40.0, 100.0, 100.0), square(60.0, 120.0, 10.0));
+    measured(&mut d, outline.clone(), vec![hole.clone()]);
+    let flat = vec![[60.0, 120.0], [70.0, 120.0], [80.0, 120.0], [65.0, 120.0]];
+    let given = std::slice::from_ref(&flat);
+    let by_tool = reshape::set_outline(&mut d, 0, 0, &outline, Some(given), &Meta::default());
+    let by_hand = reshape::set_holes(&mut d, 0, 0, given, &Meta::default());
+    let added = reshape::set_holes(&mut d, 0, 0, &[hole.clone(), flat], &Meta::default());
+    for said in [by_tool, by_hand, added] {
+        assert!(said.unwrap_err().to_string().contains("one line"));
+    }
+    assert_eq!(list(&d).measurements[0].extras.cutouts, [hole]);
 }

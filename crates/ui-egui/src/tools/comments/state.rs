@@ -184,6 +184,8 @@ pub struct CommentView {
     pub(crate) tool_pressed: bool,
     /// Why the comments the open press took can't be moved, said once if it turns into a drag.
     pub(crate) stays: Option<&'static str>,
+    /// The layers that were on when the selection was last looked at (`Document::layers_shown`).
+    layers: Option<u64>,
     /// Snapshot of `(page, index)` comment slot identity from the last `DocInfo`, used to detect
     /// when an edit removes or shifts `/Annots` entries under an active selection or editor.
     pub(crate) slots: std::collections::HashMap<(usize, usize), CommentSlot>,
@@ -335,6 +337,19 @@ impl CommentView {
     pub fn clear_selection(&mut self) {
         self.tool.selected.clear();
         self.member = None;
+    }
+
+    /// Drops from the selection what went out of sight with a layer that was switched off, so that Delete takes nothing that
+    /// can't be seen. One that is picked in a list while its layer is off stays selected.
+    pub(crate) fn layers_changed(&mut self, info: &DocInfo, shown: u64) {
+        if self.layers.replace(shown).is_none_or(|before| before == shown) || self.tool.selected.is_empty() {
+            return;
+        }
+        let hidden = |key: (usize, usize)| info.annotations.iter().any(|a| (a.page, a.index) == key && a.on_hidden_layer(info));
+        self.tool.selected.retain(|id| !hidden(bridge::key_of(*id)));
+        if self.member.is_some_and(|(member, group)| hidden(member) || hidden(group)) {
+            self.member = None;
+        }
     }
 
     /// What Delete acts on: the group member clicked, while its group is still the selection,

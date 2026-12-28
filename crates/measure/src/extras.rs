@@ -269,7 +269,7 @@ fn unit_factor(from: &str, to: &str) -> Option<f64> {
 const LOCKED: i64 = 64 | 128 | 512;
 
 /// Recalculate the measurements on `page` (every page with `None`) with the scale now in force
-/// where each starts, and draw their new values. Counts and angles have no scale, and locked
+/// where each starts (a length that was moved: where its own scale is set, if a point of it lies there), and draw their new values. Counts and angles have no scale, and locked
 /// measurements and ones that can't be read stay as they are. Returns how many changed.
 pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<usize> {
     let Listing { measurements, .. } = crate::list(doc);
@@ -281,11 +281,11 @@ pub fn rescale(doc: &mut Document, page: Option<usize>, meta: &Meta) -> Result<u
         if m.points.is_empty() {
             continue;
         }
-        let scale = scale_for(doc, m.page, &m.points)?;
+        let Ok((r, d)) = crate::annot(doc, m.page, m.index) else { continue };
+        let scale = scale_for(doc, m.page, &crate::reshape::from_scale(doc, &d, &m))?;
         if scale == m.scale {
             continue;
         }
-        let Ok((r, d)) = crate::annot(doc, m.page, m.index) else { continue };
         if locked(doc, &d) {
             continue;
         }

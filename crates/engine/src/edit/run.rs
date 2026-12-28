@@ -956,7 +956,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_annot::set_marked(doc, *page, *index, *marked, author, &cx.meta())?;
         }
         Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
-        Edit::MoveAnnotation { page, index, dx, dy } => pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
+        Edit::MoveAnnotation { page, index, dx, dy } => {
+            pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?;
+            measure::reshape::keep_scale(doc, *page, *index)?;
+        }
         Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => reshape(doc, edit, cx)?,
         Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
         Edit::SetMarkupRange { page, index, quads } => pdfcraft_annot::set_quads(doc, *page, *index, quads, &cx.meta())?,

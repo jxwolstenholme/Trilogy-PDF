@@ -57,3 +57,30 @@ fn a_reshape_never_removes_a_cut_out_by_leaving_it_out_of_the_list() {
     assert_eq!(kept["cutouts"], 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn what_comment_edit_moves_half_into_another_scale_keeps_its_own() {
+    let dir = workdir("move-scale");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let list = |a: &mut Automation| {
+        ok(a, "measure_list", json!({"doc":doc}))["measurements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["reading"]["label"].clone())
+            .collect::<Vec<_>>()
+    };
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0), shown(100.0, 60.0), shown(100.0, 100.0), shown(60.0, 100.0)]}));
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0), shown(100.0, 60.0)]}));
+    let before = list(&mut a);
+    // Another scale left of 50, and both to where they start in it.
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.5,"unit":"m","rect":[0, 0, 200, 50]}));
+    for index in [1, 2] {
+        ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":index,"move":shown(-30.0, 0.0)}));
+    }
+    ok(&mut a, "measure_rescale", json!({"doc":doc}));
+    assert_eq!(list(&mut a), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
