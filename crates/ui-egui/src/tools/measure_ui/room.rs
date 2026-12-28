@@ -122,6 +122,9 @@ fn why(e: NoRoom) -> &'static str {
 
 fn doubt(d: Doubt) -> &'static str {
     match d {
+        Doubt::CheckEdge => {
+            tl!("Part of the outline follows no wall and closes no doorway. Check this edge, which is marked on the page.")
+        }
         Doubt::SingleLines => {
             tl!("Single lines were taken for walls, because nothing else closes the room. Check that the outline follows walls and not a grid line.")
         }
@@ -296,10 +299,31 @@ impl MeasureTool<'_> {
         for opening in &found.room.openings {
             draw.stroke(&PaintShape::Path(opening.iter().filter_map(screen).collect()), StrokeWidth::Heavy, good);
         }
+        self.paint_check(draw, cx, &found.room.check.iter().filter_map(|[a, b]| Some([screen(a)?, screen(b)?])).collect::<Vec<_>>());
         if let (Some(reading), Some(at)) = (&self.view.reading, self.view.room.wanted.and_then(|w| screen(&w.at))) {
             let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
             draw.text(rect, &TextRun::new(reading.label.clone()).color(accent));
         }
+    }
+}
+
+impl MeasureTool<'_> {
+    /// Mark the stretches of the outline that follow no wall, with words at the longest, over everything else.
+    fn paint_check(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, edges: &[[egui::Pos2; 2]]) {
+        let Some(style) = cx.style() else { return };
+        let warn = style.color(style.tokens.color.status.warn.solid);
+        let side = draw.width(StrokeWidth::Heavy);
+        for [a, b] in edges {
+            let across = (*b - *a).normalized().rot90() * side * 1.5;
+            draw.fill(&PaintShape::Polygon(vec![*a + across, *b + across, *b - across, *a - across]), warn);
+        }
+        let long = |e: &&[egui::Pos2; 2]| e[0].distance(e[1]);
+        let Some([a, b]) = edges.iter().max_by(|a, b| long(a).total_cmp(&long(b))) else { return };
+        let run = TextRun::new(tl!("Check this edge")).color(style.tone_on_fill(Tone::Warn)).align(HAlign::Center);
+        let size = draw.layout(&run, cx.rect.width()).galley.size() + egui::vec2(side, side);
+        let plate = egui::Rect::from_center_size(a.lerp(*b, 0.5), size);
+        draw.fill(&PaintShape::Rect(plate, egui::CornerRadius::ZERO), style.tone_fill(Tone::Warn));
+        draw.text(plate, &run);
     }
 }
 

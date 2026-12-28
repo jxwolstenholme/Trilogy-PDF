@@ -18,7 +18,7 @@ const TWO_ROOMS: &str = "0.5 w 50 50 218 112 re S \
         80 80 10 10 re S";
 /// One room of 106 by 100 points with a worktop of 40 by 6 along its top wall and a cabinet of 5 by 30 on its right.
 const FURNISHED: &str = "0.5 w 50 50 118 112 re S 56 56 106 100 re S 56 150 40 6 re S 157 70 5 30 re S";
-fn sheet(content: &str) -> Vec<u8> {
+pub(crate) fn sheet(content: &str) -> Vec<u8> {
     Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
@@ -28,6 +28,12 @@ fn sheet(content: &str) -> Vec<u8> {
 }
 
 fn harness(pdf: Vec<u8>, scaled: bool) -> Harness<'static, PdfCraftApp> {
+    let mut h = opened(pdf, scaled);
+    assert!(h.execute("measure.room"));
+    h.run_steps(4);
+    h
+}
+pub(crate) fn opened(pdf: Vec<u8>, scaled: bool) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1300.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -42,8 +48,6 @@ fn harness(pdf: Vec<u8>, scaled: bool) -> Harness<'static, PdfCraftApp> {
         let set = Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 400.0, 300.0], name: "Plan".into(), scale: Scale::new(0.1, "m", 2).unwrap() };
         h.state_mut().session.apply(id, set).unwrap();
     }
-    assert!(h.execute("measure.room"));
-    h.run_steps(4);
     h
 }
 
@@ -70,11 +74,11 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
     std::thread::sleep(std::time::Duration::from_millis(400));
     h.run_steps(3);
 }
-fn saved(h: &Harness<'static, PdfCraftApp>) -> Vec<Measurement> {
+pub(crate) fn saved(h: &Harness<'static, PdfCraftApp>) -> Vec<Measurement> {
     let id = h.state().active_ids().unwrap().1;
     h.state().session.get(id).unwrap().measurements().unwrap().measurements
 }
-fn shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
+pub(crate) fn shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).count() > 0
 }
 
@@ -185,6 +189,20 @@ fn what_could_be_floor_or_wall_is_shown_and_counted_as_the_person_says() {
     assert!(shows(&h, "106.00 m²"));
 }
 
+/// A room cut in two by one heavy line with a doorway in it, and lines in both halves.
+const ONE_LINE: &str = "0.5 w 100 100 60 40 re S 98 98 64 44 re S 130 100 m 130 115 l S 130 123 m 130 140 l S \
+        0.1 w 105 105 m 120 105 l S 140 110 m 155 110 l S 140 130 m 155 130 l S";
+
+#[test]
+fn an_edge_with_nothing_to_go_by_is_warned_about_and_an_ordinary_one_is_not() {
+    let mut h = harness(sheet(ONE_LINE), true);
+    click(&mut h, 110.0, 112.0);
+    assert!(shows(&h, "This area may be wrong") && shows(&h, "Check this edge"));
+    let mut h = harness(plan(true), true);
+    click(&mut h, 120.0, 120.0);
+    assert!(shows(&h, "100.00 m²") && !shows(&h, "Check this edge"));
+}
+
 #[test]
 fn a_volume_dragged_across_itself_is_put_back() {
     let mut h = harness(plan(true), true);
@@ -211,7 +229,7 @@ fn a_volume_dragged_across_itself_is_put_back() {
 }
 
 /// Drag from one point of the drawing to another with the Select tool.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, from: [f32; 2], to: [f32; 2]) {
+pub(crate) fn drag(h: &mut Harness<'static, PdfCraftApp>, from: [f32; 2], to: [f32; 2]) {
     let r = h.state().views[0].page_screen_rect(0).expect("page on screen");
     let on = |[x, y]: [f32; 2]| egui::pos2(r.left() + x / PAGE[0] * r.width(), r.bottom() - y / PAGE[1] * r.height());
     h.hover_at(on(from));

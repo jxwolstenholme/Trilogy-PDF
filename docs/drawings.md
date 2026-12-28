@@ -50,7 +50,7 @@ If the room is open, or you click on a wall, on a column or outside the building
 
 #### Shaded parts: floor or wall?
 
-On a drawing a wall and a cupboard can be the same two lines. Where something beside the walls could be either, it is shaded and numbered, with its size: **1. Counted as floor: 1.80 m²** or **2. Left out: 0.19 m²**. Click a shaded part to switch it, or use its tick box in the panel (Tab to it, then Space). The outline and the area change at once; nothing is added until you say so.
+On a drawing a wall and a cupboard can be the same two lines. Where something beside the walls could be either, it is shaded and numbered, with its size: **1. Counted as floor: 1.80 m²** or **2. Left out: 0.19 m²**. Click a shaded part to switch it, or use its tick box in the panel (Tab to it, then Space; while the pointer is over the page Space moves the page instead, so rest it on the panel). The outline and the area change at once; nothing is added until you say so.
 
 - **Counted as floor to begin with**: things that stand in the room, such as a sofa, kitchen units, a wardrobe, a bath or a bed. Leave out any that is really a duct, a pier or a chimney breast.
 - **Left out to begin with**: thin layers along a wall (a skirting, a lining, a radiator), the end of a wall that comes out into the room, something square and plain against a wall, as a column is, and a recess filled flush with the wall. Count in any that is furniture.
@@ -61,6 +61,7 @@ Some parts are not in doubt for you but are on paper, so most furnished rooms sh
 
 Where the area could be out by more than the parts explain, the panel says **This area may be wrong** and why:
 
+- **Check this edge**: part of the outline follows no wall and closes no doorway. That part is marked with a thick line and the words **Check this edge**. If it cuts something off or takes too much in, switch a shaded part or drag the corners once the area is added.
 - **Lines inside the outline could be walls**: a partition drawn as one line, or a core with rooms of its own standing in the room.
 - **Two lines close together across the room were taken for a wall**: they may be pipes, a screen or the front of a row of cubicles.
 - **Something that stands on its own was taken for a wall**: a short partition with a door at each end, or a screen.
@@ -73,7 +74,7 @@ Where the area could be out by more than the parts explain, the panel says **Thi
 - there are double doors or other openings wider than the widest one closed;
 - partitions are drawn thin, as one line, or as two lines very close together;
 - pipes, trays or ducts run across the room, as in a plant room;
-- a door swing or something else is drawn over a WC, a basin or a cupboard;
+- the room is a bathroom, a WC or an en suite: its fittings are drawn in many ways, and one of them can be taken for wall with nothing said, so check that the outline runs behind every one;
 - walls are thicker than 0.7 m, or a bay or a wide opening has no wall ends facing each other;
 - a view on the sheet is cut off along a slanted or curved edge: lines just past such an edge may be followed though you can't see them. Those cut off along straight upright edges are left out.
 
