@@ -5,9 +5,9 @@
 Open **Measure objects** from the tools on the left. The top of the panel shows the scale of the page you are on.
 
 - **Common scales**: pick 1:20, 1:50, 1:100 and so on.
-- **Type it**: enter any scale, such as `1:75`, and press Enter or choose **Apply scale**. Until then the panel says that it is not applied yet, and you can still choose the sheet size and the pages it is for. `1:1,250` and `1:1 250` are read as 1:1250, and `1:2,5` as 1:2.5.
-- **Sheet printed at**: if an A1 drawing was saved as an A3 PDF, choose the size the scale on the title block refers to. The scale is adjusted to match.
-- **Calibrate from two points**: click both ends of a dimension you know, enter its real length (`5400 mm`, `5.4 m` or `17' 8"`) and set the scale from that line. Use this when you don't trust the printed scale, for example on a scan. **Apply scale** does the same while a line waits for its length. Escape, another tool or another page puts the line aside and leaves the scale as it was.
+- **Type it**: enter any scale, such as `1:75`, and press Enter or choose **Apply scale**. Until then the panel says that it is not applied yet, and you can still choose the sheet size and the pages it is for. `1:1,250` and `1:1 250` are read as 1:1250, and `1:2,5` as 1:2.5. Anything that could be a slip, such as `1:1,2500`, is refused. On a page with no scale the field is empty, and **Apply scale** does nothing until you enter one. For true size, enter `1:1`.
+- **Sheet printed at**: if an A1 drawing was saved as an A3 PDF, choose the size the scale on the title block refers to. The scale is adjusted to match. Undo puts the size back too.
+- **Calibrate from two points**: click both ends of a dimension you know, enter its real length (`5400 mm`, `5.4 m` or `17' 8"`) and set the scale from that line. A number without a unit is in the unit named under the field, which is the one in your preferences. Use this when you don't trust the printed scale, for example on a scan. **Apply scale** does the same while a line waits for its length. Escape, another tool or another page puts the line aside and leaves the scale as it was.
 
 When you enter more than one of these, the last one counts.
 

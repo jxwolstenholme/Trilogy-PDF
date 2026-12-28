@@ -5,15 +5,21 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::DocId;
-use pdfcraft_ui_egui::PdfCraftApp;
+use pdfcraft_ui_egui::{PdfCraftApp, units::Unit};
 
 /// The Measure panel beside a file of three pages, none with a scale.
 fn harness() -> (Harness<'static, PdfCraftApp>, DocId) {
-    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 2400.0)).build_eframe(|cc| {
+    harness_in(Unit::Inches)
+}
+
+/// The same for a person whose lengths are in `units`.
+fn harness_in(units: Unit) -> (Harness<'static, PdfCraftApp>, DocId) {
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 2400.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         let ctx = egui::Context::default();
         app.set_option(&ctx, "language", "en").unwrap();
+        app.units = units;
         app.open_bytes(&ctx, "set.pdf", None, crate::support::fixtures::pdf_pages(3)).unwrap();
         app
     });
@@ -237,6 +243,7 @@ fn scale_field(h: &Harness<'static, PdfCraftApp>) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Enter {
+    Nothing,
     Ratio,
     Nonsense,
     Common,
@@ -250,21 +257,27 @@ enum Enter {
 
 #[test]
 fn whatever_follows_a_ratio_the_last_thing_entered_is_applied_or_nothing_is() {
-    enter_two(&[Enter::Ratio, Enter::Nonsense, Enter::Common]);
+    enter_two(&[Enter::Ratio, Enter::Nonsense, Enter::Common], true);
 }
 
 #[test]
 fn whatever_follows_a_sheet_size_or_a_line_the_last_thing_entered_is_applied_or_nothing_is() {
-    enter_two(&[Enter::SheetSize, Enter::Line, Enter::LineAlone]);
+    enter_two(&[Enter::Nothing, Enter::SheetSize, Enter::Line, Enter::LineAlone], true);
 }
 
 #[test]
 fn whatever_follows_a_length_the_last_thing_entered_is_applied_or_nothing_is() {
-    enter_two(&[Enter::Distance, Enter::NoNumber, Enter::NoDistance]);
+    enter_two(&[Enter::Distance, Enter::NoNumber, Enter::NoDistance], true);
 }
 
-/// Enter each of `first`, then each thing there is to enter, and choose Apply scale.
-fn enter_two(first: &[Enter]) {
+#[test]
+fn on_a_page_with_no_scale_the_last_thing_entered_is_applied_or_nothing_is() {
+    enter_two(&[Enter::Nothing, Enter::SheetSize, Enter::LineAlone, Enter::NoNumber], false);
+}
+
+/// Enter each of `first`, then each thing there is to enter, and choose Apply scale: on a page at 1:100, or on one with
+/// no scale.
+fn enter_two(first: &[Enter], scaled: bool) {
     use Enter::*;
     /// What Apply scale is to set.
     #[derive(Clone, Copy)]
@@ -277,8 +290,8 @@ fn enter_two(first: &[Enter]) {
         Refused,
         Unreadable,
     }
-    let all = [Ratio, Nonsense, Common, SheetSize, Line, LineAlone, Distance, NoNumber, NoDistance];
-    let (mut h, id) = harness();
+    let all = [Nothing, Ratio, Nonsense, Common, SheetSize, Line, LineAlone, Distance, NoNumber, NoDistance];
+    let (mut h, id) = harness_in(Unit::Millimetres);
     press(&mut h, Role::Button, "More scale options");
     let mut wrong = Vec::new();
     for pair in first.iter().flat_map(|a| all.map(|b| [*a, b])) {
@@ -288,11 +301,15 @@ fn enter_two(first: &[Enter]) {
         }
         h.state_mut().views[0].session.measure = Default::default();
         h.run_steps(2);
-        type_in(&mut h, Role::TextInput, "Drawing scale", "1:100");
-        press(&mut h, Role::Button, "Apply scale");
-        let (mut set, mut waits, mut size) = (100.0, Waits::Paper(100.0), 1.0);
+        let (mut set, mut waits, mut size) = (None, Waits::Unreadable, 1.0);
+        if scaled {
+            type_in(&mut h, Role::TextInput, "Drawing scale", "1:100");
+            press(&mut h, Role::Button, "Apply scale");
+            (set, waits) = (Some(100.0), Waits::Paper(100.0));
+        }
         for one in pair {
             match one {
+                Nothing => {}
                 Ratio => {
                     type_in(&mut h, Role::TextInput, "Drawing scale", "1:1,250");
                     waits = Waits::Drawn(1250.0);
@@ -303,20 +320,20 @@ fn enter_two(first: &[Enter]) {
                 }
                 Common => {
                     pick(&mut h, "Common scales", "1:50");
-                    set = 50.0 * size;
-                    waits = Waits::Paper(set);
+                    set = Some(50.0 * size);
+                    waits = Waits::Paper(50.0 * size);
                 }
                 SheetSize => {
                     pick(&mut h, "Sheet printed at", "Two sizes down (A1 on A3)");
                     // The scale in the fields is set for the paper at once; what waits for more goes on waiting.
                     let n = match waits {
                         Waits::Paper(n) if h.query_by_label("Set scale from this line").is_none() => Some(n),
-                        Waits::Refused => Some(set),
+                        Waits::Refused => set,
                         _ => None,
                     };
                     if let Some(n) = n {
-                        set = n / size * 2.0;
-                        waits = Waits::Paper(set);
+                        set = Some(n / size * 2.0);
+                        waits = Waits::Paper(n / size * 2.0);
                     }
                     size = 2.0;
                 }
@@ -330,7 +347,8 @@ fn enter_two(first: &[Enter]) {
                 }
                 Distance => {
                     type_in(&mut h, Role::SpinButton, "Real distance", "0.4");
-                    waits = Waits::Paper(400.0);
+                    // Metres once a scale is set, and before that what the person's lengths are in.
+                    waits = Waits::Paper(if set.is_some() { 400.0 } else { 0.4 });
                 }
                 NoNumber => {
                     type_in(&mut h, Role::SpinButton, "Real distance", "2..5");
@@ -343,8 +361,8 @@ fn enter_two(first: &[Enter]) {
                     waits = Waits::Refused;
                 }
             }
-            if scales(&h, id)[0] != Some(set) {
-                wrong.push(format!("{pair:?}: {:?} before Apply, not {set}", scales(&h, id)[0]));
+            if scales(&h, id)[0] != set {
+                wrong.push(format!("{pair:?}: {:?} before Apply, not {set:?}", scales(&h, id)[0]));
             }
         }
         h.state_mut().views[0].session.measure.error = None;
@@ -352,13 +370,13 @@ fn enter_two(first: &[Enter]) {
         press(&mut h, Role::Button, "Apply scale");
         let told = h.state().views[0].session.measure.error.is_some();
         let (want, refused) = match waits {
-            Waits::Drawn(n) => (n * size, false),
-            Waits::Paper(n) => (n, false),
+            Waits::Drawn(n) => (Some(n * size), false),
+            Waits::Paper(n) => (Some(n), false),
             Waits::Refused | Waits::Unreadable => (set, true),
         };
         let got = scales(&h, id);
-        if got != [Some(want), None, None] || told != refused {
-            wrong.push(format!("{pair:?}: {got:?}, error {told}; not {want}, error {refused}"));
+        if got != [want, None, None] || told != refused {
+            wrong.push(format!("{pair:?}: {got:?}, error {told}; not {want:?}, error {refused}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -506,4 +524,106 @@ fn a_number_of_the_scale_is_read_as_it_is_written_or_refused() {
         press(&mut h, Role::Button, "Apply scale");
         press(&mut h, Role::Button, "Apply scale");
     }
+}
+
+/// Apply `scale` to `pages`.
+fn set_on(h: &mut Harness<'static, PdfCraftApp>, pages: &str, scale: &str) {
+    pick(h, "Set scale on", "Some pages");
+    type_in(h, Role::TextInput, "Pages", pages);
+    type_in(h, Role::TextInput, "Drawing scale", scale);
+    press(h, Role::Button, "Apply scale");
+}
+
+#[test]
+fn with_nothing_entered_only_a_scale_that_is_shown_is_applied() {
+    for units in [Unit::Millimetres, Unit::Inches] {
+        let (mut h, id) = harness_in(units);
+        set_on(&mut h, "2-3", "1:100");
+        assert_eq!(scale_field(&h), "", "{units:?}");
+        for scope in ["This page", "All pages"] {
+            pick(&mut h, "Set scale on", scope);
+            press(&mut h, Role::Button, "Apply scale");
+            assert_eq!(scales(&h, id), [None, Some(100.0), Some(100.0)], "{units:?}, {scope}");
+            assert_eq!(h.state().views[0].session.measure.error.as_deref(), Some("Enter a scale such as 1:50."));
+        }
+        // True size is a scale like any other, and Undo takes it away.
+        pick(&mut h, "Set scale on", "This page");
+        type_in(&mut h, Role::TextInput, "Drawing scale", "1:1");
+        press(&mut h, Role::Button, "Apply scale");
+        assert_eq!((scales(&h, id)[0], scale_field(&h).as_str()), (Some(1.0), "1:1"), "{units:?}");
+        for (step, shown) in [("edit.undo", ""), ("edit.redo", "1:1"), ("edit.undo", "")] {
+            assert!(h.execute(step));
+            h.run_steps(4);
+            assert_eq!(scale_field(&h), shown, "{units:?}, {step}");
+        }
+        // The scale of a page that has one is there to be put on others.
+        h.state_mut().views[0].go_to_page(1);
+        h.run_steps(4);
+        assert_eq!(scale_field(&h), "1:100");
+        pick(&mut h, "Set scale on", "All pages");
+        press(&mut h, Role::Button, "Apply scale");
+        assert_eq!(scales(&h, id), [Some(100.0); 3], "{units:?}");
+    }
+}
+
+#[test]
+fn a_scale_that_is_no_ratio_is_shown_and_can_be_put_on_other_pages() {
+    let (mut h, id) = harness();
+    press(&mut h, Role::Button, "More scale options");
+    type_in(&mut h, Role::TextInput, "Unit", "ft");
+    press(&mut h, Role::Button, "Apply scale");
+    h.run_steps(2);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.query_all_by(|n| n.placeholder() == Some("1 in = 1 ft")).count();
+    assert_eq!((scale_field(&h).as_str(), shown(&h)), ("", 1));
+    pick(&mut h, "Set scale on", "All pages");
+    press(&mut h, Role::Button, "Apply scale");
+    let all = h.state().session.get(id).unwrap().measurement_page_scales();
+    assert!(all.iter().all(|s| s.is_some() && *s == all[0]), "{all:?}");
+}
+
+#[test]
+fn a_length_with_no_unit_is_in_the_unit_that_is_said_beside_it() {
+    for scaled in [false, true] {
+        let (mut h, id) = harness_in(Unit::Millimetres);
+        if scaled {
+            type_in(&mut h, Role::TextInput, "Drawing scale", "1:100");
+            press(&mut h, Role::Button, "Apply scale");
+        }
+        draw_line(&mut h, 0);
+        assert!(says(&h, "A number without a unit is in mm."), "{scaled}");
+        // 63.5 mm of paper.
+        type_in(&mut h, Role::TextInput, "Real length", "12700");
+        press(&mut h, Role::Button, "Apply scale");
+        assert_eq!(scales(&h, id)[0], Some(200.0), "{scaled}");
+    }
+    // A unit chosen while the line waits is the line's.
+    let (mut h, id) = harness_in(Unit::Millimetres);
+    press(&mut h, Role::Button, "More scale options");
+    draw_line(&mut h, 0);
+    type_in(&mut h, Role::TextInput, "Unit", "m");
+    h.run_steps(2);
+    assert!(says(&h, "A number without a unit is in m."));
+    type_in(&mut h, Role::TextInput, "Real length", "12.7");
+    press(&mut h, Role::Button, "Apply scale");
+    assert_eq!(scales(&h, id)[0], Some(200.0));
+}
+
+#[test]
+fn the_sheet_size_goes_back_when_its_change_is_undone() {
+    use egui_kittest::kittest::NodeT as _;
+    const SMALL: &str = "Two sizes down (A1 on A3)";
+    let size = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::ComboBox, "Sheet printed at").accesskit_node().value().unwrap();
+    let (mut h, id) = harness();
+    type_in(&mut h, Role::TextInput, "Drawing scale", "1:100");
+    press(&mut h, Role::Button, "Apply scale");
+    pick(&mut h, "Sheet printed at", SMALL);
+    for (step, shown, n) in [("edit.undo", "Full size", 100.0), ("edit.redo", SMALL, 200.0)] {
+        assert!(h.execute(step));
+        h.run_steps(4);
+        assert_eq!((size(&h).as_str(), scale_field(&h).as_str(), scales(&h, id)[0]), (shown, "1:100", Some(n)), "{step}");
+    }
+    // The same scale come to another way is no undoing.
+    type_in(&mut h, Role::TextInput, "Drawing scale", "1:50");
+    press(&mut h, Role::Button, "Apply scale");
+    assert_eq!((size(&h).as_str(), scales(&h, id)[0]), (SMALL, Some(100.0)));
 }

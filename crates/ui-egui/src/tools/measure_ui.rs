@@ -219,8 +219,16 @@ pub struct MeasureView {
     /// The edit generation `scales` is of.
     scales_at: Option<u64>,
     seeded_page: Option<usize>,
-    /// The scale the page in view was last seen with, and the edit generation that was at.
-    seeded_scale: Option<(u64, Scale)>,
+    /// The scale the page in view was last seen with, whether it is one set there, and the edit generation that was at.
+    seeded_scale: Option<(u64, Scale, bool)>,
+    /// The scale fields as they are on a page with no scale. While they are still so, nothing has been entered.
+    blank: Option<Fields>,
+    /// The scale set on each page, as last seen.
+    page_scales: Vec<Option<Scale>>,
+    /// The panel has set a scale since `page_scales`; with the sheet size before it, when choosing another did it.
+    own_edit: Option<Option<f64>>,
+    /// The scales set by choosing a sheet size, for Undo and Redo.
+    resized: Vec<Resized>,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
     paths: Option<PathsRead>,
@@ -236,6 +244,15 @@ pub struct MeasureView {
     /// still shows the point the pointer rests on.
     hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
 }
+/// The page length, the real distance, its unit and the page's.
+type Fields = (f64, f64, String, Option<PageUnit>);
+
+/// What choosing a sheet size changed: each before and after.
+#[derive(Clone, Debug, PartialEq)]
+struct Resized {
+    scales: [Vec<Option<Scale>>; 2],
+    reduction: [f64; 2],
+}
 /// A line drawn over a length that is known.
 #[derive(Clone, Debug)]
 struct Line {
@@ -244,6 +261,8 @@ struct Line {
     paper: f64,
     /// Its real length, as typed so far.
     real: String,
+    /// The unit that length is in when it names none.
+    unit: String,
     /// The panel has asked for its length.
     asked: bool,
 }
@@ -291,6 +310,10 @@ impl Default for MeasureView {
             scales_at: None,
             seeded_page: None,
             seeded_scale: None,
+            blank: None,
+            page_scales: Vec::new(),
+            own_edit: None,
+            resized: Vec::new(),
             paths: None,
             reads: None,
             pending_read: None,
@@ -305,6 +328,7 @@ impl MeasureView {
         self.seeded_page = None;
         self.ratio_dirty = false;
         self.calibration = None;
+        self.own_edit = Some(None);
     }
 }
 /// The unit of the page side of a drawing scale: the one picked, else the real-world unit when it
@@ -319,7 +343,11 @@ pub(crate) fn format_ratio(n: f64) -> String {
     format!("1:{n}")
 }
 /// The N of 1:N the scale fields stand for, when they are a plain drawing scale (real distance in m or mm).
+/// Nothing where no scale is set and none has been entered.
 fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f64> {
+    if state.blank.as_ref() == Some(&scale_fields(state)) {
+        return None;
+    }
     let real_mm = match state.unit.trim() {
         "m" => state.real_distance * 1000.0,
         "mm" => state.real_distance,
@@ -343,7 +371,7 @@ fn drawn_ratio(state: &MeasureView, n: f64) -> f64 {
     if (clean - drawn).abs() <= 1e-9 * drawn { clean } else { drawn }
 }
 /// What the scale fields hold, to notice a hand edit.
-fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
+fn scale_fields(state: &MeasureView) -> Fields {
     (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit)
 }
 /// Fill the scale fields for 1:N: 1 mm on the page is N mm, shown in metres. Returns `false`, changing nothing, when `n` is not a usable ratio.
@@ -789,7 +817,8 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
-                state.calibration = Some(Line { page, paper: measure::distance(a, b), real: String::new(), asked: false });
+                state.calibration =
+                    Some(Line { page, paper: measure::distance(a, b), real: String::new(), unit: units.label().to_owned(), asked: false });
                 // What was typed before it has given way to it.
                 state.unread_number = false;
                 if state.ratio_dirty {

@@ -8,7 +8,8 @@ pub(super) const RATIO_RANGE: std::ops::RangeInclusive<f64> = 1e-3..=1e9;
 /// values.
 ///
 /// A comma or a space before each three digits marks thousands ("1:1,250", "1:1 250"); any other comma is the decimal
-/// mark ("1:2,5"). A bare "1 250" is refused: it can as well be 1:250 with its colon missing.
+/// mark ("1:2,5"), and what it could be neither of is refused ("1:1,2500"). So is a bare "1 250": it can as well be
+/// 1:250 with its colon missing.
 pub(crate) fn parse_ratio(text: &str) -> Option<f64> {
     let n = match text.split_once([':', '/']) {
         Some((one, n)) => number(n)? / number(one)?,
@@ -24,11 +25,21 @@ fn number(text: &str) -> Option<f64> {
     if let Some(whole) = thousands(text) {
         return whole.parse().ok();
     }
-    // ",250" can be the end of a number whose start was lost.
-    if text.starts_with(',') {
-        return None;
+    match text.split_once(',') {
+        Some((whole, fraction)) => decimal(whole, fraction),
+        None => text.parse().ok(),
     }
-    text.replace(',', ".").parse().ok()
+}
+
+/// The number written `whole`,`fraction`: only where the comma can't have been meant for thousands, as three digits after
+/// anything but a nought would be, and longer runs of digits are more likely a slip.
+fn decimal(whole: &str, fraction: &str) -> Option<f64> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let fits = match fraction.len() {
+        3 => whole == "0",
+        n => n < 3,
+    };
+    if digits(whole) && digits(fraction) && fits { format!("{whole}.{fraction}").parse().ok() } else { None }
 }
 
 /// `text` without its thousands marks, when it has some: all the same, a comma or a space, before three digits each.
@@ -73,7 +84,25 @@ mod tests {
         ] {
             assert_eq!(parse_ratio(typed), Some(n), "{typed:?}");
         }
-        for bad in ["1 250", "1 100", "1:1 25", "1:1  250", "1:1,250 000", "1:1,25,000", "1:1,250,00", "1:,250", "1:1250,000,5", "1:1 250 5"] {
+        for bad in [
+            "1 250",
+            "1 100",
+            "1:1 25",
+            "1:1  250",
+            "1:1,250 000",
+            "1:1,25,000",
+            "1:1,250,00",
+            "1:,250",
+            "1:1250,000,5",
+            "1:1 250 5",
+            "1:1,2500",
+            "1:0,1250",
+            "1:12,50,000",
+            "1:1250,000",
+            "1:012,500",
+            "1:1,",
+            "1:-1,25",
+        ] {
             assert_eq!(parse_ratio(bad), None, "{bad:?}");
         }
     }
