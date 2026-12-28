@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::bands::is_no_figure;
-use super::value::{Dated, column, dated, is_figure};
+use super::value::{Dated, column, dated, is_amount, is_figure, number};
 use super::{Table, has_figure};
 use crate::xlsx::{Cell, NumberFormat, Row, Sheet};
 
@@ -197,6 +197,100 @@ pub fn joins_unsurely(last: &Table, next: &Table) -> bool {
     next.rows.get(on.repeated).is_some_and(|row| {
         (begun && has_figure(row)) || goes_on(end, row) && !row.iter().zip(end).any(|(t, over)| !t.is_empty() && breaks_off(over, t))
     })
+}
+
+/// Which of `rows` are totals: not of a part of a table or of a page. `Total` before other words
+/// can be a tenant's name, so there are figures over such a row and none is more than its own.
+fn totals<'a>(rows: impl Iterator<Item = &'a Vec<String>>) -> Vec<usize> {
+    const PART: [&str; 11] = ["sub", "subtotal", "page", "sheet", "carried", "brought", "forward", "c/f", "b/f", "running", "cumulative"];
+    const COMPANY: [&str; 4] = ["ltd", "limited", "plc", "llp"];
+    let mut out = Vec::new();
+    let mut most: Vec<f64> = Vec::new();
+    for (i, row) in rows.enumerate() {
+        let name = row.iter().find(|t| !t.is_empty()).map(|t| t.to_lowercase()).unwrap_or_default();
+        let words: Vec<&str> =
+            name.split(|c: char| c.is_whitespace() || matches!(c, '-' | '\u{2013}' | ':' | '(' | ')' | '.')).filter(|w| !w.is_empty()).collect();
+        let total = |w: Option<&&str>| w.is_some_and(|w| matches!(*w, "total" | "totals"));
+        let values: Vec<Option<f64>> = row.iter().map(|t| number(t).map(|n| n.value)).collect();
+        let over_all = || most.iter().any(|m| m.is_finite()) && values.iter().zip(&most).all(|(v, m)| v.is_none_or(|v| v >= *m));
+        let named = total(words.last()) || (total(words.first()) && over_all());
+        if named && has_figure(row) && !words.iter().any(|w| PART.contains(w) || COMPANY.contains(w)) {
+            out.push(i);
+            most.clear();
+            continue;
+        }
+        most.resize(most.len().max(values.len()), f64::NEG_INFINITY);
+        for (m, v) in most.iter_mut().zip(values) {
+            *m = v.map_or(*m, |v| m.max(v));
+        }
+    }
+    out
+}
+
+/// Whether a line close under `last` is the title of `next`, left behind at the foot of the
+/// page: a few words that are no note or footer. The rest of a name cut by the end of the page is
+/// close under it, or has more words left over.
+fn has_title_under(last: &Table, next: &Table) -> bool {
+    /// How far under the table it is, in letter heights.
+    const NEAR: std::ops::RangeInclusive<f64> = 0.8..=6.0;
+    const MOST_WORDS: usize = 8;
+    const SMALL: [&str; 8] = ["of", "the", "and", "at", "to", "in", "on", "for"];
+    const NOTE: [&str; 7] = ["continue", "overleaf", "note", "source", "carried", "over", "e&oe"];
+    if last.words_left_out + next.words_left_out > 0 {
+        return false;
+    }
+    let footers: Vec<String> = next.below.iter().map(|(_, l)| title(l)).collect();
+    let known: Vec<String> = last.above.iter().chain(&next.above).map(|l| title(l)).collect();
+    let line = last.below.first().filter(|(down, l)| NEAR.contains(down) && !title(l).is_empty()).map(|(_, l)| l);
+    line.is_some_and(|l| {
+        let t = title(l);
+        // Building B, not: Rents exclude VAT.
+        let capitals = l.split_whitespace().all(|w| SMALL.contains(&w) || !w.starts_with(char::is_lowercase));
+        l.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+            && t.split(' ').count() <= MOST_WORDS
+            && capitals
+            && !l.to_lowercase().split_whitespace().any(|w| NOTE.iter().any(|n| w.starts_with(n)))
+            && !l.split_whitespace().any(is_amount)
+            && !footers.contains(&t)
+            && !known.contains(&t)
+    })
+}
+
+/// Which of `tables` [`joined`] puts to the one on the page before though they may be two: under
+/// the headings again, after a total, or with a title that is the second's alone.
+pub fn may_be_two(tables: &[Table]) -> Vec<usize> {
+    let titles = |t: &Table| t.above.iter().map(|l| title(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for j in joined(tables, true) {
+        let Some(first) = j.parts.first().and_then(|i| tables.get(*i)) else { continue };
+        let parts: Vec<&Table> = j.parts.iter().filter_map(|i| tables.get(*i)).collect();
+        let grand = |r: &Vec<String>| {
+            let name = r.iter().find(|t| !t.is_empty()).map(|t| t.to_lowercase()).unwrap_or_default();
+            ["grand", "overall", "combined"].iter().any(|w| name.contains(w))
+        };
+        let rows: Vec<&Vec<String>> = parts.iter().flat_map(|t| &t.rows).collect();
+        let totals: Vec<(usize, bool)> = totals(rows.iter().copied()).into_iter().map(|i| (i, rows.get(i).is_some_and(|r| grand(r)))).collect();
+        let mut end = 0;
+        for pair in j.parts.windows(2) {
+            let Some((last, (at, next))) = pair.first().zip(pair.last()).and_then(|(a, b)| tables.get(*a).zip(tables.get(*b).map(|t| (*b, t))))
+            else {
+                continue;
+            };
+            end += last.rows.len();
+            if carries_on(first, last, next).is_none_or(|on| on.repeated == 0) {
+                continue;
+            }
+            // Of several totals each is a part's, and a grand total is of all of them.
+            let (over, under) = totals.split_at(totals.partition_point(|(i, _)| *i < end));
+            let ended = matches!(over, [(i, _)] if i + 1 == end) && under.len() < 2 && !under.iter().any(|(_, grand)| *grand);
+            let own = titles(next).into_iter().next().filter(|_| titles(first).is_empty() && !has_headings_over(first, next));
+            let titled = own.is_some_and(|t| !titles(last).contains(&t));
+            if ended || titled || has_title_under(last, next) {
+                out.push(at);
+            }
+        }
+    }
+    out
 }
 
 /// `tables`, in page order, with the last table of a page joined to the first of the next page

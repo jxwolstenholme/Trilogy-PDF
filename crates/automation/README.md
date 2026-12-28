@@ -253,7 +253,7 @@ writes them as dates, read day/month/year; `dates_left_as_text` counts those it 
 
 `warnings` and `pages` name the pages with no text, with damaged content, with no table, with one column of figures alone, not read
 in full, or with a table that may be the rest of the one before it (`may_be_one_table`) or be two
-(`may_be_two_tables`: its headings stand again among its rows), and each table counts what to check: `cells_with_two_figures` (columns or rows that could
+(`may_be_two_tables`: its headings stand again among its rows, or it was joined to the page before after a total or under a title of its own), and each table counts what to check: `cells_with_two_figures` (columns or rows that could
 not be told apart, kept as text), `figure_lines_left_out` (lines with figures near the table that
 are not in it), `word_lines_left_out` (lines of words that look like its headings or the rest of its
 last row and are not in it) and `figures_kept_as_text` (figures with a footnote mark, a word, a name or words that may be another column's in the same cell).

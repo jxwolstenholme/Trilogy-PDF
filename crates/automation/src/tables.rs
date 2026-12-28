@@ -200,7 +200,7 @@ fn warnings(found: &Found) -> Vec<String> {
         ),
         (
             Note::HeadingsAgain,
-            "has a table with its headings again part of the way down: it may be two tables, so check before adding up a column. Give a box round each to part them.",
+            "has a table that may be two: its headings stand again part of the way down, or it was joined to the one on the page before though that one ends in a total or this one has a title of its own. Check before adding up a column. To part them, give a box round each, or set join to false for tables on different pages.",
         ),
     ]
     .into_iter()

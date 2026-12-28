@@ -467,7 +467,7 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
             Tone::Warn,
             on(Note::HeadingsAgain, false),
             tl!(
-                "On these pages a table has its headings again part of the way down, so it may be two: {pages}. Check it before you add up a column. To part them, draw a box round each."
+                "On these pages a table may be two: {pages}. Its headings stand again part of the way down, or it was joined to the page before after a total or under a new title. Check it before you add up a column. To part them, draw a box round each, or untick Join tables that carry on over pages."
             ),
         ),
     ];
