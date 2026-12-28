@@ -249,7 +249,7 @@ fn tiles(a: &[u8], b: &[u8], width: usize, columns: &Range<usize>, rows: &Range<
         return Tiles::Different;
     }
     let mut out = Tiles::Alike;
-    for (i, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+    for (i, (p, q)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
         if p.iter().zip(q).any(|(p, q)| p.abs_diff(*q) > TOLERANCE) {
             let at = (i.checked_rem(width).unwrap_or(0), i.checked_div(width).unwrap_or(0));
             if !(columns.contains(&at.0) && rows.contains(&at.1)) {
@@ -282,7 +282,7 @@ fn sums(picture: &[u8], (x, y): (usize, usize), width: usize, reach: usize) -> (
     let (left, right) = (x.saturating_sub(reach), (x + reach + 1).min(width));
     for row in y.saturating_sub(reach)..=y + reach {
         let Some(pixels) = picture.get((row * width + left) * 4..(row * width + right) * 4) else { continue };
-        for pixel in pixels.chunks_exact(4) {
+        for pixel in pixels.as_chunks::<4>().0 {
             for ((dark, light), v) in dark.iter_mut().zip(&mut light).zip(pixel) {
                 *dark += u32::from(255 - *v);
                 *light += u32::from(*v);

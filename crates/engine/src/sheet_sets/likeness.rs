@@ -180,7 +180,7 @@ pub(super) fn ink_in_common(a: &[u8], b: &[u8], width: usize) -> Option<f64> {
         let mut out: Vec<u64> = vec![0; across * (picture.len() / 4 / width.max(1)).div_ceil(CELL).max(1)];
         for (y, row) in picture.chunks_exact(width.max(1) * 4).enumerate() {
             for (cell, pixels) in row.chunks(CELL * 4).enumerate() {
-                let ink = pixels.chunks_exact(4).filter(|p| p.iter().take(3).any(|v| *v < 160)).count() as u64;
+                let ink = pixels.as_chunks::<4>().0.iter().filter(|p| p.iter().take(3).any(|v| *v < 160)).count() as u64;
                 if let Some(sum) = out.get_mut(y / CELL * across + cell) {
                     *sum += ink;
                 }
