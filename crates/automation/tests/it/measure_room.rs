@@ -308,3 +308,20 @@ fn the_doubtful_parts_of_a_room_are_listed_and_can_be_left_out() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_edge_of_the_outline_with_nothing_to_go_by_is_pointed_out() {
+    let dir = workdir("check");
+    // A room of 60 by 40 points cut in two by one heavy line with a doorway in it, and lines in both halves.
+    let content = "0.5 w 100 100 60 40 re S 98 98 64 44 re S 130 100 m 130 115 l S 130 123 m 130 140 l S \
+        0.1 w 105 105 m 120 105 l S 140 110 m 155 110 l S 140 130 m 155 130 l S";
+    std::fs::write(dir.join("plan.pdf"), sheets(content, "", "")).unwrap();
+    let (mut a, doc) = open(&dir);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let room = ok(&mut a, "measure_room", json!({"doc":doc,"page":1,"at":shown(110.0, 112.0)}))["room"].clone();
+    assert!(room["doubts"].as_array().unwrap().iter().any(|d| d["text"].as_str().unwrap().contains("Check this edge")), "{room}");
+    let check = room["check"].as_array().unwrap();
+    // On the line, in the coordinates the point was given in.
+    assert!(!check.is_empty() && check.iter().all(|e| e.as_array().unwrap().iter().all(|p| (p[1].as_f64().unwrap() - 130.0).abs() < 0.3)), "{room}");
+    let _ = std::fs::remove_dir_all(dir);
+}

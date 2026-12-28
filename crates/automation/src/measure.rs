@@ -252,6 +252,8 @@ impl Automation {
             "openings": room.openings.iter().map(|o| shown(o)).collect::<Result<Vec<_>>>()?,
             // What may be wrong with it: worth passing on to whoever will use the area.
             "doubts": room.doubts.iter().map(|d| json!({"kind":d,"text":d.to_string()})).collect::<Vec<_>>(),
+            // The stretches of the outline with no wall and no doorway to go by, which the check_edge doubt is about.
+            "check": room.check.iter().map(|e| shown(e)).collect::<Result<Vec<_>>>()?,
             // What along the walls could be floor or wall, and how it is counted.
             "parts": room.parts.iter().enumerate().map(part).collect::<Result<Vec<_>>>()?,
             "reading": reading,
