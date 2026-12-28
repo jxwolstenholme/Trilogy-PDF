@@ -105,7 +105,7 @@ impl Group {
     /// figure would be wrong.
     fn net_to_gross(&self) -> Option<f64> {
         let (nia, gia) = (self.nia?.m2, self.gia?.m2);
-        (!self.ratio_incomplete && nia > 0.0 && gia > 0.0).then(|| nia / gia).filter(|r| r.is_finite())
+        (!self.ratio_incomplete && nia > 0.0 && gia > 0.0).then_some(nia / gia).filter(|r| r.is_finite())
     }
 }
 
