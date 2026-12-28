@@ -72,7 +72,9 @@ A locked area can't be reshaped, nor can one in a file that doesn't allow commen
 
 On a sheet whose parts have different scales, an area you correct, move or paste keeps the scale it was measured with. The schedule and **Recalculate measurements** use that scale too, as long as one of its corners lies in the part that has it. With no corner left there, the schedule goes by the part the area is in and says that the drawing shows another figure. A pasted area takes the scale of the part it lands in straight away, and a message says so.
 
-Volumes and lengths you move or paste follow the same rule, but they are not in the schedule: with none of their points left in their own part, **Recalculate measurements** gives them the scale of the part they are in, and nothing warns you before that.
+Volumes and lengths you move follow the same rule, but they are not in the schedule: with none of their points left in their own part, **Recalculate measurements** gives them the scale of the part they are in, and nothing warns you before that. Pasted ones take the new scale straight away, like areas.
+
+If you move a measurement to a part of the sheet that has no scale, it keeps its figure and the schedule does not warn you. **Recalculate measurements** then takes its scale away, so set a scale for that part first.
 
 ### Take columns and cores out of an area
 
