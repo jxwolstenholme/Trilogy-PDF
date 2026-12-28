@@ -74,6 +74,8 @@ On a sheet whose parts have different scales, an area you correct, move or paste
 
 Volumes and lengths you move follow the same rule, but they are not in the schedule: with none of their points left in their own part, **Recalculate measurements** gives them the scale of the part they are in, and nothing warns you before that. Pasted ones take the new scale straight away, like areas.
 
+If you change a part's scale without correcting its measurements, one you then move still belongs to that part while a corner or point of it lies there: **Recalculate measurements** gives it the part's new scale. One that was wholly outside when the scale changed goes by the part it is in now, also when you move it only halfway back.
+
 If you move a measurement to a part of the sheet that has no scale, it keeps its figure and the schedule does not warn you. **Recalculate measurements** then takes its scale away, so set a scale for that part first.
 
 ### Take columns and cores out of an area
