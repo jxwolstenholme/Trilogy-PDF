@@ -9702,6 +9702,18 @@ evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_int
 notes = "Two revisions tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
 
 [[feature]]
+id = "misc.overlay-sets"
+title = "Compare two drawing sets"
+area = "N"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["doc.overlay_sets"]
+tools = ["doc_overlay_sets"]
+evidence = ["crates/engine/src/sheet_sets/tests.rs::a_set_becomes_one_document_with_its_summary_first", "crates/engine/src/sheet_sets/tests.rs::the_smallest_visible_change_on_a_large_sheet_is_a_change", "crates/automation/tests/it/automation.rs::two_drawing_sets_are_paired_listed_corrected_and_compared", "crates/ui-egui/tests/it/drawing_sets.rs::sets_are_chosen_matched_compared_and_opened"]
+notes = "Sheets paired by the drawing number in the title block, page label, bookmark or file name, the pairs correctable first; one new document with a summary (changed, unchanged, added, removed, not compared) and an overlay per pair. In the window a protected file can't be given its password; the tool takes one."
+
+[[feature]]
 id = "misc.merge-markups"
 title = "Merge several people's marked-up copies into one drawing"
 area = "N"
