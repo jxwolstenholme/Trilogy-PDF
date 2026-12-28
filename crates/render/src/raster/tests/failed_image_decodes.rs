@@ -348,3 +348,21 @@ fn a_picture_whose_jbig2_mask_is_refused_for_its_work_is_decoded_at_every_draw()
     assert_eq!(decodes, 3 * once, "decoded at every draw");
     assert_eq!(truncated, 3, "every draw says content was left out");
 }
+
+/// A picture that doesn't decode leaves no trace in the pixels, so the renderer says that it left one out, for the render
+/// that did and not for the next.
+#[test]
+fn a_renderer_says_when_a_picture_is_missing_from_what_it_drew() {
+    let grey = "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>";
+    let broken = "<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode /Length 4 >>";
+    let unread = |dict: &str| {
+        let bytes = image_cache_pdf("q 50 0 0 50 10 10 cm /G Do Q", "<< /XObject << /G 5 0 R >> >>", &[(dict, b"\0\0\0\0")]);
+        let mut renderer = crate::PageRenderer::new(Arc::new(bytes), crate::RenderConfig::default());
+        renderer.render(crate::RenderRequest { scale: 1.0, ..Default::default() });
+        let drawn = renderer.unread();
+        renderer.render(crate::RenderRequest { kind: crate::RequestKind::Text, scale: 1.0, ..Default::default() });
+        (drawn.picture, renderer.unread().picture)
+    };
+    assert_eq!(unread(grey), (false, false));
+    assert_eq!(unread(broken), (true, false));
+}

@@ -42,6 +42,7 @@ mod create;
 mod date_format;
 mod dialog_chrome;
 mod document_links;
+mod drawing_sets;
 mod drawings;
 mod edit;
 mod editing;

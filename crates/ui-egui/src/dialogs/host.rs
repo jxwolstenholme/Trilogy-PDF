@@ -120,6 +120,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     crate::compare_ui::pass(app, ctx);
     crate::overlay_ui::pass(app, ctx);
     crate::measure_ui::schedule_pass(app, ctx);
+    crate::sets_ui::pass(app);
     crate::merge_ui::pass(app, ctx);
     // Shell.
     app.recovery_pass(ctx);

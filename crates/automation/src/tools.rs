@@ -1742,6 +1742,21 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_overlay", "Overlay drawings", "Lay the pages of doc (the newer revision) over those of other (the older) in a new, unsaved document, returned like doc_open: each revision in one colour, so what both draw turns dark and what stays coloured changed. Each is a layer of its own. Line them up with align (one pair of points moves the newer; two also scale and turn it), or offset, scale and rotation. Comments are not copied.")
             .cmd("doc.overlay")
             .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." }, "page_pairs": { "type": "array", "minItems": 1, "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "description": "[older page, newer page] pairs. Default: page n on page n." }, "old_color": color(), "new_color": color(), "fit": { "type": "boolean", "description": "First scale each newer page to the older page's width, for one drawing on two sheet sizes (default true)." }, "align": { "type": "array", "minItems": 1, "maxItems": 2, "items": { "type": "object", "properties": { "old": point(), "new": point() }, "required": ["old", "new"] }, "description": "The same points on both, in each page's own display points; with it, fit is off." }, "offset": point(), "scale": { "type": "number", "minimum": 0.01, "maximum": 100 }, "rotation": { "type": "number", "description": "Clockwise, in degrees." }, "name": { "type": "string" } }), &["doc", "other"])),
+        t("doc_overlay_sets", "Compare drawing sets", "Compare two issues of a drawing set, each one or more PDFs, and make one new, unsaved document, returned like doc_open: a summary (each sheet changed, unchanged, added, removed or not compared, and why), then an overlay of each pair, bookmarked by drawing number. Sheets are paired by the drawing number in the title block, else the page label, bookmark or file name; a number on two sheets of a set, or on none, is never guessed, and a doubtful number is not compared until pairs names the pair. Call it with preview first to see the pairs, then correct them with pairs and leave_out_old/leave_out_new. The files are not changed. Unchanged means nothing visible differs; a sheet that could not be checked completely is not compared, never unchanged.")
+            .cmd("doc.overlay_sets")
+            .with(schema(json!({
+                "old_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2000, "description": "A file path for each PDF of the older set." },
+                "new_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 2000, "description": "A file path for each PDF of the newer set." },
+                "old_passwords": { "type": "array", "items": { "type": ["string", "null"] }, "description": "In step with old_paths: the password of a protected file, or null." },
+                "new_passwords": { "type": "array", "items": { "type": ["string", "null"] }, "description": "In step with new_paths." },
+                "preview": { "type": "boolean", "description": "Only list the sheets, their numbers and the pairs; compare nothing." },
+                "pairs": { "type": "array", "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "description": "[old sheet, new sheet] pairs to compare whatever their numbers, which also confirms doubtful ones, by the sheet numbers preview lists." },
+                "leave_out_old": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "Old sheets to leave out, with the sheets they are paired with." },
+                "leave_out_new": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                "old_color": color(), "new_color": color(),
+                "fit": { "type": "boolean", "description": "Scale each newer sheet to the older one's width (default true)." },
+                "name": { "type": "string" }
+            }), &["old_paths", "new_paths"])),
         t("comments_merge", "Merge marked-up copies", crate::merge_markups::DESCRIPTION)
             .cmd("comment.merge")
             .with(schema(crate::merge_markups::properties(doc()), &["doc"])),
