@@ -554,6 +554,7 @@ impl PdfCraftApp {
             page_scale_shared: None,
             export_draft: Default::default(),
             export_status: None,
+            tables: Default::default(),
             signature: None,
             initials: None,
             sign_graphic: sign_ui::SignGraphic::Name,

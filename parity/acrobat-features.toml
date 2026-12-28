@@ -7475,11 +7475,11 @@ title = "Export to Excel (.xlsx) with table detection"
 area = "J"
 tier = "P1"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["export.xlsx"]
+tools = ["doc_tables", "doc_export_tables"]
+evidence = ["crates/export/src/tables/tests.rs::every_word_of_a_table_is_in_its_own_cell_once", "crates/engine/src/tables_tests.rs::numbers_reach_the_workbook_as_numbers_and_the_rest_as_text", "crates/automation/tests/it/tables.rs::a_table_over_two_pages_is_listed_and_written_as_one_sheet", "crates/ui-egui/tests/it/tables.rs::the_dialog_shows_the_tables_and_writes_those_ticked", "crates/ui-egui/tests/it/tables.rs::a_box_drawn_round_part_of_a_table_takes_just_that"]
+notes = "Tables only, a worksheet each: ruled ones and ones lined up by white space, joined over pages, or whatever is in a drawn box. UK amounts, percentages and negatives become numbers; dates, codes and anything unclear stay text. Not carried over: fonts, colours, borders and merged cells. docs/tables.md."
 
 [[feature]]
 id = "create.export-pptx"

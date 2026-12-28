@@ -6498,6 +6498,7 @@ dependencies = [
  "craft-mcp-server",
  "craft-prc",
  "craft-wordmodel",
+ "craft-xlsx",
  "flate2",
  "pdfcraft-cos",
  "pdfcraft-engine",
@@ -6618,6 +6619,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-image-codecs",
  "craft-tiff",
+ "craft-xlsx",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",
@@ -6661,6 +6663,7 @@ dependencies = [
 name = "pdfcraft-export"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "craft-docx",
  "craft-html",
  "craft-markdown",

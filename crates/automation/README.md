@@ -239,6 +239,25 @@ painted in a fallback colour". A page without warnings returns
 the PNG alone.
 
 
+## Tables to Excel
+
+`doc_tables {doc, pages?, boxes?, others?, join?}` lists the tables found on pages, with their cells as
+written on the page. `doc_export_tables {doc, path, pages?, boxes?, others?, join?, dates?, tables?}` writes them
+to an `.xlsx` file, a worksheet each; `tables` picks some by the numbers `doc_tables` gave.
+`boxes` (`[{page, rect: [left, top, right, bottom], columns?}]`) takes exactly what is in each box
+instead of looking for tables; with `others: true` the other tables on `pages` are found too, and a
+box takes the place of just those it overlaps. `columns` says where a box's columns part, when they
+come out wrong: `doc_tables` gives the places it used, to add to, move or remove. `join` (default
+true) puts a table that carries on over pages together. Dates are text unless `dates` is `uk`, which
+writes them as dates, read day/month/year; `dates_left_as_text` counts those it could not be sure of.
+
+`warnings` and `pages` name the pages with no text, with damaged content, with no table, with one column of figures alone, not read
+in full, or with a table that may be the rest of the one before it (`may_be_one_table`) or be two
+(`may_be_two_tables`: its headings stand again among its rows, or it was joined to the page before after a total or under a title of its own), and each table counts what to check: `cells_with_two_figures` (columns or rows that could
+not be told apart, kept as text), `figure_lines_left_out` (lines with figures near the table that
+are not in it), `word_lines_left_out` (lines of words that look like its headings or the rest of its
+last row and are not in it) and `figures_kept_as_text` (figures with a footnote mark, a word, a name or words that may be another column's in the same cell).
+
 ## Existing text and document fonts
 
 `text_font_files` discovers eligible installed files on request (or specified confined folders),

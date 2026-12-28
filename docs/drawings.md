@@ -184,6 +184,8 @@ A set can have at most 3,000 sheets. Large sets take time, because every sheet i
 
 To compare the words in two documents instead, use **Compare files › Select files to compare**.
 
+To take a schedule off a drawing into Excel, see [Tables to Excel](tables.md).
+
 ## Merge everyone's markups
 
 When several people have each marked up their own copy of a drawing, you can bring all of it into one.

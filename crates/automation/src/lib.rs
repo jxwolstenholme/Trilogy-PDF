@@ -46,6 +46,7 @@ mod scale_suggest;
 mod sheet_sets;
 mod signing;
 mod spots_to_process;
+mod tables;
 mod text_cache;
 mod tools;
 

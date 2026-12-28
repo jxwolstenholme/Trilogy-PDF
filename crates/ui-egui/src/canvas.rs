@@ -2232,7 +2232,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         app.notify_error(why);
     }
     if let Some((page, area)) = body_out.snapshot {
-        app.finish_marquee(ui.ctx(), index, (page, area));
+        if app.quick_tool == QuickTool::TableBox {
+            crate::workflows::tables_ui::box_drawn(app, doc_id, page, area);
+            tool = app.quick_tool;
+        } else {
+            app.finish_marquee(ui.ctx(), index, (page, area));
+        }
     }
     let link_open = follow_link(app, index, clicked_link);
     if let Some((page, link)) = javascript_link {

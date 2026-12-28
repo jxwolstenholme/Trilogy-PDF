@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
 craft-markdown.workspace = true
 craft-mime.workspace = true
 craft-rtf = { workspace = true, features = ["doc"] }
