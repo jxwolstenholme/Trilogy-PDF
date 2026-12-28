@@ -61,7 +61,7 @@ pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Me
     if page_scale {
         let landed = crate::list(doc).measurements.into_iter().filter(|m| at(&pages, m).is_some_and(|r| placed.contains(&r)));
         for m in landed.collect::<Vec<_>>() {
-            crate::reshape::keep_scale(doc, m.page, m.index)?;
+            crate::reshape::keep_scale(doc, m.page, m.index, None)?;
         }
     }
     for m in crate::list(doc).measurements {
@@ -71,8 +71,9 @@ pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Me
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
         let page = sheets.get(m.page).filter(|_| page_scale);
-        let set =
-            page.and_then(|p| crate::viewport_scale(doc, p, crate::scale_point(doc, p, &crate::reshape::from_scale(doc, &d, &m))?).ok().flatten());
+        let set = page.and_then(|p| {
+            crate::viewport_scale(doc, p, crate::scale_point(doc, p, &crate::reshape::from_scale(doc, &d, m.reading.kind, &m.points))?).ok().flatten()
+        });
         let scale: Scale = set.unwrap_or_else(|| m.scale.clone());
         // One another program made keeps the figure it came with while its scale stays.
         let shown = crate::text(doc, &d, b"PCMeasureValue");

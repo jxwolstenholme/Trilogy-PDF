@@ -957,8 +957,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
         Edit::MoveAnnotation { page, index, dx, dy } => {
+            let part = measure::reshape::part(doc, *page, *index);
             pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?;
-            measure::reshape::keep_scale(doc, *page, *index)?;
+            measure::reshape::keep_scale(doc, *page, *index, part)?;
         }
         Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => reshape(doc, edit, cx)?,
         Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,

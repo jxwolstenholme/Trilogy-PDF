@@ -21,13 +21,22 @@ fn sheet() -> Document {
     }
     d
 }
-/// The scale of the part of the sheet `p` is well inside of: metres to the point, or 0 where there is none. `None` near an edge.
-fn part(p: Point) -> Option<f64> {
+/// Set another scale over the left (0) or the right (2) part of the sheet, and leave the measurements as they are.
+fn correct(d: &mut Document, place: usize, per_point: f64) {
+    let (x0, x1) = if place == 0 { (0.0, 250.0) } else { (350.0, 612.0) };
+    set_scale(d, 0, [x0, 0.0, x1, 792.0], "Part", &Scale::new(per_point, "m", 2).unwrap()).unwrap();
+}
+/// The part of the sheet `p` is well inside of, from the left. `None` near an edge.
+fn place(p: Point) -> Option<usize> {
     let inside = |low: f64, high: f64| p[0] > low + 0.1 && p[0] < high - 0.1;
     if p[1] < 0.1 || p[1] > 791.9 {
         return None;
     }
-    [(0.0, 250.0, LEFT), (250.0, 350.0, 0.0), (350.0, 612.0, RIGHT)].into_iter().find(|(a, b, _)| inside(*a, *b)).map(|(.., s)| s)
+    [(0.0, 250.0), (250.0, 350.0), (350.0, 612.0)].into_iter().position(|(a, b)| inside(a, b))
+}
+/// The scale [`sheet`] has there: metres to the point, or 0 where there is none.
+fn part(p: Point) -> Option<f64> {
+    place(p).and_then(|at| [LEFT, 0.0, RIGHT].get(at).copied())
 }
 fn square(x: f64, y: f64, side: f64) -> Vec<Point> {
     vec![[x, y], [x + side, y], [x + side, y + side], [x, y + side]]
@@ -47,8 +56,9 @@ fn reshape(d: &mut Document, points: &[Point]) -> Result<()> {
     reshape::set_outline(d, 0, 0, points, None, &Meta::default())
 }
 fn shift(d: &mut Document, dx: f64, dy: f64) {
+    let part = reshape::part(d, 0, 0);
     pdfcraft_annot::move_annotation(d, 0, 0, dx, dy, &Meta::default()).unwrap();
-    reshape::keep_scale(d, 0, 0).unwrap();
+    reshape::keep_scale(d, 0, 0, part).unwrap();
 }
 /// The figures of the drawing and of the schedule, and whether the schedule says that they differ.
 fn figures(d: &Document) -> (f64, Option<f64>, bool) {
@@ -113,11 +123,13 @@ impl Dice {
 #[test]
 fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_the_schedule_says_so() {
     let mut dice = Dice(7);
-    let (mut kept, mut told, mut back, mut moved) = (0, 0, 0, 0);
-    for start in [40.0, 270.0, 380.0].into_iter().cycle().take(90) {
+    let (mut kept, mut told, mut back, mut moved, mut stale) = (0, 0, 0, 0, 0);
+    for start in [40.0, 270.0, 380.0].into_iter().cycle().take(150) {
         let mut d = sheet();
         let first = square(start, 200.0, 60.0);
-        let own = part(first[0]).unwrap();
+        let (home, own) = (place(first[0]).unwrap(), part(first[0]).unwrap());
+        // What is set over the part it belongs to now.
+        let mut set = own;
         // A step inches to the point: what lengths are read in where there is no scale.
         let per_point = if own == 0.0 { 1.0 / 72.0 } else { own };
         measured(&mut d, first, Vec::new());
@@ -125,6 +137,18 @@ fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_t
         for step in 0..14 {
             let mut points = corners(&d);
             let how = dice.roll(5);
+            if dice.roll(6) == 0 {
+                // The scale of a part is corrected, and the measurement isn't.
+                let (place, per_point) = (dice.roll(2) as usize * 2, 0.6 + f64::from(step) / 100.0);
+                correct(&mut d, place, per_point);
+                if place == home {
+                    set = per_point;
+                }
+                // Out of a part whose scale isn't its own any more, nothing ties it to that part.
+                if !same(set, own) && !points.iter().any(|p| self::place(*p) == Some(home)) {
+                    break;
+                }
+            }
             match how {
                 0 => {
                     let by = dice.point()[0] - points[0][0];
@@ -150,7 +174,13 @@ fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_t
             assert!((drawn - on_paper(&now) * per_point * per_point).abs() <= drawn.abs() * 1e-6 + 0.01, "its own scale: {what}");
             let mut again = d.clone();
             let changed = rescale(&mut again, None, &Meta::default()).unwrap();
-            if now.iter().any(|p| part(*p) == Some(own)) {
+            let at_home = now.iter().any(|p| place(*p) == Some(home));
+            if at_home && !same(set, own) {
+                stale += 1;
+                let (put_right, _, outdated) = figures(&again);
+                assert!((put_right - on_paper(&now) * set * set).abs() <= put_right * 1e-6 + 0.01, "by {set} now, not {put_right}: {what}");
+                assert!(!outdated && figures(&d).2, "the schedule says so until then: {what}");
+            } else if at_home {
                 kept += 1;
                 back += usize::from(left);
                 assert_eq!(changed, 0, "nothing to recalculate: {what}");
@@ -161,7 +191,7 @@ fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_t
                 } else {
                     assert_eq!(schedule(&d, &list(&d)).rows[0].status, Status::NoScale, "{what}");
                 }
-            } else if now.iter().all(|p| part(*p).is_some_and(|s| s != own)) {
+            } else if now.iter().all(|p| place(*p).is_some_and(|at| at != home)) {
                 left = true;
                 told += usize::from(outdated);
                 let agree = scheduled.is_none_or(|m2| own > 0.0 && same(m2, drawn));
@@ -170,9 +200,12 @@ fn however_areas_and_corners_are_dragged_the_drawing_and_the_schedule_agree_or_t
             // Recalculated, they are the same, or there is no scale to schedule it by.
             let (drawn, scheduled, outdated) = figures(&again);
             assert!(scheduled.is_none_or(|m2| same(m2, drawn)) && !outdated, "recalculated: {what}, then {drawn} {scheduled:?}");
+            if !at_home && !same(set, own) {
+                break;
+            }
         }
     }
-    assert!(kept > 100 && told > 20 && back > 20 && moved > 50, "the drags go everywhere: {kept} {told} {back} {moved}");
+    assert!(kept > 100 && told > 20 && back > 20 && moved > 50 && stale > 20, "the drags go everywhere: {kept} {told} {back} {moved} {stale}");
 }
 
 #[test]
@@ -299,4 +332,118 @@ fn a_cut_out_can_t_be_made_flat() {
         assert!(said.unwrap_err().to_string().contains("one line"));
     }
     assert_eq!(list(&d).measurements[0].extras.cutouts, [hole]);
+}
+
+/// Each kind that has a scale, 200 points wide from `x`.
+fn wide(x: f64) -> [(Kind, Vec<Point>, Extras); 4] {
+    let depth = Extras { depth: Some(3.0), ..Extras::default() };
+    [
+        (Kind::Area, square(x, 200.0, 200.0), Extras::default()),
+        (Kind::Volume, square(x, 200.0, 200.0), depth),
+        (Kind::Distance, vec![[x, 200.0], [x + 200.0, 200.0]], Extras::default()),
+        (Kind::Perimeter, vec![[x, 200.0], [x + 100.0, 200.0], [x + 200.0, 200.0]], Extras::default()),
+    ]
+}
+/// What the measurement reads with `per_point` metres to the point.
+fn read_at(d: &Document, per_point: f64) -> f64 {
+    let m = list(d).measurements[0].clone();
+    super::extras::under(&m, &Scale::new(per_point, "m", 2).unwrap()).unwrap().0.value
+}
+fn recalculated(d: &Document) -> f64 {
+    let mut d = d.clone();
+    rescale(&mut d, None, &Meta::default()).unwrap();
+    list(&d).measurements[0].reading.value
+}
+
+#[test]
+fn a_measurement_moved_after_its_part_was_corrected_still_belongs_to_that_part() {
+    for (kind, points, extras) in wide(380.0) {
+        // Half out of the part before its scale is corrected, or after.
+        for before in [true, false] {
+            let mut d = sheet();
+            measured_as(&mut d, kind, points.clone(), extras.clone());
+            if before {
+                shift(&mut d, -180.0, 0.0);
+            }
+            correct(&mut d, 2, 1.0);
+            for dx in [if before { 1.0 } else { -180.0 }, 1.0, -1.0] {
+                shift(&mut d, dx, 0.0);
+                let is = recalculated(&d);
+                assert!(same(is, read_at(&d, 1.0)), "{kind:?}, moved {dx}, out before {before}: {is}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scale_a_part_had_before_does_not_draw_a_measurement_to_another_part_that_has_it() {
+    for (kind, points, extras) in wide(380.0) {
+        let mut d = sheet();
+        measured_as(&mut d, kind, points, extras);
+        // The left part has what the right one was wrongly set to.
+        correct(&mut d, 0, RIGHT);
+        correct(&mut d, 2, 1.0);
+        shift(&mut d, -180.0, 0.0);
+        assert!(same(recalculated(&d), read_at(&d, 1.0)), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_measurement_moved_out_and_back_after_its_part_was_corrected_is_scaled_by_a_part_it_lies_in() {
+    for (kind, points, extras) in wide(380.0) {
+        let mut d = sheet();
+        measured_as(&mut d, kind, points, extras);
+        // Wholly out, where it belongs to the left part, and half back: its own scale is still that of the right one.
+        for dx in [-340.0, 160.0] {
+            shift(&mut d, dx, 0.0);
+        }
+        assert!(same(recalculated(&d), read_at(&d, RIGHT)), "{kind:?}");
+        // Recalculated in the left part it is of that one, also half out of it.
+        shift(&mut d, -160.0, 0.0);
+        rescale(&mut d, None, &Meta::default()).unwrap();
+        correct(&mut d, 0, 0.3);
+        shift(&mut d, 160.0, 0.0);
+        assert!(same(recalculated(&d), read_at(&d, 0.3)), "{kind:?}");
+    }
+}
+
+#[test]
+fn moving_a_measurement_after_the_scale_of_its_part_was_removed_changes_nothing() {
+    for (kind, points, extras) in wide(380.0) {
+        let mut d = sheet();
+        measured_as(&mut d, kind, points, extras);
+        shift(&mut d, -180.0, 0.0);
+        let page = page(&d, 0).unwrap();
+        let left = d.resolve(page.dict.get(b"VP").unwrap()).as_array().unwrap()[..1].to_vec();
+        d.update_dict(page.obj, |p| p.set(b"VP".to_vec(), Object::Array(left))).unwrap();
+        let is = recalculated(&d);
+        assert!(!same(is, read_at(&d, LEFT)));
+        shift(&mut d, 1.0, 0.0);
+        assert!(same(recalculated(&d), is), "{kind:?}: {is}, then {}", recalculated(&d));
+    }
+}
+
+#[test]
+fn correcting_the_measurements_with_the_scale_gives_the_right_figure_wherever_they_were_moved() {
+    for (kind, points, extras) in wide(380.0) {
+        let mut d = sheet();
+        measured_as(&mut d, kind, points, extras);
+        shift(&mut d, -180.0, 0.0);
+        correct(&mut d, 2, 1.0);
+        assert_eq!(rescale(&mut d, Some(0), &Meta::default()).unwrap(), 1);
+        for dx in [0.0, 1.0, -30.0] {
+            shift(&mut d, dx, 0.0);
+            assert!(same(list(&d).measurements[0].reading.value, read_at(&d, 1.0)), "{kind:?}");
+            assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 0, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_thin_wall_on_a_small_scale_sheet_can_be_cut_out() {
+    let mut d = sheet();
+    measured(&mut d, square(40.0, 100.0, 100.0), vec![square(60.0, 120.0, 20.0)]);
+    // A 75 mm stud wall at 1:500 is under half a point wide.
+    let wall = vec![[60.0, 120.0], [80.0, 120.0], [80.0, 120.425], [60.0, 120.425]];
+    reshape::set_holes(&mut d, 0, 0, &[wall], &Meta::default()).unwrap();
 }

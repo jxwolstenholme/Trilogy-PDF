@@ -2,7 +2,7 @@
 use pdfcraft_annot::Meta;
 use pdfcraft_cos::{Dict, Document, Object};
 
-use crate::{Extras, Kind, Measurement, Point, Result, Scale, cutouts, distance, invalid, open_polygon};
+use crate::{Extras, Kind, Point, Result, Scale, cutouts, distance, invalid, open_polygon};
 
 /// Points this close to where they were haven't been moved: a view keeps them less exactly than the file does.
 const STILL: f64 = 0.002;
@@ -41,9 +41,8 @@ fn sound(doc: &Document, page: usize, kind: Kind, points: &[Point]) -> Result<()
 
 /// Whether an outline is a line and no area: narrower across than anybody could draw.
 fn flat(points: &[Point]) -> bool {
-    const NARROWEST: f64 = 1e-5;
     let longest = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| distance(*a, *b)).fold(0.0, f64::max);
-    cutouts::covered(points, &[points.to_vec()]).is_ok_and(|area| area <= longest * NARROWEST)
+    cutouts::covered(points, &[points.to_vec()]).is_ok_and(|area| area <= longest * 1e-5)
 }
 
 /// Whether two sides of an outline that aren't neighbours meet.
@@ -123,18 +122,13 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     if !extras.cutouts.is_empty() && info.area <= info.gross.unwrap_or(info.area) * 1e-9 {
         return Err(invalid("the cut-outs leave nothing of the area"));
     }
-    // Its own scale is what the schedule has to find for it, also after a time wholly in a part with another. Where none of its
-    // corners has that one, the scale found stays the one it was.
-    let user_unit = crate::page(doc, page)?.user_unit(doc);
-    let points = match starting_where(doc, page, &points, |set| is_own(&scale, set, user_unit))? {
-        Some(points) => points,
-        None => {
-            let had = scale_found(doc, page, &was)?;
-            starting_where(doc, page, &points, |set| set == had.as_ref())?.unwrap_or(points)
-        }
-    };
+    // The scale of the part it is from is what the schedule has to find for it, also after a time wholly in another part.
+    let part = part(doc, page, index);
+    let (first, away) = start(doc, page, &points, &scale, part)?;
+    let points = starting_at(&points, first);
     pdfcraft_annot::set_measured_points(doc, page, index, &points, meta).map_err(|e| invalid(&e.to_string()))?;
     let (r, mut d) = crate::annot(doc, page, index)?;
+    mark(&mut d, AWAY, away.then_some(1));
     // The new box has no room for the caption yet.
     if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
         d.set(b"Rect".to_vec(), rect);
@@ -143,48 +137,89 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
 }
 
 /// Which point of a length its scale is looked up at, counted from 0, when that isn't the first: an area starts at another
-/// corner instead, but a length has its direction.
+/// corner instead, but a length has its direction. For a radius or a diameter the ends of its line come after its points.
 const FROM: &[u8] = b"PCMeasureFrom";
 
-/// After the measurement at `page` and `index` was moved as a whole: let its scale be found where its own is set, if one of its
-/// points lies there. What isn't a measurement with a scale stays as it is.
-pub fn keep_scale(doc: &mut Document, page: usize, index: usize) -> Result<()> {
-    let Ok((r, d)) = crate::annot(doc, page, index) else { return Ok(()) };
+/// Set on a measurement that was moved out of the part of the page its scale is from, until it is recalculated: its own scale
+/// tells which part that was, also when the part it is in now has another. Without it, a scale that isn't its own means that
+/// the scale of its part was corrected.
+const AWAY: &[u8] = b"PCMeasureAway";
+
+/// The part of its page a measurement goes by: which of the scales set there, if any is, and whether it is [`AWAY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    set: Option<usize>,
+    away: bool,
+}
+
+/// The part of the page that the measurement at `page` and `index` goes by, for [`keep_scale`] after it is moved. `None` for
+/// what isn't a measurement with a scale.
+pub fn part(doc: &Document, page: usize, index: usize) -> Option<Part> {
+    let (_, d) = crate::annot(doc, page, index).ok()?;
+    let (kind, points) = scaled(doc, &d)?;
+    let p = crate::page(doc, page).ok()?;
+    let at = crate::scale_point(doc, &p, &from_scale(doc, &d, kind, &points))?;
+    Some(Part { set: over(&crate::viewports(doc, &p), at), away: d.contains(AWAY) })
+}
+
+/// The kind and the points of the measurement `d`, if it has a scale.
+fn scaled(doc: &Document, d: &Dict) -> Option<(Kind, Vec<Point>)> {
     // A radius or a diameter is a length once it is moved off the points it was fitted to.
-    let kind = match crate::claimed_kind(doc, &d) {
-        Some(Kind::Distance | Kind::Radius | Kind::Diameter) => Kind::Distance,
-        Some(kind @ (Kind::Perimeter | Kind::Area | Kind::Volume)) => kind,
-        _ => return Ok(()),
-    };
+    let kind = crate::saved_kind(doc, d, &mut crate::circle::Fits::default(), &mut 0, usize::MAX)?;
+    if matches!(kind, Kind::Angle | Kind::Count) || !d.contains(b"Measure") {
+        return None;
+    }
+    crate::vertices(doc, d, kind).ok().map(|points| (kind, points))
+}
+
+/// After the measurement at `page` and `index` was moved as a whole from the part `was`: let its scale be found in that part,
+/// or where its own is set, if one of its points lies there. One that was pasted (`None`) comes from no part of this page, and
+/// goes by its own scale before the part it landed in. What isn't a measurement with a scale stays as it is.
+pub fn keep_scale(doc: &mut Document, page: usize, index: usize, was: Option<Part>) -> Result<()> {
+    let Ok((r, mut d)) = crate::annot(doc, page, index) else { return Ok(()) };
+    let Some((kind, points)) = scaled(doc, &d) else { return Ok(()) };
     let Some(Ok(own)) = d.get(b"Measure").map(|m| Scale::read(doc, m)) else { return Ok(()) };
-    let Ok(points) = crate::vertices(doc, &d, kind) else { return Ok(()) };
-    let changed = if kind.is_polygon() {
-        let starting = starting_under(doc, page, points.clone(), &own)?;
-        let numbers = || starting.iter().flatten().map(|v| Object::Real(*v)).collect();
-        (starting != points).then(|| (crate::vertex_key(kind), Some(Object::Array(numbers()))))
+    let was = was.or_else(|| part(doc, page, index).map(|landed| Part { away: true, ..landed }));
+    let before = d.clone();
+    if kind.is_polygon() {
+        let (first, away) = start(doc, page, &points, &own, was)?;
+        mark(&mut d, AWAY, away.then_some(1));
+        if first.is_some_and(|first| first > 0) {
+            let numbers = starting_at(&points, first).iter().flatten().map(|v| Object::Real(*v)).collect();
+            d.set(crate::vertex_key(kind).to_vec(), Object::Array(numbers));
+        }
     } else {
-        let p = crate::page(doc, page)?;
-        let (viewports, user_unit) = (crate::viewports(doc, &p), p.user_unit(doc));
-        let owned = |at: Point| {
-            crate::on_page(doc, &p, at) && crate::scale_point(doc, &p, &[at]).is_some_and(|at| is_own(&own, set_at(&viewports, at), user_unit))
-        };
-        let from = points.iter().position(|at| owned(*at)).filter(|from| *from > 0).and_then(|from| i64::try_from(from).ok());
-        (from.is_some() || d.contains(FROM)).then_some((FROM, from.map(Object::Int)))
-    };
-    let Some((key, value)) = changed else { return Ok(()) };
-    let set = |d: &mut Dict| match value {
-        Some(value) => d.set(key.to_vec(), value),
+        let (first, away) = start(doc, page, &all_points(doc, &d, kind, &points), &own, was)?;
+        mark(&mut d, AWAY, away.then_some(1));
+        mark(&mut d, FROM, first.filter(|first| *first > 0).and_then(|first| i64::try_from(first).ok()));
+    }
+    if d == before { Ok(()) } else { doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string())) }
+}
+
+fn mark(d: &mut Dict, key: &[u8], value: Option<i64>) {
+    match value {
+        Some(value) => d.set(key.to_vec(), Object::Int(value)),
         None => {
             d.remove(key);
         }
-    };
-    doc.update_dict(r, set).map_err(|e| invalid(&e.to_string()))
+    }
 }
 
-/// The points of the measurement `m`, whose annotation is `d`, from the one its scale is looked up at.
-pub(crate) fn from_scale(doc: &Document, d: &Dict, m: &Measurement) -> Vec<Point> {
-    let mut points = m.points.clone();
-    if matches!(m.reading.kind, Kind::Distance | Kind::Perimeter)
+/// `d` is measured by another scale now: that of the part it is in.
+pub(crate) fn settled(d: &mut Dict) {
+    mark(d, AWAY, None);
+}
+
+/// The points of a measurement, and for a circle the ends of the line that is drawn on it.
+fn all_points(doc: &Document, d: &Dict, kind: Kind, points: &[Point]) -> Vec<Point> {
+    let line = crate::circle::is_circular(kind).then(|| crate::vertices(doc, d, Kind::Distance).ok()).flatten();
+    [points, line.as_deref().unwrap_or_default()].concat()
+}
+
+/// The points of the measurement `d`, from the one its scale is looked up at.
+pub(crate) fn from_scale(doc: &Document, d: &Dict, kind: Kind, points: &[Point]) -> Vec<Point> {
+    let mut points = all_points(doc, d, kind, points);
+    if !kind.is_polygon()
         && let Some(from) = d.get(FROM).and_then(|n| doc.resolve(n).as_int()).and_then(|n| usize::try_from(n).ok())
         && from < points.len()
     {
@@ -193,15 +228,9 @@ pub(crate) fn from_scale(doc: &Document, d: &Dict, m: &Measurement) -> Vec<Point
     points
 }
 
-/// The scale that is set where [`crate::scale_for`] looks for the one of `points`.
-fn scale_found(doc: &Document, page: usize, points: &[Point]) -> Result<Option<Scale>> {
-    let p = crate::page(doc, page)?;
-    let at = crate::scale_point(doc, &p, points);
-    Ok(at.and_then(|at| set_at(&crate::viewports(doc, &p), at).cloned()))
-}
-
-fn set_at(viewports: &[crate::Viewport], at: Point) -> Option<&Scale> {
-    viewports.iter().find(|(b, _)| crate::within(b, at)).and_then(|(_, scale)| scale.as_ref())
+/// Which of `viewports` sets the scale at `at`.
+fn over(viewports: &[crate::Viewport], at: Point) -> Option<usize> {
+    viewports.iter().position(|(b, _)| crate::within(b, at))
 }
 
 /// Whether `set`, the scale set over a place (`None` for none), gives the figures that `own` does.
@@ -222,27 +251,42 @@ fn is_own(own: &Scale, set: Option<&Scale>, user_unit: f64) -> bool {
 /// The outline `points` starting at a corner on the page with its own scale `own` set over it, so that the schedule and
 /// [`crate::rescale`], which go by where an area starts, find that one for it. As it is where no corner has it.
 pub(crate) fn starting_under(doc: &Document, page: usize, points: Vec<Point>, own: &Scale) -> Result<Vec<Point>> {
-    let user_unit = crate::page(doc, page)?.user_unit(doc);
-    Ok(starting_where(doc, page, &points, |set| is_own(own, set, user_unit))?.unwrap_or(points))
+    let (first, _) = start(doc, page, &points, own, None)?;
+    Ok(starting_at(&points, first))
 }
 
-/// The outline `points` starting at a corner on the page where the scale that is set `fits` (`None` for no scale), or `None`
-/// when it has no such corner.
-fn starting_where(doc: &Document, page: usize, points: &[Point], fits: impl Fn(Option<&Scale>) -> bool) -> Result<Option<Vec<Point>>> {
+/// Which of `points` the scale of a measurement that has `own` is to be looked up at, or `None` when it makes no difference,
+/// and whether it is [`AWAY`] then. That is one still in the part `was`, or one with its own scale set over it: the other way
+/// round for one that was away.
+fn start(doc: &Document, page: usize, points: &[Point], own: &Scale, was: Option<Part>) -> Result<(Option<usize>, bool)> {
     let p = crate::page(doc, page)?;
-    let viewports = crate::viewports(doc, &p);
-    let under = |at: Option<Point>| at.is_some_and(|at| fits(set_at(&viewports, at)));
-    if under(crate::scale_point(doc, &p, points)) {
-        return Ok(Some(points.to_vec()));
-    }
-    let open = open_polygon(points);
-    let Some(first) = open.iter().position(|corner| crate::on_page(doc, &p, *corner) && under(crate::scale_point(doc, &p, &[*corner]))) else {
-        return Ok(None);
+    let (viewports, user_unit) = (crate::viewports(doc, &p), p.user_unit(doc));
+    let find = |fits: &dyn Fn(Option<usize>) -> bool| {
+        let under = |points: &[Point]| crate::scale_point(doc, &p, points).is_some_and(|at| fits(over(&viewports, at)));
+        if under(points) { Some(0) } else { points.iter().position(|at| crate::on_page(doc, &p, *at) && under(&[*at])) }
     };
+    let under_own = || find(&|set| is_own(own, set.and_then(|at| viewports.get(at)).and_then(|(_, scale)| scale.as_ref()), user_unit));
+    let in_part = || was.and_then(|was| find(&|set| set == was.set));
+    if was.is_some_and(|was| !was.away)
+        && let Some(first) = in_part()
+    {
+        return Ok((Some(first), false));
+    }
+    Ok(under_own().map_or_else(|| (in_part(), true), |first| (Some(first), false)))
+}
+
+/// The outline `points` from its corner `first`.
+fn starting_at(points: &[Point], first: Option<usize>) -> Vec<Point> {
     // The first corner again at the end is one corner, and not where it starts any more.
-    let mut points = open.to_vec();
-    points.rotate_left(first);
-    Ok(Some(points))
+    let open = open_polygon(points);
+    match first.filter(|first| (1..open.len()).contains(first)) {
+        Some(first) => {
+            let mut points = open.to_vec();
+            points.rotate_left(first);
+            points
+        }
+        None => points.to_vec(),
+    }
 }
 
 /// The cut-outs `holes` with the corners that weren't moved exactly where `had` has them.

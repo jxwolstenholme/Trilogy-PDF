@@ -256,3 +256,44 @@ fn measurements_that_straddle_two_scales_keep_their_own() {
     session.apply(id, Edit::RescaleMeasurements { page: None }).unwrap();
     assert_eq!(figures(&session), twice);
 }
+
+/// Pasted so that the first point picked on it lies in a part with another scale, a circle that still reaches into its own part
+/// is measured by that one, now and when it is recalculated.
+#[test]
+fn a_pasted_radius_or_diameter_keeps_the_scale_of_the_part_it_reaches_into() {
+    for kind in [Kind::Radius, Kind::Diameter] {
+        let mut session = Session::new();
+        let id = open(&mut session, "plan.pdf");
+        for (bbox, per_point) in [([0.0, 0.0, 300.0, 792.0], 0.1), ([300.0, 0.0, 612.0, 792.0], 0.02)] {
+            let scale = Scale::new(per_point, "m", 2).unwrap();
+            session.apply(id, Edit::SetMeasurementScale { page: 0, bbox, name: "Part".into(), scale }).unwrap();
+        }
+        // The leftmost point first, then the top and the right.
+        let points = vec![[400.0, 300.0], [450.0, 350.0], [500.0, 300.0]];
+        let scale = Scale::new(0.02, "m", 2).unwrap();
+        let new = NewMeasurement {
+            page: 0,
+            kind,
+            points,
+            scale,
+            style: crate::Style::default(),
+            label: String::new(),
+            author: String::new(),
+            extras: Extras::default(),
+        };
+        session.apply(id, Edit::AddMeasurement(new)).unwrap();
+        let drawn = all(&session, id)[0].reading.label.clone();
+        let xfdf = session.export_comments(id, &[(0, 0)]).unwrap();
+        // The first point over the boundary, then the second too.
+        for offset in [-120.0, -180.0] {
+            session.apply(id, Edit::PasteComments { xfdf: xfdf.clone(), page: 0, offset: Some([offset, 0.0]) }).unwrap();
+            let pasted = all(&session, id).last().unwrap().clone();
+            assert_eq!((pasted.reading.kind, &pasted.reading.label), (kind, &drawn), "by {offset}");
+        }
+        session.apply(id, Edit::RescaleMeasurements { page: None }).unwrap();
+        assert!(all(&session, id).iter().all(|m| m.reading.label == drawn), "{:?}", all(&session, id));
+        // Wholly in the other part it takes that one's.
+        session.apply(id, Edit::PasteComments { xfdf, page: 0, offset: Some([-300.0, 0.0]) }).unwrap();
+        assert_ne!(all(&session, id).last().unwrap().reading.label, drawn);
+    }
+}
