@@ -50,7 +50,7 @@ pub struct Settled {
 }
 
 /// Work out the measurements among `placed` again, and draw what they come to. With `page_scale`
-/// each takes the scale its page has where it starts, or keeps its own where the page has none: the
+/// each keeps its own while a point of it lies where that is set, else takes the scale its page has where it starts, or keeps its own where the page has none: the
 /// rule of [`crate::schedule`]. Without, each keeps its own, and a figure that isn't what its own
 /// scale gives is put right.
 pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Meta) -> Result<Settled> {
@@ -58,6 +58,12 @@ pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Me
     let sheets = pdfcraft_model::pages(doc);
     let pages = pages(doc);
     let mut out = Settled::default();
+    if page_scale {
+        let landed = crate::list(doc).measurements.into_iter().filter(|m| at(&pages, m).is_some_and(|r| placed.contains(&r)));
+        for m in landed.collect::<Vec<_>>() {
+            crate::reshape::keep_scale(doc, m.page, m.index)?;
+        }
+    }
     for m in crate::list(doc).measurements {
         let Some(r) = at(&pages, &m).filter(|r| placed.contains(r)) else { continue };
         if matches!(m.reading.kind, Kind::Angle | Kind::Count) {
@@ -65,7 +71,8 @@ pub fn settle(doc: &mut Document, placed: &[ObjRef], page_scale: bool, meta: &Me
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
         let page = sheets.get(m.page).filter(|_| page_scale);
-        let set = page.and_then(|p| crate::viewport_scale(doc, p, crate::scale_point(doc, p, &m.points)?).ok().flatten());
+        let set =
+            page.and_then(|p| crate::viewport_scale(doc, p, crate::scale_point(doc, p, &crate::reshape::from_scale(doc, &d, &m))?).ok().flatten());
         let scale: Scale = set.unwrap_or_else(|| m.scale.clone());
         // One another program made keeps the figure it came with while its scale stays.
         let shown = crate::text(doc, &d, b"PCMeasureValue");

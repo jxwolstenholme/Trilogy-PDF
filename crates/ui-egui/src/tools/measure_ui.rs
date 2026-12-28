@@ -17,6 +17,7 @@ use pdfcraft_engine::{
 mod carried;
 mod panel;
 mod ratio;
+mod room;
 mod schedule;
 mod whole_text;
 pub(crate) use carried::message as carried_message;
@@ -30,6 +31,8 @@ pub enum Tool {
     Distance,
     Perimeter,
     Area,
+    /// An area whose outline is found from a click inside the room ([`room`]); not offered yet.
+    Room,
     /// An area given by two opposite corners.
     Rectangle,
     /// A rectangle taken out of an area already measured: a column, a core.
@@ -46,7 +49,7 @@ pub enum Tool {
     Align,
 }
 impl Tool {
-    /// Every tool, in the order the panel shows them.
+    /// Every tool that is offered, in the order the panel shows them.
     pub const ALL: [Self; 12] = [
         Self::Distance,
         Self::Perimeter,
@@ -66,6 +69,7 @@ impl Tool {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Room => "room",
             Self::Rectangle => "rectangle",
             Self::Cutout => "cutout",
             Self::CutoutShape => "cutout_shape",
@@ -85,7 +89,7 @@ impl Tool {
         match self {
             Self::Distance | Self::Calibrate | Self::Align => Kind::Distance,
             Self::Perimeter => Kind::Perimeter,
-            Self::Area | Self::Rectangle | Self::Cutout | Self::CutoutShape => Kind::Area,
+            Self::Area | Self::Room | Self::Rectangle | Self::Cutout | Self::CutoutShape => Kind::Area,
             Self::Volume => Kind::Volume,
             Self::Count => Kind::Count,
             Self::Angle => Kind::Angle,
@@ -112,7 +116,7 @@ impl Tool {
     /// The fewest clicks it can be read from.
     fn minimum(self) -> usize {
         match self {
-            Self::Count => 1,
+            Self::Count | Self::Room => 1,
             Self::Distance | Self::Perimeter | Self::Rectangle | Self::Cutout | Self::Calibrate | Self::Align => 2,
             Self::Area | Self::CutoutShape | Self::Volume | Self::Angle | Self::Radius | Self::Diameter => 3,
         }
@@ -127,6 +131,7 @@ impl Tool {
             Self::Distance => tl!("Click the two ends of the length."),
             Self::Perimeter => tl!("Click along the route. Enter or a double click finishes."),
             Self::Area => tl!("Click each corner. Click the first corner, press Enter or double-click to finish."),
+            Self::Room => tl!("Click inside a room. Check the outline, then click in it again or press Enter to add it."),
             Self::Rectangle => tl!("Click two opposite corners."),
             Self::Cutout => tl!("Click two opposite corners of each column or core inside a measured area. Keep going for as many as you need."),
             Self::CutoutShape => tl!("Click round each part to take out of a measured area. Click its first corner or press Enter to finish it."),
@@ -239,6 +244,8 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// The room found by [`Tool::Room`], and how it is looked for.
+    pub(crate) room: room::RoomState,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -318,6 +325,7 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            room: room::RoomState::default(),
             hover: None,
         }
     }
@@ -393,6 +401,7 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.room.drop_room();
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -442,7 +451,8 @@ const SNAP_SMALL_FILE: usize = 8 * 1024 * 1024;
 /// Whether the snapping geometry of `page` as it is now is at hand, starting (on the queue) or
 /// collecting the read when it isn't.
 fn load_paths(state: &mut MeasureView, doc: &Document, page: usize) -> bool {
-    let generation = doc.edit_generation();
+    // An edit or a layer switched off or on: read again, once.
+    let generation = doc.measurement_paths_generation();
     let current = |p: usize, g: u64| p == page && g == generation;
     if state.paths.as_ref().is_some_and(|(p, g, _)| current(*p, *g)) {
         return true;
@@ -534,6 +544,10 @@ impl<'a> MeasureTool<'a> {
         if tool.cuts() {
             refresh_listing(view, doc);
         }
+        if tool == Tool::Room {
+            view.room.prepare(host, &wake);
+            room::advance(view, doc);
+        }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
         Self { view, doc, pages, tool, units, author: author.into(), edit: None }
@@ -553,7 +567,8 @@ impl<'a> MeasureTool<'a> {
         let displayed = self.pages.to_page(page, screen)?;
         let mut point = self.pages.to_user(page, displayed);
         let mut snap = None;
-        if self.view.snap_enabled {
+        // A room is looked for from the point itself.
+        if self.view.snap_enabled && self.tool != Tool::Room {
             let [vx, vy] = self.doc.measurement_to_view(page, point).ok()?;
             if let Some((snapped, kind)) =
                 snap_to_content(self.view, self.doc, page, [vx as f32, vy as f32], (space.view.zoom as f32).max(1e-6), point)
@@ -628,6 +643,9 @@ impl CanvasTool for MeasureTool<'_> {
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
         }
+        if self.tool == Tool::Room {
+            return self.press_room(pointer, cx);
+        }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
         self.view.hover = Some((page, point, snap));
         if !takes_clicks(self.view) {
@@ -688,6 +706,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
+            ToolKey::Submit if self.tool == Tool::Room => self.accept_room(),
             ToolKey::Submit => match self.view.page {
                 Some(page) if self.tool.completes_at().is_none() && !self.view.points.is_empty() => {
                     self.finish(page);
@@ -715,6 +734,10 @@ impl CanvasTool for MeasureTool<'_> {
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        if self.tool == Tool::Room {
+            self.paint_room(draw, cx);
+            return;
+        }
         // The area a part would come out of stands out, before the first click too.
         if self.tool.cuts()
             && let Some((page, points)) = match (self.view.page, self.view.hover) {
@@ -854,14 +877,11 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         state.cancel();
         return;
     }
-    let mut style = Style { color: state.color, width: state.width, ..Style::default() };
-    if kind == Kind::Count {
-        style.width = measure::COUNT_DOT;
-    }
-    if kind.is_polygon() && state.fill {
-        style.fill = Some(state.color);
-        style.fill_opacity = Some(FILL_OPACITY);
-    }
+    let style = match kind {
+        kind if kind.is_polygon() => area_style(state),
+        Kind::Count => Style { color: state.color, width: measure::COUNT_DOT, ..Style::default() },
+        _ => Style { color: state.color, width: state.width, ..Style::default() },
+    };
     *pending = Some(Edit::AddMeasurement(NewMeasurement {
         page,
         kind,
@@ -873,6 +893,12 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         extras: extras(state, tool, kind),
     }));
     state.cancel();
+}
+
+/// How the next area is drawn.
+fn area_style(state: &MeasureView) -> Style {
+    let tint = state.fill.then_some((state.color, FILL_OPACITY));
+    Style { color: state.color, width: state.width, fill: tint.map(|t| t.0), fill_opacity: tint.map(|t| t.1), ..Style::default() }
 }
 
 /// Bring the saved measurements and their totals up to date after an edit.
@@ -983,6 +1009,38 @@ mod tests {
         assert!(state.pending_read.is_none());
         let geometry = state.paths.as_ref().and_then(|(_, _, g)| g.as_ref().ok()).expect("read");
         assert!(geometry.segment_count() > 0);
+    }
+
+    /// Switching a layer reads a big drawing again once, not each time the pointer moves.
+    #[test]
+    fn a_layer_switched_off_or_on_reads_the_drawing_once() {
+        let lines = "10 10 m 200 200 l S\n".repeat(measure::snap::Limits::WITHIN_A_FRAME.segments + 1);
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /Order [5 0 R] >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Properties << /L 5 0 R >> >> >>")
+            .stream("", format!("{lines} /OC /L BDC 10 250 m 200 250 l S EMC"))
+            .obj("<< /Type /OCG /Name (Existing) >>")
+            .build();
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open_new("plan.pdf", Arc::new(pdf)).unwrap();
+        let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
+        let snaps = |state: &MeasureView| {
+            let paths = state.paths.as_ref().and_then(|(_, _, g)| g.as_ref().ok()).expect("read");
+            paths.snap([100.0, 251.0], 5.0, state.snaps).unwrap().is_some()
+        };
+        for on in [true, false, true] {
+            session.set_layer_visible(id, 0, on);
+            let doc = session.get(id).unwrap();
+            assert!(!load_paths(&mut state, doc, 0), "nothing of the old layers is used meanwhile");
+            assert!(!takes_clicks(&state));
+            assert!(!load_paths(&mut state, doc, 0));
+            assert_eq!(state.reads.as_ref().map(|q| q.run_inline(9)), Some(1), "one read");
+            for _ in 0..3 {
+                assert!(load_paths(&mut state, doc, 0) && state.pending_read.is_none(), "then it is at hand");
+            }
+            assert_eq!(snaps(&state), on);
+        }
     }
 
     /// A small file can hold more than a frame can read: it goes to the queue, and comes whole.

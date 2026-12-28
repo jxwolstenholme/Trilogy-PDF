@@ -312,7 +312,7 @@ fn square_metres(m: &Measurement, scale: &Scale) -> Option<f64> {
 
 /// Whether `scale` only gives sizes on paper, as measurements do until a scale is set: the paper
 /// it was measured on, however its page has been resized since.
-fn on_paper(scale: &Scale, user_unit: f64) -> bool {
+pub(crate) fn on_paper(scale: &Scale, user_unit: f64) -> bool {
     let paper = user_unit * POINT_IN_METRES;
     let full_size = |v: f64| metres(&scale.unit).is_some_and(|u| (v * scale.resized * scale.distance_factor * u - paper).abs() <= paper * 1e-6);
     full_size(scale.x) && full_size(scale.y)

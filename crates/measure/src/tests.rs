@@ -882,3 +882,37 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
+
+#[test]
+fn moving_the_corners_prints_the_new_figure() {
+    let square = |s: f64| vec![[100.0, 100.0], [100.0 + s, 100.0], [100.0 + s, 100.0 + s], [100.0, 100.0 + s]];
+    let printed = |d: &Document| {
+        let (_, dict) = annot(d, 0, 0).unwrap();
+        let ap = d.resolve(dict.get(b"AP").unwrap());
+        let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+        String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned()
+    };
+    let label = |d: &Document| list(d).measurements[0].reading.label.split(' ').next().unwrap().to_owned();
+    for kind in [Kind::Area, Kind::Volume] {
+        let mut d = fixture("", "", &[]);
+        let mut m = new(kind, square(100.0));
+        m.extras.depth = (kind == Kind::Volume).then_some(2.0);
+        add(&mut d, &m, &Meta::default()).unwrap();
+        let old = label(&d);
+        assert!(printed(&d).contains(&format!("({old} ")), "{}", printed(&d));
+        reshape::set_outline(&mut d, 0, 0, &square(150.0), None, &Meta::default()).unwrap();
+        let new = label(&d);
+        assert_ne!(old, new);
+        assert!(printed(&d).contains(&format!("({new} ")) && !printed(&d).contains(&format!("({old} ")), "{}", printed(&d));
+        // Taking a part out prints what is left.
+        let hole = vec![[110.0, 110.0], [130.0, 110.0], [130.0, 130.0]];
+        cutouts::set_cutouts(&mut d, 0, 0, std::slice::from_ref(&hole), &Meta::default()).unwrap();
+        let cut = label(&d);
+        let mut larger = hole;
+        larger[1] = [140.0, 110.0];
+        reshape::set_holes(&mut d, 0, 0, &[larger], &Meta::default()).unwrap();
+        let less = label(&d);
+        assert!(cut != new && less != cut && printed(&d).contains(&format!("({less} ")), "{}", printed(&d));
+    }
+}

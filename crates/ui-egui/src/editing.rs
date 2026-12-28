@@ -1995,6 +1995,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::SetAnnotationStatus { page, .. }
         | Edit::MoveAnnotation { page, .. }
         | Edit::ReshapeAnnotation { page, .. }
+        | Edit::ReshapeArea { page, .. }
         | Edit::SetAnnotationPopup { page, .. }
         | Edit::SetMarkupRange { page, .. }
         | Edit::ResizeAnnotation { page, .. }

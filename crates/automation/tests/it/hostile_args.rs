@@ -24,8 +24,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use pdfcraft_automation::file_access::AutomationRoots;
-use pdfcraft_automation::{Automation, ToolError, tools};
+use pdfcraft_automation::{Automation, ToolDef, ToolError, tools, unreleased_tools};
 use serde_json::{Value, json};
+
+/// Every tool there is, those that aren't offered yet included.
+fn every_tool() -> impl Iterator<Item = ToolDef> {
+    tools().into_iter().chain(unreleased_tools())
+}
 
 /// A fresh empty directory for one test.
 fn tmp(name: &str) -> PathBuf {
@@ -276,12 +281,12 @@ fn fixture(a: &mut Automation, root: &Path, tool: &str) -> serde_json::Map<Strin
 #[test]
 fn no_tool_panics_on_hostile_arguments() {
     let root = tmp("args");
-    let mut a = Automation::new().with_root(&root).expect("root");
+    let mut a = Automation::new().with_unreleased_tools().with_root(&root).expect("root");
     let values = zoo();
     let mut failures = Vec::new();
     let mut calls = 0usize;
 
-    for def in tools() {
+    for def in every_tool() {
         empty_dir(&root);
         // The whole arguments object, not just its properties.
         for bad in [json!(null), json!([]), json!("string"), json!(7), json!(true), json!({})] {
@@ -322,7 +327,7 @@ fn no_tool_panics_on_hostile_arguments() {
         }
     }
 
-    eprintln!("hostile arguments: {calls} calls over {} tools, {} panics", tools().len(), failures.len());
+    eprintln!("hostile arguments: {calls} calls over {} tools, {} panics", every_tool().count(), failures.len());
     for f in failures.iter().take(20) {
         eprintln!("  {f}");
     }
@@ -357,7 +362,10 @@ fn no_tool_escapes_the_root() {
     };
 
     let roots = AutomationRoots::new(Some(&root), Some(&root)).expect("roots");
-    let modes = [("--root", Automation::new().with_root(&root).expect("root")), ("automation roots", Automation::new().with_automation_roots(roots))];
+    let modes = [
+        ("--root", Automation::new().with_unreleased_tools().with_root(&root).expect("root")),
+        ("automation roots", Automation::new().with_unreleased_tools().with_automation_roots(roots)),
+    ];
 
     let mut leaked = Vec::new();
     let mut tried = 0usize;
@@ -367,7 +375,7 @@ fn no_tool_escapes_the_root() {
         // A real document, so tools reach their path arguments instead of failing on `doc` first.
         let doc = blank_doc(&mut a);
 
-        for def in tools() {
+        for def in every_tool() {
             for (prop, is_list) in path_props(&def) {
                 for escape in escapes(&base, linked) {
                     let mut obj = plausible_with(&def, Some(doc));
@@ -407,7 +415,7 @@ fn no_tool_escapes_the_root() {
         }
     }
 
-    eprintln!("root confinement: {tried} escape attempts over {} tools, {refused} refused, {} leaks", tools().len(), leaked.len());
+    eprintln!("root confinement: {tried} escape attempts over {} tools, {refused} refused, {} leaks", every_tool().count(), leaked.len());
     for l in leaked.iter().take(20) {
         eprintln!("  {l}");
     }
@@ -526,10 +534,10 @@ fn no_tool_panics_when_the_viewer_sees_fewer_pages_than_the_file_has() {
     };
     let pdf = dangling_kid_pdf();
     let mut failures = Vec::new();
-    for def in tools() {
+    for def in every_tool() {
         // Written again for every tool: tools that save write to `in.pdf`, the plausible path.
         std::fs::write(root.join("in.pdf"), &pdf).expect("fixture");
-        let mut a = Automation::new().with_root(&root).expect("root");
+        let mut a = Automation::new().with_unreleased_tools().with_root(&root).expect("root");
         let opened = a.call("doc_open", &json!({ "path": "in.pdf" })).expect("open the damaged file");
         let doc = opened
             .into_iter()
@@ -644,10 +652,10 @@ fn no_tool_hangs_on_a_cyclic_xfa_form() {
         let root = tmp(&format!("cyclic-xfa-{cyclic:?}"));
         let pdf = cyclic_xfa_pdf(cyclic);
         let mut failures = Vec::new();
-        for def in tools() {
+        for def in every_tool() {
             // Written again for every tool: tools that save write to `in.pdf`, the plausible path.
             std::fs::write(root.join("in.pdf"), &pdf).expect("fixture");
-            let mut a = Automation::new().with_root(&root).expect("root");
+            let mut a = Automation::new().with_unreleased_tools().with_root(&root).expect("root");
             let opened = a.call("doc_open", &json!({ "path": "in.pdf" })).expect("open the cyclic form");
             let doc = opened
                 .into_iter()
@@ -678,7 +686,7 @@ fn no_tool_hangs_on_a_cyclic_xfa_form() {
 /// panics or adds a field.
 #[test]
 fn hostile_source_widgets_are_refused_without_a_panic() {
-    let mut a = Automation::new().with_root(tmp("grid-source-widget")).expect("root");
+    let mut a = Automation::new().with_unreleased_tools().with_root(tmp("grid-source-widget")).expect("root");
     let doc = blank_doc(&mut a);
     a.call("form_add_field", &json!({"doc": doc, "page": 1, "type": "text", "name": "source", "rect": [20, 20, 180, 50]})).expect("add the source");
     let mut failures = Vec::new();

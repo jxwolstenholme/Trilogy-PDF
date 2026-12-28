@@ -467,25 +467,36 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::user_to_view(&e.cos, page, point).map_err(|e| e.to_string())
     }
+    /// The lines of `page` that points snap to: those on no layer that is switched off.
     pub fn measurement_paths(&self, page: usize) -> Result<measure::snap::Geometry, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry(&e.cos, page).map_err(|e| e.to_string())
+        measure::snap::geometry_shown(&e.cos, page, measure::snap::Limits::DEFAULT, self.hidden_layers()).map_err(|e| e.to_string())
     }
 
     /// [`Self::measurement_paths`] within `limits`.
     pub fn measurement_paths_within(&self, page: usize, limits: measure::snap::Limits) -> Result<measure::snap::Geometry, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
-        measure::snap::geometry_with_limits(&e.cos, page, limits).map_err(|e| e.to_string())
+        measure::snap::geometry_shown(&e.cos, page, limits, self.hidden_layers()).map_err(|e| e.to_string())
     }
 
     /// [`Self::measurement_paths`] as work to run away from the UI: a heavy drawing takes
     /// seconds to read (millions of segments). It works on a copy of the document as it is now.
     pub fn measurement_paths_job(&self, page: usize) -> impl FnOnce() -> Result<measure::snap::Geometry, String> + Send + 'static {
         let cos = self.editor.as_ref().map(|e| e.cos.clone());
+        let off = self.hidden_layers();
         move || {
             let cos = cos.ok_or("the document can't be read")?;
-            measure::snap::geometry(&cos, page).map_err(|e| e.to_string())
+            measure::snap::geometry_shown(&cos, page, measure::snap::Limits::DEFAULT, off).map_err(|e| e.to_string())
         }
+    }
+
+    /// A number that changes with every edit and with the layers that are switched off: what [`Self::measurement_paths`] gave
+    /// holds for one.
+    pub fn measurement_paths_generation(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.generation, self.layers_shown()).hash(&mut hash);
+        hash.finish()
     }
 
     /// A counter that changes with every edit (for caches of derived data).

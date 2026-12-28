@@ -135,9 +135,11 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
 /// Validate a polygon's corners and compute its `/Rect`: room for half the line, and with a
 /// cloud of `cloud` intensity, for the farthest its bumps reach (`appearance::cloud_reach`).
 pub(crate) fn polygon_rect(vertices: &[[f64; 2]], width: f64, cloud: Option<f64>) -> Result<[f64; 4], AnnotError> {
-    let b = bounds(vertices.iter().copied())
-        .filter(|b| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)) && b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0);
+    let b = bounds(vertices.iter().copied()).filter(|_| vertices.len() >= 3 && vertices.iter().all(|p| finite(p)));
     let b = b.ok_or_else(|| AnnotError::Invalid("invalid polygon (it needs three points)".into()))?;
+    if b[2] - b[0] < 1.0 || b[3] - b[1] < 1.0 {
+        return Err(AnnotError::Invalid("the shape is too small: it must be at least 1 point wide and 1 point high".into()));
+    }
     let reach = cloud.map_or(0.0, |intensity| {
         let perimeter: f64 = vertices.iter().zip(vertices.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
         appearance::cloud_reach(perimeter, appearance::cloud_bump(width, intensity))

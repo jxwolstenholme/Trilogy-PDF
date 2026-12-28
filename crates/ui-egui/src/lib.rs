@@ -167,6 +167,7 @@ pub use tools::forms_ui;
 use tools::link_ui;
 use tools::markup_ui;
 use tools::measure_ui;
+pub use tools::measure_ui::Tool as MeasureTool;
 use tools::object_ui;
 pub use tools::prepare;
 use tools::redact_ui;

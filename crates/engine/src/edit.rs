@@ -189,6 +189,14 @@ pub enum Edit {
         index: usize,
         cutouts: Vec<Vec<measure::Point>>,
     },
+    /// Give the area or volume at `page` and `index` other corners (user space), and what is cut out of it as well: as
+    /// [`Edit::ReshapeAnnotation`] does for the outline alone. A shape that crosses itself is refused.
+    ReshapeArea {
+        page: usize,
+        index: usize,
+        points: Vec<measure::Point>,
+        cutouts: Vec<Vec<measure::Point>>,
+    },
     /// Give the measured areas at `items`, as (page, index), a name, floor, use or basis.
     SetAreaDetails {
         items: Vec<(usize, usize)>,
@@ -293,7 +301,7 @@ pub enum Edit {
         dy: f64,
     },
     /// Reshape a line, connected lines, a polygon or a cloud: its points in user space (a line's
-    /// two ends, the others' corners).
+    /// two ends, the others' corners). A measured area or volume is worked out again.
     ReshapeAnnotation {
         page: usize,
         index: usize,

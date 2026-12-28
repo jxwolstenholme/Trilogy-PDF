@@ -1081,6 +1081,8 @@ pub fn tools() -> Vec<ToolDef> {
             .cmd("measure.count").with(measure_schema()),
         t("measure_totals", "Total the measurements", "What the saved lengths, areas, volumes and counts add up to, by layer and kind, with deducted areas taken away. Each total is also given in the other system (ft^2 for m^2).")
             .ro().with(schema(json!({"doc":doc()}), &["doc"])),
+        t("measure_reshape", "Move the corners of a measured area", "Give a saved area or volume, by page and index as measure_list numbers them, new corners (every one, in order), and with cutouts new corners for what is cut out of it (every cut-out, in order; without cutouts they stay as they are, and measure_cutout_remove takes one away). Its value is worked out again; its scale, layer, description, depth and look stay. Refused, changing nothing, when there are too few points or they lie on one line, sides would cross, cutouts doesn't have one outline for each cut-out, the shape would be off the page, or cut-outs would be larger than the area, run past its edge or into each other. Undoable.")
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1},"points":measure_points(),"cutouts":{"type":"array","items":measure_points()}}), &["doc","page","index","points"])),
         t("measure_cutout", "Cut parts out of a measured area", "Take parts such as columns and cores out of a saved area or volume, given by page and index as measure_list numbers them. Each cut-out is a simple polygon in the same coordinates as the area; it is added to those already there, and its value becomes what is left. Where cut-outs overlap or run past the edge, nothing is taken away twice. Undoable.")
             .cmd("measure.cutout").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1},"cutouts":{"type":"array","minItems":1,"items":measure_points()}}), &["doc","page","index","cutouts"])),
         t("measure_cutout_remove", "Put back what was cut out", "Remove one cut-out of a saved area or volume by its number (from 1, in the order measure_list gives them), or all of them without one. Undoable.")
@@ -1105,7 +1107,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro().cmd("measure.suggest_scales").with(schema(json!({"doc":doc(),"pages":pages("to read (default: all)")}), &["doc"])),
         t("measure_scale_apply", "Set the scales of several pages", "Set each listed page to a drawing scale of 1:ratio in metres, all in one undo step. A page that already has a scale, on the whole of it or a part, is refused unless replace is true, and then nothing is set. Existing measurements keep their values unless rescale is true.")
             .with(schema(json!({"doc":doc(),"scales":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"ratio":{"type":"number","exclusiveMinimum":0,"description":"The N of 1:N, such as 100."}},"required":["page","ratio"],"additionalProperties":false}},"replace":{"type":"boolean","description":"Also set pages that already have a scale."},"rescale":{"type":"boolean","description":"Recalculate the measurements on these pages with the new scale."}}), &["doc","scales"])),
-        t("measure_snap", "Snap a measurement vertex", "Snap a point to vector paths, endpoints, midpoints or intersections. Coordinates and tolerance are in display points. Bounded extraction reports truncated geometry.")
+        t("measure_snap", "Snap a measurement vertex", "Snap a point to vector paths, endpoints, midpoints or intersections; what is on a layer that is switched off (layer_set) is ignored. Coordinates and tolerance are in display points. Bounded extraction reports truncated geometry.")
             .ro().cmd("measure.snap").with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"tolerance":{"type":"number","minimum":0,"maximum":10000},"endpoints":{"type":"boolean"},"midpoints":{"type":"boolean"},"intersections":{"type":"boolean"},"paths":{"type":"boolean"}}), &["doc","page","at"])),
         t("measure_export", "Export measurements as CSV", "Atomically write saved measurement values, labels, authors and scale ratios as spreadsheet-safe CSV. Returns how many unsupported measurements were left out.")
             .cmd("measure.export").with(schema(json!({"doc":doc(),"out":path_arg(),"totals":{"type":"boolean","description":"Write the totals by layer instead of each measurement."}}), &["doc","out"])),
@@ -2133,7 +2135,21 @@ pub fn tools() -> Vec<ToolDef> {
     ]
 }
 
+/// Tools that are built and tested but not offered yet: in no list, and unknown to a call unless
+/// [`crate::Automation::with_unreleased_tools`] asks for them.
+pub fn unreleased_tools() -> Vec<ToolDef> {
+    vec![
+        t("measure_room", "Measure a room from one point", "Find the room round a point of a drawing made of lines: the outline follows the inside faces of the walls, with openings up to `gap` closed straight across. Only reports it (points, area, the closed shapes inside such as columns, the openings closed, and the doubtful parts) unless add is true, which adds it as an undoable area. Needs a scale on the page. Fails, adding nothing, when the room is open, the point is on a wall or outside, there are too many lines, or the page is a scan. `parts` are strips, blocks and bays along the walls that the lines don't tell for floor under furniture or for wall, numbered, each with its area and whether it is counted as floor: say which are which and call again with leave_out or count_in. `doubts` lists, in words to pass on, how else the outline may be wrong (a wide opening run through, single lines taken for walls and so on). `check` lists the stretches of the outline, as pairs of points, that follow no wall and close no doorway. Not every mistake can be told from the lines, so have someone look at the outline before its area is relied on; measure_reshape corrects its corners.")
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"at":point(),"gap":{"type":"number","minimum":0,"description":"The widest opening closed, in the scale's unit (default: 1.2 m). At most 20 m."},"single_lines":{"type":"boolean","description":"Take single lines for walls from the start. By default they are only when nothing else closes the room."},"leave_out":{"type":"array","items":{"type":"integer","minimum":1},"description":"The parts, by number, not to count as floor."},"count_in":{"type":"array","items":{"type":"integer","minimum":1},"description":"The parts, by number, to count as floor."},"cut_out":{"type":"boolean","description":"Take the closed shapes inside, such as columns, off the area (default false)."},"add":{"type":"boolean","description":"Add the area to the page (default false: only report it)."},"deduct":deduct(),"label":{"type":"string","maxLength":512},"author":{"type":"string","maxLength":512},"layer":layer_name(),"color":color(),"width":{"type":"number","minimum":0.1,"maximum":100}}), &["doc","page","at"])),
+    ]
+}
+
 static TOOLS: std::sync::LazyLock<Vec<ToolDef>> = std::sync::LazyLock::new(tools);
+static UNRELEASED: std::sync::LazyLock<Vec<ToolDef>> = std::sync::LazyLock::new(unreleased_tools);
+
+pub(crate) fn find_unreleased(name: &str) -> Option<&'static ToolDef> {
+    UNRELEASED.iter().find(|t| t.name == name)
+}
 
 pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
     TOOLS.iter().find(|t| t.name == name)

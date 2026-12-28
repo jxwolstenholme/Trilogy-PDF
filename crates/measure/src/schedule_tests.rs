@@ -124,6 +124,81 @@ fn details_stay_with_an_area_that_is_moved_resized_or_cut() {
 }
 
 #[test]
+fn a_dragged_corner_changes_the_schedule_and_keeps_what_the_area_is_for() {
+    let mut d = doc(1, "");
+    scaled(&mut d, 0, 0.1, "m");
+    let at = area(&mut d, 0, block(100.0, 100.0, 100.0, 100.0), "First", "Retail", Some(Basis::Nia));
+    cutouts::set_cutouts(&mut d, 0, at.1, &[block(120.0, 120.0, 20.0, 20.0)], &Meta::default()).unwrap();
+    // One corner 100 points further out: half of 10 m x 10 m more, less the 2 m x 2 m riser.
+    let wider = [[100.0, 100.0], [300.0, 100.0], [200.0, 200.0], [100.0, 200.0]];
+    reshape::set_outline(&mut d, 0, at.1, &wider, None, &Meta::default()).unwrap();
+    let s = of(&reopened(&d));
+    let row = &s.rows[0];
+    near(row.m2.unwrap(), 146.0);
+    assert_eq!((row.floor.as_str(), row.usage.as_str(), row.basis, row.cutouts), ("First", "Retail", Some(Basis::Nia), 1));
+    sum(s.overall.nia, 1, 146.0);
+    assert!(!row.outdated);
+}
+
+#[test]
+fn a_corner_dragged_into_another_scale_or_off_the_page_leaves_the_area_its_own() {
+    // Left of 306 a point is 0.1 m, right of it 0.5 m; each area starts on the left.
+    let corners = [[280.0, 100.0], [180.0, 100.0], [180.0, 200.0], [280.0, 200.0]];
+    let over = [[280.0, 100.0], [400.0, 100.0], [400.0, 200.0], [280.0, 200.0]];
+    for (what, was, to, want) in [
+        // 220 along the bottom and 100 along the top, 100 high.
+        ("into the other scale", corners, [400.0, 100.0], 160.0),
+        // 250 high at one side and 100 at the other, 120 wide: the corner that comes next is in the other scale.
+        ("off the page", over, [280.0, -50.0], 210.0),
+    ] {
+        let mut d = doc(1, "");
+        for (x0, x1, per_point) in [(0.0, 306.0, 0.1), (306.0, 612.0, 0.5)] {
+            set_scale(&mut d, 0, [x0, 0.0, x1, 792.0], "Part", &Scale::new(per_point, "m", 2).unwrap()).unwrap();
+        }
+        let at = area(&mut d, 0, was.to_vec(), "First", "", Some(Basis::Gia));
+        let mut points = was.to_vec();
+        points[0] = to;
+        reshape::set_outline(&mut d, 0, at.1, &points, None, &Meta::default()).unwrap();
+        let mut d = reopened(&d);
+        let drawn = list(&d).measurements[0].clone();
+        near(drawn.reading.value, want);
+        let row = of(&d).rows[0].clone();
+        assert!((row.m2.unwrap() - want).abs() < 1e-6 && !row.outdated, "{what}: drawn {want}, scheduled {:?}", row.m2);
+        assert_eq!(rescale(&mut d, None, &Meta::default()).unwrap(), 0, "{what}: nothing to recalculate");
+        // The next corner dragged is still the one that is pointed at.
+        let mut points = drawn.points.clone();
+        points[1][1] += 10.0;
+        reshape::set_outline(&mut d, 0, at.1, &points, None, &Meta::default()).unwrap();
+        assert_eq!(list(&d).measurements[0].points, points);
+    }
+}
+
+#[test]
+fn an_area_added_with_the_scale_of_another_corner_is_scheduled_by_it() {
+    // As a room is, whose scale is the one where it was clicked: here on the left, while its outline starts on the right.
+    let mut d = doc(1, "");
+    for (x0, x1, per_point) in [(0.0, 306.0, 0.1), (306.0, 612.0, 0.5)] {
+        set_scale(&mut d, 0, [x0, 0.0, x1, 792.0], "Part", &Scale::new(per_point, "m", 2).unwrap()).unwrap();
+    }
+    let scale = scale_at(&d, 0, [250.0, 150.0]).unwrap();
+    let points = vec![[320.0, 100.0], [320.0, 200.0], [220.0, 200.0], [220.0, 100.0]];
+    let new = NewMeasurement {
+        page: 0,
+        kind: Kind::Area,
+        points,
+        scale,
+        style: Style::default(),
+        label: String::new(),
+        author: "T".into(),
+        extras: Extras::default(),
+    };
+    add(&mut d, &new, &Meta::default()).unwrap();
+    let row = of(&d).rows[0].clone();
+    near(row.m2.unwrap(), 100.0);
+    assert!(!row.outdated);
+}
+
+#[test]
 fn pages_in_different_scales_and_units_add_up_by_hand() {
     let mut d = doc(4, "");
     scaled(&mut d, 0, 0.1, "m");

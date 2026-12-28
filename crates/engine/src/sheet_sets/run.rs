@@ -9,7 +9,7 @@ use super::check::{self, Side, Verdict};
 use super::likeness::{self, Signature};
 use super::number::{rejoin, trust_style, wants_rules};
 use super::{Clues, Doubt, Frame, NumberSource, Pairing, PairingRow, RowFlag, Settled, SheetNumber, Word, read_number};
-use crate::measure::snap::Limits;
+use crate::measure::snap::{Limits, geometry_with_limits};
 use crate::overlay::{OverlayOptions, Placement, Revisions, Sheet as Drawn};
 use crate::{DocId, Document, EditError, Rgb, Session, guard};
 
@@ -194,7 +194,9 @@ fn rules(doc: &Document, page: usize) -> Vec<[f64; 4]> {
     let limits = Limits { segments: 1_000_000, targets: 3_000_000, bytes: 64 << 20 };
     let place = |x: f64, y: f64| doc.measurement_to_view(page, [x, y]);
     let (Ok(o), Ok(x), Ok(y)) = (place(0.0, 0.0), place(1000.0, 0.0), place(0.0, 1000.0)) else { return Vec::new() };
-    let Some(drawn) = doc.measurement_paths_within(page, limits).ok().filter(|g| !g.truncated) else { return Vec::new() };
+    // Of every layer, as the text that is read with them is.
+    let read = doc.editor.as_ref().and_then(|e| geometry_with_limits(&e.cos, page, limits).ok());
+    let Some(drawn) = read.filter(|g| !g.truncated) else { return Vec::new() };
     let view = |[a, b]: [f64; 2]| {
         [0, 1].map(|i: usize| {
             let of = |p: &[f64; 2]| p.get(i).copied().unwrap_or_default();

@@ -57,7 +57,8 @@ impl Automation {
         if !args.is_object() {
             return Err(ToolError::InvalidArgs("arguments must be a JSON object".into()));
         }
-        let def = tools::find(name).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
+        let unreleased = || tools::find_unreleased(name).filter(|_| self.unreleased);
+        let def = tools::find(name).or_else(unreleased).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
         tools::check_args(def, args)?;
         let a = Args(args);
         let out = match name {
@@ -872,12 +873,14 @@ impl Automation {
             "measure_distance" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Distance)?,
             "measure_perimeter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Perimeter)?,
             "measure_area" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Area)?,
+            "measure_room" => self.measurement_room(&a)?,
             "measure_angle" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Angle)?,
             "measure_radius" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Radius)?,
             "measure_diameter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Diameter)?,
             "measure_count" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Count)?,
             "measure_volume" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Volume)?,
             "measure_totals" => self.measurement_totals(&a)?,
+            "measure_reshape" => self.measurement_reshape(&a)?,
             "measure_cutout" => self.measurement_cutout(&a)?,
             "measure_cutout_remove" => self.measurement_cutout_remove(&a)?,
             "measure_rescale" => self.measurement_rescale(&a)?,

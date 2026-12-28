@@ -46,6 +46,7 @@ pub(crate) struct CommentsTool<'a> {
     map: PageMap<'a>,
     done: &'a mut bool,
     pressed: &'a mut bool,
+    stays: Option<&'a mut Option<&'static str>>,
     quick: QuickTool,
     prefs: Option<&'a CommentPrefs>,
     allowed: bool,
@@ -74,6 +75,7 @@ impl<'a> CommentsTool<'a> {
             map,
             done,
             pressed,
+            stays: None,
             quick: QuickTool::Select,
             prefs: None,
             allowed: false,
@@ -103,6 +105,28 @@ impl<'a> CommentsTool<'a> {
             (bridge::id_of(page, index), f64::from(ratio))
         });
         self
+    }
+
+    /// Where the reason a pressed comment can't be moved is kept until the press ends (`CommentView::stays`).
+    pub(crate) fn saying_why(mut self, stays: &'a mut Option<&'static str>) -> Self {
+        self.stays = Some(stays);
+        self
+    }
+
+    /// Why nothing that is selected can be moved: `None` when something can.
+    fn unmovable(&self) -> Option<&'static str> {
+        let selected = |a: &&Marked| self.annotate.selected.contains(&a.id);
+        if self.annotate.tool != AnnotationTool::Select || self.annotate.annotations.iter().filter(selected).any(|a| !a.locked) {
+            return None;
+        }
+        let first = self.annotate.annotations.iter().find(selected)?;
+        Some(if !self.allowed {
+            "The document's security settings don't allow this change"
+        } else if bridge::is_measured(self.map.info, first.id) {
+            "It can't be moved or reshaped: the measurement is locked"
+        } else {
+            "It can't be moved or reshaped: the comment is locked"
+        })
     }
 
     fn annotations(&self, page: usize) -> Vec<Marked> {
@@ -276,6 +300,10 @@ impl CanvasTool for CommentsTool<'_> {
         }
         let action = self.annotate.press(pointer, cx);
         *self.pressed = action != ToolAction::Ignored;
+        let why = (action == ToolAction::Claimed).then(|| self.unmovable()).flatten();
+        if let Some(stays) = self.stays.as_deref_mut() {
+            *stays = why;
+        }
         // A press on no comment passes through to the tool beneath (`EmptyPress::PassThrough`): it leaves the comments
         // selected only while Shift or Cmd adds to the selection. A press that began off the pages is no page's and
         // leaves them selected.
@@ -299,6 +327,9 @@ impl CanvasTool for CommentsTool<'_> {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.annotating() {
             self.annotate.drag(pointer, cx);
+            if let (Some(why), Some(notice)) = (self.stays.as_deref_mut().and_then(Option::take), self.notice.as_deref_mut()) {
+                *notice = Some(why);
+            }
         } else if let Some(beneath) = self.beneath.as_mut() {
             beneath.drag(pointer, cx);
         }

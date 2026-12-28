@@ -12,6 +12,8 @@ mod extras;
 pub mod groups;
 pub mod length;
 pub mod number_format;
+pub mod reshape;
+pub mod rooms;
 pub mod schedule;
 pub mod snap;
 pub use extras::{COUNT_DOT, Extras, Total, rescale, totals, totals_csv};
@@ -591,7 +593,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         Kind::Perimeter => {
             Shape::PolyLine { vertices: new.points.clone(), start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
-        Kind::Area | Kind::Volume => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        Kind::Area | Kind::Volume => {
+            Shape::Polygon { vertices: reshape::starting_under(doc, new.page, new.points.clone(), &new.scale)?, cloud: false }
+        }
         // A dot at each point: an ink stroke of one point draws one the width of the line.
         Kind::Count => Shape::Ink { strokes: new.points.iter().map(|p| vec![*p]).collect() },
         Kind::Angle => {
@@ -938,11 +942,17 @@ pub fn scale_for_or(doc: &Document, page_index: usize, points: &[Point], per_poi
     let at = scale_point(doc, &p, points).ok_or_else(|| invalid("a measurement needs points"))?;
     scale_on(doc, &p, at, per_point, unit)
 }
+/// How far off its edge a point still counts as on the page.
+const EDGE: f64 = 0.01;
+/// Whether `at` is on the page as it is shown.
+fn on_page(doc: &Document, p: &pdfcraft_model::Page, at: Point) -> bool {
+    let shown = p.crop(doc);
+    within(&[shown[0] - EDGE, shown[1] - EDGE, shown[2] + EDGE, shown[3] + EDGE], at)
+}
 /// Where the scale of a measurement with corners `points` is looked up: the first corner on the page
 /// as it is shown. An outline can hang over its edge, where no scale is set; with every corner over
 /// it, the place on the page nearest to one of them.
 fn scale_point(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Option<Point> {
-    const EDGE: f64 = 0.01;
     let shown = p.crop(doc);
     // Just inside the edge: a scale set over the whole page can end a rounding error short of it.
     let onto = |v: f64, low: f64, high: f64| {
@@ -950,8 +960,7 @@ fn scale_point(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Op
         v.max(low + inset).min(high - inset)
     };
     let nearest = |at: &Point| [onto(at[0], shown[0], shown[2]), onto(at[1], shown[1], shown[3])];
-    let page = [shown[0] - EDGE, shown[1] - EDGE, shown[2] + EDGE, shown[3] + EDGE];
-    if let Some(at) = points.iter().find(|at| within(&page, **at)) {
+    if let Some(at) = points.iter().find(|at| on_page(doc, p, **at)) {
         return Some(nearest(at));
     }
     points.iter().map(|at| (distance(*at, nearest(at)), nearest(at))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
@@ -1109,6 +1118,8 @@ pub fn csv(measurements: &[Measurement]) -> String {
 
 #[cfg(test)]
 mod extras_tests;
+#[cfg(test)]
+mod reshape_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]

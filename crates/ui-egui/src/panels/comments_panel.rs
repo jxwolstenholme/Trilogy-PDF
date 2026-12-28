@@ -503,6 +503,8 @@ mod tests {
             fill_sign: false,
             no_rotate: false,
             points: Vec::new(),
+            cutouts: Vec::new(),
+            layer: None,
             text_box: None,
             popup: None,
         }
