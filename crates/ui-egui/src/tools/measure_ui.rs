@@ -31,7 +31,7 @@ pub enum Tool {
     Distance,
     Perimeter,
     Area,
-    /// An area whose outline is found from a click inside the room ([`room`]).
+    /// An area whose outline is found from a click inside the room ([`room`]); not offered yet.
     Room,
     /// An area given by two opposite corners.
     Rectangle,
@@ -49,15 +49,14 @@ pub enum Tool {
     Align,
 }
 impl Tool {
-    /// Every tool, in the order the panel shows them.
-    pub const ALL: [Self; 13] = [
+    /// Every tool that is offered, in the order the panel shows them.
+    pub const ALL: [Self; 12] = [
         Self::Distance,
         Self::Perimeter,
         Self::Area,
         Self::Rectangle,
         Self::Cutout,
         Self::CutoutShape,
-        Self::Room,
         Self::Volume,
         Self::Count,
         Self::Angle,

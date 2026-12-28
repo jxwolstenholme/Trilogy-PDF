@@ -5,7 +5,7 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::Edit;
 use pdfcraft_engine::measure::{Kind, Measurement, Scale};
 use pdfcraft_testkit::Pdf;
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+use pdfcraft_ui_egui::{MeasureTool, PdfCraftApp, QuickTool};
 
 const PAGE: [f32; 2] = [400.0, 300.0];
 
@@ -29,7 +29,9 @@ pub(crate) fn sheet(content: &str) -> Vec<u8> {
 
 fn harness(pdf: Vec<u8>, scaled: bool) -> Harness<'static, PdfCraftApp> {
     let mut h = opened(pdf, scaled);
-    assert!(h.execute("measure.room"));
+    // The tool isn't offered yet: the panel is opened with another, and this one put in its place.
+    assert!(h.execute("measure.area"));
+    h.state_mut().quick_tool = QuickTool::Measure(MeasureTool::Room);
     h.run_steps(4);
     h
 }
@@ -286,4 +288,14 @@ fn an_area_is_put_right_by_dragging_its_corners() {
     assert!(h.execute("edit.undo"));
     h.run_steps(4);
     assert_eq!(saved(&h), before, "a step each");
+}
+
+#[test]
+fn the_tool_is_not_offered_yet() {
+    let mut h = opened(plan(true), true);
+    assert!(h.execute("measure.area"));
+    h.run_steps(4);
+    assert!(shows(&h, "Cut out rectangle") && !shows(&h, "Room area"));
+    assert!(!h.execute("measure.room"));
+    assert!(h.state_mut().set_option(&egui::Context::default(), "quick", "measure-room").is_err());
 }

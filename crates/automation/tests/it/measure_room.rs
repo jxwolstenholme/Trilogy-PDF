@@ -44,7 +44,7 @@ pub(crate) fn workdir(name: &str) -> PathBuf {
     dir
 }
 fn open(dir: &Path) -> (Automation, u64) {
-    let mut a = Automation::new().with_root(dir).unwrap();
+    let mut a = Automation::new().with_unreleased_tools().with_root(dir).unwrap();
     let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].as_u64().unwrap();
     (a, doc)
 }
@@ -324,4 +324,13 @@ fn an_edge_of_the_outline_with_nothing_to_go_by_is_pointed_out() {
     // On the line, in the coordinates the point was given in.
     assert!(!check.is_empty() && check.iter().all(|e| e.as_array().unwrap().iter().all(|p| (p[1].as_f64().unwrap() - 130.0).abs() < 0.3)), "{room}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_tool_is_not_offered_yet() {
+    let args = json!({"doc":1,"page":1,"at":[1, 1]});
+    let refused = Automation::new().call("measure_room", &args).expect_err("not offered");
+    assert!(matches!(refused, pdfcraft_automation::ToolError::UnknownTool(_)), "{refused}");
+    assert!(pdfcraft_automation::tools().iter().all(|t| t.name != "measure_room" && !t.description.contains("measure_room")));
+    assert!(pdfcraft_engine::commands::command("measure.room").is_none());
 }

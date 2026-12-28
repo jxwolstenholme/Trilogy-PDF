@@ -57,7 +57,8 @@ impl Automation {
         if !args.is_object() {
             return Err(ToolError::InvalidArgs("arguments must be a JSON object".into()));
         }
-        let def = tools::find(name).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
+        let unreleased = || tools::find_unreleased(name).filter(|_| self.unreleased);
+        let def = tools::find(name).or_else(unreleased).ok_or_else(|| ToolError::UnknownTool(name.into()))?;
         tools::check_args(def, args)?;
         let a = Args(args);
         let out = match name {

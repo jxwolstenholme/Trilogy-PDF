@@ -53,7 +53,6 @@ Choose a tool, then click on the drawing.
 | Distance | two clicks |
 | Perimeter | click along a route; Enter or a double click finishes |
 | Area | click each corner; click the first one again, or press Enter, to finish |
-| Room area | click inside a room, check the outline, click in it again to add it |
 | Rectangle | click two opposite corners |
 | Cut out rectangle | click two opposite corners of each column or core inside an area |
 | Cut out shape | click round each part; click the first corner or press Enter to finish it |
@@ -62,48 +61,6 @@ Choose a tool, then click on the drawing.
 | Angle, Radius, Diameter | follow the hint in the panel |
 
 Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Lines on a layer that is switched off are ignored. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
-
-### Measure a room with one click
-
-On a drawing exported from CAD, set the scale, choose **Room area** and click inside a room. The outline follows the inside faces of the walls. Nothing is added yet: check it, then click in it again, press Enter or choose **Add room area**. Click somewhere else to try another room; Escape or **Discard outline** drops it. Once added it is an ordinary area, and you can drag its corners: see **Correct an area** below.
-
-- **Widest opening to close**: doors and other openings up to this width are closed with a straight line, shown in green. It starts at 1.2 m; raise it for double doors.
-- **Take off columns and closed shapes**: takes closed shapes standing free in the room off the area. A square table looks just like a column on a drawing, so check what is marked. A column against a wall is one of the shaded parts below.
-- **Single lines are walls**: by default a line with no second line beside it, such as a grid or dimension line, isn't taken for a wall unless nothing else closes the room, or it carries on from a wall, as round a chimney breast. Tick this if the outline runs through a wall that is drawn as one line.
-
-If the room is open, or you click on a wall, on a column or outside the building, the panel says so and nothing is added. A scan has no lines to follow. Where a sheet is too crowded to be sure, or has more than 300,000 lines round the room, the tool stops and says so: use **Area** there.
-
-#### Shaded parts: floor or wall?
-
-On a drawing a wall and a cupboard can be the same two lines. Where something beside the walls could be either, it is shaded and numbered, with its size: **1. Counted as floor: 1.80 m²** or **2. Left out: 0.19 m²**. Click a shaded part to switch it, or use its tick box in the panel (Tab to it, then Space; while the pointer is over the page Space moves the page instead, so rest it on the panel). The outline and the area change at once; nothing is added until you say so.
-
-- **Counted as floor to begin with**: things that stand in the room, such as a sofa, kitchen units, a wardrobe, a bath or a bed. Leave out any that is really a duct, a pier or a chimney breast.
-- **Left out to begin with**: thin layers along a wall (a skirting, a lining, a radiator), the end of a wall that comes out into the room, something square and plain against a wall, as a column is, and a recess filled flush with the wall. Count in any that is furniture.
-
-Some parts are not in doubt for you but are on paper, so most furnished rooms show a few. If they are furniture, there is nothing to do.
-
-#### When the panel says the area may be wrong
-
-Where the area could be out by more than the parts explain, the panel says **This area may be wrong** and why:
-
-- **Check this edge**: part of the outline follows no wall and closes no doorway. That part is marked with a thick line and the words **Check this edge**. If it cuts something off or takes too much in, switch a shaded part or drag the corners once the area is added.
-- **Lines inside the outline could be walls**: a partition drawn as one line, or a core with rooms of its own standing in the room.
-- **Two lines close together across the room were taken for a wall**: they may be pipes, a screen or the front of a row of cubicles.
-- **Something that stands on its own was taken for a wall**: a short partition with a door at each end, or a screen.
-- **The outline runs on through a wide opening**: often double doors. Raise **Widest opening to close** if the room ends there.
-- **Single lines were taken for walls**: nothing else closed the room.
-- **Small enough to be a cupboard, a shaft or a piece of furniture**: check that you clicked where you meant to.
-
-**Always compare the outline with the drawing before you use the figure.** The tool shows the doubts it can find, but it can't find all of them: no warning and no shaded part doesn't mean that the area is right. Look most carefully where:
-
-- there are double doors or other openings wider than the widest one closed;
-- partitions are drawn thin, as one line, or as two lines very close together;
-- pipes, trays or ducts run across the room, as in a plant room;
-- the room is a bathroom, a WC or an en suite: its fittings are drawn in many ways, and one of them can be taken for wall with nothing said, so check that the outline runs behind every one;
-- walls are thicker than 0.7 m, or a bay or a wide opening has no wall ends facing each other;
-- a view on the sheet is cut off along a slanted or curved edge: lines just past such an edge may be followed though you can't see them. Those cut off along straight upright edges are left out.
-
-Lines on layers that are switched off are ignored. If you switch layers on or off, click in the room again.
 
 ### Correct an area
 
@@ -269,4 +226,4 @@ A copy whose security settings forbid copying text or pages can still be merged,
 
 ## From the command line
 
-`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_room`, `measure_volume`, `measure_reshape`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `measure_details`, `measure_schedule`, `measure_schedule_export`, `layer_assign`, `doc_overlay`, `doc_overlay_sets` and `comments_merge`. For stamps: `comment_add` with `stamp_group` "trilogy", `stamp_words`, `stamp_set_save`, `stamp_set_list` and `stamp_set_place`. See [the tool reference](../crates/automation/README.md).
+`pdfcraft-cli` has the same features as tools: `measure_scale`, `measure_scale_suggest`, `measure_scale_apply`, `measure_distance`, `measure_area`, `measure_volume`, `measure_reshape`, `measure_cutout`, `measure_cutout_remove`, `measure_count`, `measure_totals`, `measure_rescale`, `measure_export`, `measure_details`, `measure_schedule`, `measure_schedule_export`, `layer_assign`, `doc_overlay`, `doc_overlay_sets` and `comments_merge`. For stamps: `comment_add` with `stamp_group` "trilogy", `stamp_words`, `stamp_set_save`, `stamp_set_list` and `stamp_set_place`. See [the tool reference](../crates/automation/README.md).

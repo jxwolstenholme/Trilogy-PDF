@@ -1,5 +1,7 @@
 # Measure a room with one click
 
+**Status:** built and tested, but not offered yet: it still misses fittings in some bathrooms without saying so.
+
 **Why:** clicking every corner of every room is slow.
 
 1. Choose **Room area** and click inside a room on a drawing exported from CAD. The outline follows the inside face of the walls and becomes an ordinary area measurement on the current layer, in one undo step.

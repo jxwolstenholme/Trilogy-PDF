@@ -59,7 +59,7 @@ use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, Reque
 use serde_json::{Value, json};
 
 pub use pdfcraft_render::Pixels;
-pub use tools::{ToolDef, tools};
+pub use tools::{ToolDef, tools, unreleased_tools};
 
 use text_cache::TextCache;
 
@@ -117,6 +117,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// Whether calls reach [`unreleased_tools`].
+    unreleased: bool,
 }
 
 impl Default for Automation {
@@ -140,6 +142,7 @@ impl Automation {
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            unreleased: false,
         }
     }
 
@@ -164,6 +167,12 @@ impl Automation {
     /// Use a fixed clock for saves (deterministic output in tests).
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.session = std::mem::take(&mut self.session).with_clock(clock);
+        self
+    }
+
+    /// Let calls reach the tools that aren't offered yet ([`unreleased_tools`]), for their tests. They stay out of every list.
+    pub fn with_unreleased_tools(mut self) -> Self {
+        self.unreleased = true;
         self
     }
 
