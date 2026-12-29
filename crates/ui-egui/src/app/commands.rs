@@ -68,6 +68,9 @@ impl PdfCraftApp {
         }
         self.left = LeftPanel::Tool(id);
         self.reveal_tools();
+        if id == "tables" {
+            crate::workflows::table_panel::arm(self);
+        }
         if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
             if id == "organize" {
                 view.open_organize();

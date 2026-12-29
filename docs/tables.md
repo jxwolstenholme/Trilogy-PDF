@@ -1,8 +1,23 @@
-# Tables to Excel
+# Tables to Excel, CSV or the clipboard
 
-Rent schedules, tenancy schedules and cost plans in a PDF can be saved as an Excel file, with the figures as numbers you can add up.
+Rent schedules, tenancy schedules and cost plans in a PDF can be copied, or saved as an Excel or CSV file, with the figures as numbers you can add up.
 
-1. Open the PDF and choose **File › Export › Export tables to Excel…**, or **Export a PDF › Tables to Excel (.xlsx)**.
+## Take one table
+
+1. Open the PDF and choose **Extract tables** in the list of tools at the side.
+2. Drag a box over the table, from one corner to the other. The table shows in the panel at once.
+3. Check it against the page, then choose one of these, in the panel or under the box:
+   - **Copy table** (or Ctrl+C), then paste it into Excel, Word or an email;
+   - **Save as Excel…**;
+   - **Save as CSV…**, for other programs.
+
+Drag again to take another table: the new box takes the place of the old one. If two columns share a cell, open **Correct the columns** in the panel and move the lines ([more on this](#when-a-table-isnt-found-or-isnt-right)). Choose another tool, or go back to the list of tools, when you are done.
+
+A CSV file has amounts as digits alone (1250000 for £1,250,000), and dates as the page writes them. Excel drops the leading zeros of codes such as 007 when it opens a CSV file, so use **Save as Excel…** or **Copy table** for those.
+
+## Take every table in the document
+
+1. Open the PDF and choose **File › Export › Export tables to Excel…**, **Export a PDF › Tables to Excel (.xlsx)**, or **Find all tables in the document…** in the Extract tables panel.
 2. Choose the pages to look on. The app lists each table it finds, with its page and size.
 3. Look at the preview against the page. Untick any table you don't want.
 4. Choose **Export…** and say where to save the file.
@@ -62,4 +77,4 @@ A file whose owner does not allow copying can't be exported.
 
 ## From the command line
 
-`pdfcraft-cli` has the tools `doc_tables`, which lists the tables with their cells, and `doc_export_tables`, which writes the Excel file. Both take boxes and the places where columns part, and give the same warnings. See [the tool reference](../crates/automation/README.md#tables-to-excel).
+`pdfcraft-cli` has the tools `doc_tables`, which lists the tables with their cells, and `doc_export_tables`, which writes the Excel file, or one table as CSV. Both take boxes and the places where columns part, and give the same warnings. See [the tool reference](../crates/automation/README.md#tables-to-excel-or-csv).

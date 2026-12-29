@@ -358,6 +358,7 @@ impl PdfCraftApp {
             || spec.needs == commands::Needs::Undo && self.page_typing_unapplied()
             || spec.needs == commands::Needs::Redo && self.open_box_can_redo())
             && (spec.id != "edit.copy"
+                || self.copies_table()
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
                     // Selected text, or a picked picture, which Copy takes in its original format.
                     !v.organize
@@ -968,6 +969,7 @@ impl PdfCraftApp {
             }
             "export.docx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Docx),
             "export.xlsx" => crate::workflows::tables_ui::open(self, ctx),
+            command if command.starts_with("tables.") => crate::workflows::table_panel::command(self, ctx, command),
             "export.pptx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Pptx),
             "export.html" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Html),
             "export.rtf" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Rtf),

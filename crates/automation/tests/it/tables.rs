@@ -106,7 +106,9 @@ fn nothing_is_written_when_there_is_nothing_to_write() {
         other => panic!("a page without text: {other:?}"),
     }
     for args in [
-        json!({ "doc": 1, "path": "none.csv" }),
+        json!({ "doc": 1, "path": "none.ods" }),
+        json!({ "doc": 1, "path": "none.csv", "join": false }),
+        json!({ "doc": 1, "path": "none.csv", "tables": [1], "dates": "uk" }),
         json!({ "doc": 1, "path": "none.xlsx", "tables": [9] }),
         json!({ "doc": 1, "path": "none.xlsx", "tables": [] }),
         json!({ "doc": 1, "path": "none.xlsx", "pages": [1], "boxes": [{ "page": 1, "rect": [0, 0, 9, 9] }] }),
@@ -261,4 +263,13 @@ fn words_left_out_and_headings_said_again_are_warned_of() {
     ];
     let listed = warned("cut", &sheet(&cut), "left out of it");
     assert_eq!(listed["tables"][0]["word_lines_left_out"], 1, "{listed}");
+}
+
+#[test]
+fn one_table_is_written_as_csv() {
+    let (mut a, dir) = opened("csv");
+    call(&mut a, "doc_export_tables", json!({ "doc": 1, "path": "plan.csv" }));
+    let text = std::fs::read_to_string(dir.join("plan.csv")).unwrap();
+    let rows: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
+    assert_eq!((rows.len(), rows[2], rows[3]), (6, "Piling,002,340500.5", "Credit,003,-3400"));
 }

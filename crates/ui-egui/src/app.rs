@@ -555,6 +555,7 @@ impl PdfCraftApp {
             export_draft: Default::default(),
             export_status: None,
             tables: Default::default(),
+            table_panel: Default::default(),
             signature: None,
             initials: None,
             sign_graphic: sign_ui::SignGraphic::Name,

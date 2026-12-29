@@ -20,7 +20,7 @@ use egui::Color32;
 use super::edit::{actions_menu, edit_panel, stamp_palette};
 use super::{Availability, LeftPanel, PdfCraftApp, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
 
-const COLLAPSED_TOOLS: usize = 17;
+const COLLAPSED_TOOLS: usize = 18;
 
 /// The pin part of a tool row.
 const PIN: TrailingPart = TrailingPart::new(0);
@@ -207,6 +207,10 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
+        return;
+    }
+    if g.id == "tables" {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::workflows::table_panel::panel(app, ui));
         return;
     }
     // Add a stamp: the palette.

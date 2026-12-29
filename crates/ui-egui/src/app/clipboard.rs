@@ -104,7 +104,12 @@ impl PdfCraftApp {
     /// Writes `text` to the clipboard; says why when it can't. Silent when automation's input is
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
-        match self.clipboard.write_text(text) {
+        self.put_flavors(&[Flavor::text(text)])
+    }
+
+    /// As [`Self::put_text`], for a copy in several forms, the best first.
+    pub(crate) fn put_flavors(&mut self, flavors: &[Flavor]) -> bool {
+        match self.clipboard.write(flavors) {
             Ok(_) => true,
             Err(e) => {
                 if let Some(t) = e.text() {
@@ -157,6 +162,11 @@ impl PdfCraftApp {
         self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
     }
 
+    /// Whether Copy takes the table in the box of Extract tables: its tool is up, and the table is read.
+    pub(crate) fn copies_table(&self) -> bool {
+        self.quick_tool == QuickTool::TableBox && crate::workflows::table_panel::ready(self)
+    }
+
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
     /// Edit a PDF, those; with no text selected, the selected comments with their replies; else
     /// the text; else the selected image.
@@ -170,6 +180,10 @@ impl PdfCraftApp {
             // A whole-document text copy still running would put its older text over the names.
             self.cancel_text_copies();
             return self.put_text(&names);
+        }
+        if self.copies_table() {
+            crate::workflows::table_panel::command(self, ctx, "tables.copy");
+            return true;
         }
         // Objects selected together in Edit a PDF take the copy.
         if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {

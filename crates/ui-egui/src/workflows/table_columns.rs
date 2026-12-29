@@ -4,7 +4,7 @@
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::style::TypeRole;
@@ -17,6 +17,8 @@ use crate::i18n::fmt;
 const TALLEST: f32 = 220.0;
 /// The most a point on the page is drawn as.
 const LARGEST: f32 = 1.5;
+/// Under this width the buttons stand one under the other.
+const NARROW: f32 = 480.0;
 /// How close a line comes to another, or to the edge of the box, in points on the page.
 const LEAST: f64 = 1.0;
 
@@ -48,7 +50,7 @@ pub(super) fn show(ui: &mut Ui, n: usize, rect: [f64; 4], picture: &Picture, par
     if let Some(moved) = paint(ui, n, rect, picture, &parts) {
         change = Some(Change::Set(moved));
     }
-    Row::new().show(ui, |ui, _| {
+    let mut buttons = |ui: &mut Ui| {
         let add = fmt(tl!("Add a column line to box {n}"), &[("n", &n.to_string())]);
         if clicked(&Button::new(add).show(ui)) {
             change = widest(rect, picture.sideways, &parts).map(|at| {
@@ -62,7 +64,13 @@ pub(super) fn show(ui: &mut Ui, n: usize, rect: [f64; 4], picture: &Picture, par
         if clicked(&Button::new(back).enabled(own).show(ui)) {
             change = Some(Change::Found);
         }
-    });
+    };
+    // Side by side their names would be cut short in a sidebar.
+    if ui.available_width() < NARROW {
+        Stack::new().show(ui, |ui, _| buttons(ui));
+    } else {
+        Row::new().show(ui, |ui, _| buttons(ui));
+    }
     change
 }
 
