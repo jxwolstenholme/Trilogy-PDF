@@ -7,7 +7,7 @@ use craft::host::{Picked, ScriptedFiles};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use pdfcraft_engine::measure::details::Change;
+use pdfcraft_engine::measure::details::{Basis, Change};
 use pdfcraft_engine::measure::schedule::Schedule;
 use pdfcraft_engine::measure::{Extras, Kind, NewMeasurement, Scale};
 use pdfcraft_engine::{DocId, Edit, Session, Style};
@@ -405,7 +405,7 @@ fn the_window_warns_and_follows_the_file_in_front() {
     assert_eq!(h.state().active_ids().unwrap().1, id);
     assert!(h.query_all_by_label_contains("1,076.39").count() > 0);
     assert_eq!(h.query_all_by_label_contains("1 area has no scale").count(), 0);
-    assert!(panel(&h).get_by_role_and_label(Role::TextInput, "Name").accesskit_node().is_disabled(), "no area to give details to");
+    assert!(panel(&h).query_by_role_and_label(Role::TextInput, "Name").is_none(), "no row is open for editing");
     // With no file left there is nothing to show.
     h.state_mut().close_tab(1);
     h.state_mut().close_tab(0);
@@ -498,47 +498,77 @@ fn the_whole_of_a_cut_text_shows_beside_the_figures_not_over_them() {
     }
 }
 
+/// Clicks the text in the column of `header` on the row of the figure `figure`.
+fn click_cell(h: &mut Harness<'static, PdfCraftApp>, figure: &str, header: &str) {
+    let all = painted(h);
+    // The Measure panel has labels of the same names, to the left of the table.
+    let row = all.iter().filter(|(t, _)| t == figure).map(|(_, r)| r.center().y).next().expect("the row");
+    let column = all.iter().filter(|(t, r)| t == header && panel(h).rect().contains(r.center())).map(|(_, r)| r.left()).next().expect("the column");
+    click(h, egui::pos2(column + 12.0, row), egui::Modifiers::NONE);
+    h.run_steps(2);
+}
+
 #[test]
 fn an_area_is_named_in_its_row_and_picked_on_the_drawing() {
     let (mut h, id) = harness(Arc::new(ScriptedFiles::new()), &[100.0, 80.0]);
     assert!(h.execute("measure.schedule"));
     h.run_steps(4);
-    let second = h.query_all_by_label_contains("861.11").next().unwrap().rect().center().y;
-    let at = painted(&h).into_iter().find(|(t, r)| t == "Unnamed area" && (r.center().y - second).abs() < 6.0).expect("its row").1.center();
-    crate::support::input::double_click(&mut h, at);
-    h.event(egui::Event::Text("Suite 2".into()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
     let names = |h: &Harness<'static, PdfCraftApp>| schedule(h, id).rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+    let typed = |h: &mut Harness<'static, PdfCraftApp>, text: &str, end: egui::Key| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(end);
+        h.run_steps(4);
+    };
+    // One click and the name is typed.
+    click_cell(&mut h, "861.11", "Name");
+    typed(&mut h, "Suite 2", egui::Key::Enter);
     assert_eq!(names(&h), ["", "Suite 2"]);
     assert_eq!(h.state().views[0].session.comments.selection(), [(0, 1)]);
-    // F2 on the row, and Escape keeps the name.
+    // Enter gave the keyboard back to the rows: F2 goes to the name, and Escape keeps it.
     h.key_press(egui::Key::F2);
     h.run_steps(3);
-    h.event(egui::Event::Text("Other".into()));
-    h.run_steps(2);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
+    typed(&mut h, "Other", egui::Key::Escape);
     assert_eq!(names(&h), ["", "Suite 2"]);
-    // A name can be taken away again.
-    h.key_press(egui::Key::F2);
-    h.run_steps(3);
+    // A click on another row's name saves what was typed for this one.
+    click_cell(&mut h, "861.11", "Name");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.key_press(egui::Key::Backspace);
+    h.event(egui::Event::Text("Suite 3".into()));
+    h.run_steps(2);
+    click_cell(&mut h, "1,076.39", "Name");
+    typed(&mut h, "Suite 1", egui::Key::Enter);
+    assert_eq!(names(&h), ["Suite 1", "Suite 3"]);
+    assert!(h.execute("edit.undo"));
+    assert_eq!(names(&h), ["", "Suite 3"]);
+}
+
+#[test]
+fn floor_use_and_basis_are_edited_in_the_row() {
+    let (mut h, id) = harness(Arc::new(ScriptedFiles::new()), &[100.0, 80.0]);
+    assert!(h.execute("measure.schedule"));
+    h.state_mut().set_left_open(false);
+    h.run_steps(4);
+    // A click on the floor goes to the floor, and Tab on to the use.
+    click_cell(&mut h, "861.11", "Floor");
+    h.event(egui::Event::Text("Ground".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    h.event(egui::Event::Text("Office".into()));
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
-    assert_eq!(names(&h), ["", ""]);
-    assert!(h.execute("edit.undo"));
-    assert_eq!(names(&h), ["", "Suite 2"]);
-    // The total rows have no name to give.
-    let total = name_at(&h, "Totals by basis");
-    crate::support::input::double_click(&mut h, total);
-    h.event(egui::Event::Text("X".into()));
-    h.key_press(egui::Key::Enter);
+    let row = |h: &Harness<'static, PdfCraftApp>, at: usize| {
+        let row = schedule(h, id).rows.into_iter().nth(at).unwrap();
+        (row.floor, row.usage, row.basis)
+    };
+    assert_eq!(row(&h, 1), ("Ground".into(), "Office".into(), None));
+    h.get_by_role_and_label(Role::ComboBox, "Basis").click();
     h.run_steps(4);
-    assert_eq!(names(&h), ["", "Suite 2"]);
+    h.get_by_label("NIA (net internal)").click();
+    h.run_steps(4);
+    assert_eq!(row(&h, 1), ("Ground".into(), "Office".into(), Some(Basis::Nia)));
+    assert_eq!(row(&h, 0), (String::new(), String::new(), None), "the other area is as it was");
 }
 
 #[test]
@@ -548,6 +578,9 @@ fn details_are_edited_in_the_schedule_for_the_areas_picked_on_the_drawing() {
     h.state_mut().set_left_open(false);
     h.run_steps(4);
     select(&mut h, &[(0, 0), (0, 2)]);
+    let details = h.query_all_by_label("Details of the 2 areas picked").next().unwrap().rect().center();
+    click(&mut h, details, egui::Modifiers::NONE);
+    h.run_steps(4);
     fill(&mut h, Role::ComboBox, "Floor", "Ground");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
