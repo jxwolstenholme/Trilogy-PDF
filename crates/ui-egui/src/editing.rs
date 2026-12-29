@@ -716,6 +716,7 @@ impl PdfCraftApp {
             Some(crate::canvas::ViewAction::Split) => self.open_split(ctx, false),
             // Split before the selected pages: the dialog opens over the selection scope.
             Some(crate::canvas::ViewAction::SplitBeforeSelected) => self.open_split(ctx, true),
+            Some(crate::canvas::ViewAction::OverlayPages) => crate::overlay_ui::open_dialog(self, None),
             Some(crate::canvas::ViewAction::CopyPages { cut }) => self.copy_pages(ctx, cut),
             Some(crate::canvas::ViewAction::PastePages) => self.paste_pages(ctx),
             Some(crate::canvas::ViewAction::EnhanceCamera) => self.enhance_camera(ctx, i),

@@ -136,6 +136,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         row("replace", "Replace", Some(Act::View(ViewAction::ReplacePages)), editable, false, true),
         row("scissors", "Split", Some(Act::View(ViewAction::Split)), editable, false, false),
         row("hash", "Bates numbering", Some(Act::Command("edit.bates")), true, false, false),
+        row("layers", "Overlay pages", Some(Act::Command("doc.overlay")), true, false, false),
         row("square-dashed-mouse-pointer", "Set page boxes", Some(Act::Command("page.boxes")), true, false, true),
         row("crop", "Crop pages", Some(Act::Command("page.crop")), true, false, false),
         row("maximize", "Scale pages", Some(Act::Command("page.scale")), true, false, false),

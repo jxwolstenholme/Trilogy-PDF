@@ -569,7 +569,7 @@ impl PdfCraftApp {
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
             "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
-            "doc.overlay" => crate::overlay_ui::open_dialog(self, ctx),
+            "doc.overlay" => crate::overlay_ui::open_dialog(self, None),
             "doc.overlay_sets" => crate::sets_ui::open(self),
             "standards.pdfa" => self.open_pdfa(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),

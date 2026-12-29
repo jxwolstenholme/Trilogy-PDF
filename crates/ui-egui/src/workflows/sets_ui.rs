@@ -71,7 +71,7 @@ impl Source {
 }
 
 /// A list of `entries` with its label in view; what was picked.
-fn labelled<T: Value + 'static>(ui: &mut Ui, label: &'static str, value: Bind<'_, T>, entries: &[Entry<T>], enabled: bool) -> Option<T> {
+pub(super) fn labelled<T: Value + 'static>(ui: &mut Ui, label: &'static str, value: Bind<'_, T>, entries: &[Entry<T>], enabled: bool) -> Option<T> {
     let mut value = Some(value);
     let field = Field::new(label).show(ui, |ui, _| Select::new(label, value.take()?, entries).enabled(enabled).show(ui).value().cloned());
     field.inner.flatten()

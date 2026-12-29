@@ -146,14 +146,20 @@ To share them, choose **Save stamp set…** and send the file to your team. They
 
 Placed stamps are ordinary PDF stamps, so they show and print in other PDF programs.
 
-## Overlay two drawings
+## Overlay two pages
 
-1. Open both PDFs, then choose **Compare files › Overlay drawings**.
-2. Pick the old and the new drawing.
-3. Choose how they line up: by the sheet edges, from the top left corner at the size drawn, or by two points you click on each drawing. Use two points, such as grid crossings, when the sheets were plotted differently.
-4. Choose **Overlay**.
+Lay any two pages on each other to see what changed. They can be in two PDFs or in the same one.
 
-The result is a new PDF. Lines on both drawings turn dark; what stays in the old drawing's colour was removed, and what stays in the new one's was added. Each drawing is a layer you can hide. The originals are not changed.
+1. Open the PDF, or both. Then start in the way that suits you:
+   - Right-click the page and choose **Overlay with another page…**.
+   - Select two thumbnails in the Pages panel, right-click one and choose **Overlay pages…**.
+   - Choose **Compare files › Overlay pages**.
+2. Check the old and the new page. The preview shows the two on each other and changes as you pick. **Swap old and new** turns them round.
+3. With two PDFs, choose **Every page, in order** to overlay whole files, page 1 on page 1 and so on.
+4. Choose how they line up: by the sheet edges, from the top left corner at the size drawn, or by two points you click on each drawing. Use two points, such as grid crossings, when the sheets were plotted differently: you click them after choosing **Overlay**.
+5. Choose **Overlay**.
+
+The result is a new PDF. Lines on both pages turn dark; what stays in the old page's colour was removed, and what stays in the new one's was added. Each page is a layer you can hide. Comments, markups and measurements are not copied to the overlay. The originals are not changed.
 
 ## Compare two drawing sets
 

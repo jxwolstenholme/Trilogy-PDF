@@ -266,7 +266,13 @@ impl Session {
         let sizes: Vec<(f64, f64, Dict, Vec<u8>)> =
             pairs.iter().filter_map(|(x, y)| x.as_ref().or(y.as_ref())).map(|s| (s.size.0, s.size.1, Dict::new(), Vec::new())).collect();
         let mut out = pdfcraft_create::from_contents(&sizes).map_err(|e| EditError::Invalid(e.to_string()))?;
-        let revisions = Revisions::add(&mut out, &a_doc.name, &b_doc.name)?;
+        // Two pages of one file: the file's name alone would call both layers the same.
+        let named = |name: &str, page: Option<usize>| match page.filter(|_| old == new) {
+            Some(page) => format!("page {} of {name}", page.saturating_add(1)),
+            None => name.to_owned(),
+        };
+        let only = if let [pair] = options.pages[..] { Some(pair) } else { None };
+        let revisions = Revisions::add(&mut out, &named(&a_doc.name, only.map(|p| p.0)), &named(&b_doc.name, only.map(|p| p.1)))?;
         let refs = pdfcraft_annot::page_refs(&out)?;
         for (page, (x, y)) in refs.iter().zip(&pairs) {
             revisions.draw(&mut out, x.as_ref(), y.as_ref(), options)?.put_on(&mut out, *page)?;

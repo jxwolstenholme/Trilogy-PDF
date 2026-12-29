@@ -10,7 +10,7 @@
 - **Measuring**: length, route, area, rectangle, volume, count, angle, radius and diameter, with openings deducted from areas and totals by layer. Export to CSV.
 - **Scale**: pick a common scale, type any scale (such as `1:75`), or calibrate from two points whose real distance you know. Set it for one page, every page or part of a sheet.
 - **Layers**: each kind of markup or measurement can sit on its own named layer, stored in the PDF, so other PDF programs that support layers can show and hide it too.
-- **Overlay drawings**: lay one revision over another in two colours, lined up by the sheet edges, at true size, or by two points you click on each.
+- **Overlay pages**: lay any two pages on each other in two colours, from two files or the same one, with a live preview, lined up by the sheet edges, at true size, or by two points you click on each.
 - **Everything else**: read, search, organize, combine, split, compare text, fill and sign forms, edit, redact, protect and print.
 
 Files stay on your computer: there is no account and no telemetry.

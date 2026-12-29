@@ -243,7 +243,7 @@ fn two_revisions_overlay_from_the_dialog() {
     let mut h = harness(&["rev-a.pdf", "rev-b.pdf"]);
     assert!(h.execute("doc.overlay"));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Overlay Drawings");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Overlay Pages");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Overlay").click();
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 3);
@@ -253,12 +253,69 @@ fn two_revisions_overlay_from_the_dialog() {
     assert_eq!(crate::support::right(h.state()), Some(RightPanel::Layers));
 }
 
+/// One file of three pages with the second and third selected, and the dialog open over it.
+fn two_pages_of_one_file() -> Harness<'static, PdfCraftApp> {
+    let mut h = harness_with(vec![("set.pdf", Session::new().create_blank(600.0, 800.0, 3).expect("pages").to_vec())]);
+    h.state_mut().views[0].select_pages(&[1, 2]);
+    assert!(h.execute("doc.overlay"));
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn two_selected_pages_of_one_file_overlay() {
+    let mut h = two_pages_of_one_file();
+    assert!(h.query_by_label("Only these two pages").is_none(), "one file has no pairs of pages to go through");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Overlay").click();
+    h.run_steps(4);
+    let id = h.state().active_ids().unwrap().1;
+    let info = &h.state().session.get(id).unwrap().info;
+    assert_eq!(info.pages.len(), 1, "only the pages chosen");
+    let layers: Vec<&str> = info.layers.iter().map(|l| l.name.as_str()).collect();
+    assert!(layers.iter().any(|l| l.contains("Old: page 2")) && layers.iter().any(|l| l.contains("New: page 3")), "{layers:?}");
+}
+
+#[test]
+fn a_page_is_not_overlaid_on_itself() {
+    let mut h = harness_with(vec![("one.pdf", Session::new().create_blank(600.0, 800.0, 1).expect("a page").to_vec())]);
+    assert!(h.execute("doc.overlay"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Overlay").click();
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 1);
+}
+
+#[test]
+fn two_pages_of_one_file_line_up_by_points() {
+    let mut h = two_pages_of_one_file();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Line up by:").click();
+    h.run_steps(2);
+    h.get_by_label("Two points I click on each drawing").click_accesskit();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Overlay").click();
+    h.run_steps(6);
+    for page in [2, 1] {
+        assert_eq!(h.state().views[0].current(), page, "the new page is asked for first, then the old one");
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        for at in [egui::vec2(0.3, 0.2), egui::vec2(0.6, 0.4)] {
+            let p = r.lerp_inside(at);
+            h.hover_at(p);
+            h.run_steps(1);
+            h.drag_at(p);
+            h.drop_at(p);
+            h.run_steps(2);
+        }
+        h.run_steps(6);
+    }
+    assert_eq!(h.state().views.len(), 2, "and the overlay opens");
+}
+
 #[test]
 fn drawings_line_up_by_two_points_clicked_on_each() {
     let mut h = harness(&["rev-a.pdf", "rev-b.pdf"]);
     assert!(h.execute("doc.overlay"));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Line up by").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Line up by:").click();
     h.run_steps(2);
     h.get_by_label("Two points I click on each drawing").click_accesskit();
     h.run_steps(2);

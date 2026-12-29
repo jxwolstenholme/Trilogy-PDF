@@ -9731,8 +9731,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["doc.overlay"]
 tools = ["doc_overlay"]
-evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_into_a_new_layered_document", "crates/ui-egui/tests/it/drawings.rs::two_revisions_overlay_from_the_dialog", "crates/ui-egui/tests/it/drawings.rs::drawings_line_up_by_two_points_clicked_on_each"]
-notes = "Two revisions tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
+evidence = ["crates/automation/tests/it/automation.rs::two_revisions_overlay_into_a_new_layered_document", "crates/ui-egui/tests/it/drawings.rs::two_revisions_overlay_from_the_dialog", "crates/ui-egui/tests/it/drawings.rs::two_selected_pages_of_one_file_overlay", "crates/ui-egui/tests/it/drawings.rs::two_pages_of_one_file_line_up_by_points", "crates/ui-egui/tests/it/drawings.rs::drawings_line_up_by_two_points_clicked_on_each"]
+notes = "Any two pages, of one file or two, or two whole files page by page, tinted and drawn over each other in a new document, one layer each, lined up by sheet edges, at true size or by two points."
 
 [[feature]]
 id = "misc.overlay-sets"
