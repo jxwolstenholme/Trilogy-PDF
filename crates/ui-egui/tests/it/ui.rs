@@ -232,6 +232,7 @@ pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
         RightPanel::Search,
         RightPanel::Compare,
         RightPanel::Properties,
+        RightPanel::AreaSchedule,
     ]
     .into_iter()
     .find(|panel| format!("{panel:?}") == open)

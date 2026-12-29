@@ -56,6 +56,8 @@ pub enum RightPanel {
     Compare,
     /// Properties of the selected object.
     Properties,
+    /// The measured areas, what they are for and what they add up to; floats until it is docked.
+    AreaSchedule,
 }
 
 /// Quick-action bar tools (the vertical floating strip).

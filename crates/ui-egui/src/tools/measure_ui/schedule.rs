@@ -1,25 +1,27 @@
-//! What measured areas are for, in the Measure panel, and the area schedule window with its exports.
+//! What measured areas are for, in the Measure panel, and the area schedule: a panel that floats or docks, with the
+//! areas' details to edit in place and its exports.
 
 use std::sync::Arc;
 
-use super::{MeasureView, panel::PanelRows, whole_text::WholeText};
+use super::{MeasureView, refresh_listing, whole_text::WholeText};
+use crate::panels::right::PanelResult;
 use crate::{PdfCraftApp, i18n};
-use craft::behavior::{ColumnKey, ColumnWidth, Selection};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, GesturePhase, IconId, ItemSource, Selection};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::tooltip::DELAY;
 use craft::ui::contract::{
-    Bind, ColumnSpec, EditResponse, Entry, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, ShownRow, Sizing,
+    Bind, CollectionEvent, ColumnSpec, EditResponse, Entry, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
+    ShownRow, Sizing,
 };
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
 use craft::ui::pickers::{ComboBox, Select};
-use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::primitives::IconSpec;
+use craft::ui::sections::Section;
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
 use pdfcraft_engine::measure::details::{Basis, Change};
@@ -125,43 +127,70 @@ impl Draft {
 #[derive(Default)]
 pub(super) struct Asked {
     pub edit: Option<Edit>,
-    /// Open the schedule window.
+    /// Open the schedule.
     pub open: bool,
 }
 
 /// The name, floor, use and basis of the selected areas, and the way to the schedule. A field is saved on Enter or when
 /// it is left. `queued`: an edit still waits to be made.
 pub(super) fn details_section(ui: &mut egui::Ui, state: &mut MeasureView, selected: &[(usize, usize)], editable: bool, queued: bool) -> Asked {
-    let mut asked = Asked::default();
-    let Some((generation, Ok(listing))) = state.listing.as_ref() else { return asked };
+    let Some((generation, Ok(listing))) = state.listing.as_ref() else { return Asked::default() };
     let areas: Vec<&Measurement> = listing.measurements.iter().filter(|m| m.reading.kind == Kind::Area).collect();
-    let chosen: Vec<&Measurement> = areas.iter().copied().filter(|m| selected.contains(&(m.page, m.index))).collect();
-    let draft = &mut state.details;
-    let same = draft.areas.len() == chosen.len() && chosen.iter().zip(&draft.areas).all(|(m, at)| (m.page, m.index) == *at);
-    if !same || draft.generation != *generation {
-        // Typed for the areas that were selected until now: saved for them, unless the file has changed under them.
-        if !same && draft.generation == *generation {
-            asked.edit = draft.take();
+    let mut edit = follow_areas(&mut state.details, &areas, *generation, selected, queued);
+    match state.details.areas.len() {
+        0 => {
+            Notice::new(Tone::Neutral, tl!("Select one or more measured areas to give them a name, floor, use and basis.")).show(ui);
         }
-        *draft = Draft::of(&chosen, *generation);
+        n => {
+            if n > 1 {
+                let said = i18n::fmt(tl!("{n} areas selected. A change is made to all of them."), &[("n", &n.to_string())]);
+                Notice::new(Tone::Neutral, said).show(ui);
+            }
+            edit = edit.or_else(|| fields(ui, &mut state.details, &areas, editable));
+        }
+    }
+    Asked { edit, open: Button::new(tl!("Area schedule…")).show(ui).clicked() }
+}
+
+/// The least width of a column of details fields: with room for more columns than one, they stand side by side.
+const FIELD_WIDTH: f32 = 150.0;
+
+/// Makes `draft` that of the areas `selected` of `areas`, which are of the file at `generation`. An edit comes back when
+/// something was still typed for the areas selected until now.
+fn follow_areas(draft: &mut Draft, areas: &[&Measurement], generation: u64, selected: &[(usize, usize)], queued: bool) -> Option<Edit> {
+    let chosen: Vec<&Measurement> = areas.iter().copied().filter(|m| selected.contains(&(m.page, m.index))).collect();
+    let same = draft.areas.len() == chosen.len() && chosen.iter().zip(&draft.areas).all(|(m, at)| (m.page, m.index) == *at);
+    let mut edit = None;
+    if !same || draft.generation != generation {
+        // Typed for the areas that were selected until now: saved for them, unless the file has changed under them.
+        if !same && draft.generation == generation {
+            edit = draft.take();
+        }
+        *draft = Draft::of(&chosen, generation);
     } else if !queued {
         // Still the file it was, with nothing left to do: the change was refused.
         draft.refused();
     }
-    if chosen.is_empty() {
-        Notice::new(Tone::Neutral, tl!("Select one or more measured areas to give them a name, floor, use and basis.")).show(ui);
-    } else {
-        if chosen.len() > 1 {
-            let n = chosen.len().to_string();
-            Notice::new(Tone::Neutral, i18n::fmt(tl!("{n} areas selected. A change is made to all of them."), &[("n", &n)])).show(ui);
+    edit
+}
+
+/// The fields of the areas of `draft`, side by side where there is room. What was typed and finished comes back as an edit.
+fn fields(ui: &mut egui::Ui, draft: &mut Draft, areas: &[&Measurement], editable: bool) -> Option<Edit> {
+    // One column, two or four: never three and a field left over.
+    let across = match (ui.available_width() / FIELD_WIDTH) as usize {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        _ => 4,
+    };
+    let mut saved = false;
+    ui.columns(across, |cols| {
+        for (at, detail) in Detail::ALL.into_iter().enumerate() {
+            if let Some(ui) = cols.get_mut(at % across) {
+                saved |= field(ui, draft, areas, editable, detail);
+            }
         }
-        let saved = fields(ui, draft, &areas, editable);
-        if saved && asked.edit.is_none() {
-            asked.edit = draft.take();
-        }
-    }
-    asked.open = Button::new(tl!("Area schedule…")).show(ui).clicked();
-    asked
+    });
+    if saved { draft.take() } else { None }
 }
 
 /// Whether a field was left, entered or picked from its list this pass.
@@ -169,56 +198,83 @@ fn finished(edit: &EditResponse<String>) -> bool {
     edit.submitted || edit.text_lost_focus || edit.events.ended().is_some()
 }
 
-/// The fields themselves. True when one was finished this pass.
-fn fields(ui: &mut egui::Ui, draft: &mut Draft, areas: &[&Measurement], editable: bool) -> bool {
+/// A detail of an area, each with a field of its own.
+#[derive(Clone, Copy)]
+enum Detail {
+    Name,
+    Floor,
+    Use,
+    Basis,
+}
+
+impl Detail {
+    const ALL: [Self; 4] = [Self::Name, Self::Floor, Self::Use, Self::Basis];
+}
+
+/// The entries of a list of names: those the file's areas have by `of`, then the `usual` ones, each once.
+fn known(areas: &[&Measurement], of: fn(&Measurement) -> &str, usual: &[&str]) -> Vec<Entry<String>> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in areas.iter().map(|m| of(m)).chain(usual.iter().copied()) {
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name);
+        }
+    }
+    names.into_iter().map(|n| Entry::new(n.to_owned(), n.to_owned())).collect()
+}
+
+/// The field of `detail`. True when it was finished this pass.
+fn field(ui: &mut egui::Ui, draft: &mut Draft, areas: &[&Measurement], editable: bool, detail: Detail) -> bool {
     let target = (draft.areas.clone(), draft.generation);
     let hint = |several: bool| if several { tl!("Several values") } else { "" };
-    let mut saved = false;
-    Field::new(tl!("Name")).id_salt("area-name").show(ui, |ui, _| {
-        let out =
-            TextField::new(tl!("Name"), Bind::bound(&mut draft.shown.name)).placeholder(hint(draft.several[0])).enabled(editable).submits().show(ui);
-        saved |= finished(&out);
-    });
-    let known = |of: fn(&Measurement) -> &str, usual: &[&str]| -> Vec<Entry<String>> {
-        let mut names: Vec<&str> = Vec::new();
-        for name in areas.iter().map(|m| of(m)).chain(usual.iter().copied()) {
-            if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-                names.push(name);
-            }
-        }
-        names.into_iter().map(|n| Entry::new(n.to_owned(), n.to_owned())).collect()
-    };
-    let floors = known(|m| &m.details.floor, &[]);
-    let uses = known(|m| &m.details.usage, &USUAL_USES.map(|u| tl!(u)));
-    let mut combo = |ui: &mut egui::Ui, label: &'static str, salt: &str, value: &mut String, options: &[Entry<String>], several: bool| {
+    let combo = |ui: &mut egui::Ui, label: &'static str, salt: &str, value: &mut String, options: &[Entry<String>], several: bool| {
+        let mut saved = false;
         Field::new(label).id_salt(salt).show(ui, |ui, _| {
             let out =
                 ComboBox::new(label, Bind::bound(value), options).placeholder(hint(several)).edit_target((salt, &target)).enabled(editable).show(ui);
-            saved |= finished(&out.edit);
+            saved = finished(&out.edit);
         });
+        saved
     };
-    combo(ui, tl!("Floor"), "area-floor", &mut draft.shown.floor, &floors, draft.several[1]);
-    combo(ui, tl!("Use"), "area-use", &mut draft.shown.usage, &uses, draft.several[2]);
-    let mut bases = vec![
-        Entry::new(Pick::None, tl!("None")),
-        Entry::new(Pick::Of(Basis::Gia), tl!("GIA (gross internal)")),
-        Entry::new(Pick::Of(Basis::Nia), tl!("NIA (net internal)")),
-        Entry::new(Pick::Of(Basis::Gea), tl!("GEA (gross external)")),
-    ];
-    if draft.was.basis == Pick::Several {
-        bases.insert(0, Entry::new(Pick::Several, tl!("Several values")));
+    match detail {
+        Detail::Name => {
+            let mut saved = false;
+            Field::new(tl!("Name")).id_salt("area-name").show(ui, |ui, _| {
+                let name = TextField::new(tl!("Name"), Bind::bound(&mut draft.shown.name));
+                saved = finished(&name.placeholder(hint(draft.several[0])).enabled(editable).submits().show(ui));
+            });
+            saved
+        }
+        Detail::Floor => {
+            let floors = known(areas, |m| &m.details.floor, &[]);
+            combo(ui, tl!("Floor"), "area-floor", &mut draft.shown.floor, &floors, draft.several[1])
+        }
+        Detail::Use => {
+            let uses = known(areas, |m| &m.details.usage, &USUAL_USES.map(|u| tl!(u)));
+            combo(ui, tl!("Use"), "area-use", &mut draft.shown.usage, &uses, draft.several[2])
+        }
+        Detail::Basis => {
+            let mut bases = vec![
+                Entry::new(Pick::None, tl!("None")),
+                Entry::new(Pick::Of(Basis::Gia), tl!("GIA (gross internal)")),
+                Entry::new(Pick::Of(Basis::Nia), tl!("NIA (net internal)")),
+                Entry::new(Pick::Of(Basis::Gea), tl!("GEA (gross external)")),
+            ];
+            if draft.was.basis == Pick::Several {
+                bases.insert(0, Entry::new(Pick::Several, tl!("Several values")));
+            }
+            let before = draft.shown.basis;
+            Field::new(tl!("Basis")).id_salt("area-basis").show(ui, |ui, _| {
+                Select::new(tl!("Basis"), Bind::bound(&mut draft.shown.basis), &bases).enabled(editable).show(ui);
+            });
+            draft.shown.basis != before
+        }
     }
-    let before = draft.shown.basis;
-    Field::new(tl!("Basis")).id_salt("area-basis").show(ui, |ui, _| {
-        Select::new(tl!("Basis"), Bind::bound(&mut draft.shown.basis), &bases).enabled(editable).show(ui);
-    });
-    saved || draft.shown.basis != before
 }
 
-/// The columns of the schedule window, in the order of [`schedule::COLUMNS`].
+/// The keys of the schedule's columns, in the order of [`schedule::COLUMNS`].
 const KEYS: [ColumnKey; schedule::COLUMNS.len()] = [
     ColumnKey::new("page"),
-    ColumnKey::new("name"),
+    NAME,
     ColumnKey::new("floor"),
     ColumnKey::new("use"),
     ColumnKey::new("basis"),
@@ -228,21 +284,41 @@ const KEYS: [ColumnKey; schedule::COLUMNS.len()] = [
     ColumnKey::new("notes"),
 ];
 
+/// The column an area is renamed in.
+const NAME: ColumnKey = ColumnKey::new("name");
+
+/// The order the columns are shown in, as positions in [`KEYS`]: the name leads, as rows are renamed in place there.
+const WIDE: [usize; schedule::COLUMNS.len()] = [1, 2, 3, 4, 0, 5, 6, 7, 8];
+
+/// The order in a sidebar: the name and the figures are in view, the rest is a scroll sideways away.
+const NARROW: [usize; schedule::COLUMNS.len()] = [1, 5, 6, 7, 2, 3, 4, 0, 8];
+
 /// The narrowest the table gets before it scrolls sideways: its figures and some of each text.
 const LEAST_TABLE: u16 = 600;
+
+/// The table's width where it scrolls sideways.
+const NARROW_TABLE: u16 = 760;
+
+/// The width of the name where the table scrolls sideways, at least.
+const NARROW_NAME: f32 = 110.0;
+
+/// What the name leaves of a sidebar's width: the two figures beside it.
+const FIGURES: f32 = 210.0;
 
 /// The most of the table's width the page numbers take.
 const PAGE_SHARE: f32 = 0.08;
 
-/// The figures take the width they need; the texts share what is left, and are cut to it.
-fn columns() -> Vec<ColumnSpec> {
+/// The figures take the width they need; the texts share what is left, and are cut to it. `narrow`: the name's width where
+/// the table scrolls sideways.
+fn columns(order: &[usize], narrow: Option<f32>) -> Vec<ColumnSpec> {
     let names = [tl!("Page"), tl!("Name"), tl!("Floor"), tl!("Use"), tl!("Basis"), tl!("m²"), tl!("sq ft"), tl!("Net to gross"), tl!("Notes")];
-    KEYS.into_iter()
-        .zip(names)
-        .enumerate()
-        .map(|(at, (key, name))| {
+    let all: Vec<_> = KEYS.into_iter().zip(names).collect();
+    order
+        .iter()
+        .filter_map(|at| all.get(*at).cloned().map(|(key, name)| (*at, key, name)))
+        .map(|(at, key, name)| {
             let width = match at {
-                1 => ColumnWidth::fill(3.0),
+                1 => narrow.map_or(ColumnWidth::fill(3.0), ColumnWidth::Fixed),
                 8 => ColumnWidth::fill(2.0),
                 2 | 3 => ColumnWidth::fill(1.0),
                 _ => ColumnWidth::Content,
@@ -285,215 +361,329 @@ fn shown(cell: &Cell) -> String {
     }
 }
 
-/// The schedule window's id.
-fn window_id() -> DialogId {
-    dialog_id("area-schedule")
-}
-
-/// What the window's buttons ask of the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wanted {
-    Excel,
-    Csv,
-    Details,
-}
-
-/// The area schedule of the file in front, kept up to date while it is open.
-pub(crate) struct ScheduleDialog {
+/// The area schedule of the file in front, kept up to date while its panel shows.
+#[derive(Default)]
+pub(crate) struct AreaSchedule {
     /// The document and edit generation shown.
     of: Option<(DocId, u64)>,
     schedule: Arc<Schedule>,
     lines: Vec<schedule::Line>,
     error: Option<String>,
     selection: Selection<usize>,
-    wanted: Option<Wanted>,
+    /// What was selected on the drawing when the rows were last matched to it.
+    seen: Vec<(usize, usize)>,
+    details: Draft,
+    /// The frame in which the pointer was last over the table.
+    pointed: Option<u64>,
+    /// The table's focus id.
+    table: Option<egui::Id>,
 }
 
-impl ScheduleDialog {
-    /// The areas picked in the table, as (page, index); the totals below them are not areas.
+impl AreaSchedule {
+    /// Works the schedule out again when the file in front is another one or has changed. True when it was.
+    fn refresh(&mut self, id: DocId, doc: &pdfcraft_engine::Document) -> bool {
+        let now = Some((id, doc.edit_generation()));
+        if self.of == now {
+            return false;
+        }
+        if self.of.is_none_or(|(of, _)| of != id) {
+            self.details = Draft::default();
+        }
+        self.of = now;
+        match doc.area_schedule() {
+            Ok(schedule) => {
+                self.lines = schedule::table(&schedule);
+                self.schedule = Arc::new(schedule);
+                self.error = None;
+            }
+            Err(e) => {
+                (self.lines, self.schedule) = (Vec::new(), Arc::default());
+                self.error = Some(e);
+            }
+        }
+        true
+    }
+
+    /// The areas of the rows picked, as (page, index); the totals below them are not areas.
     fn picked(&self) -> Vec<(usize, usize)> {
         let mut at = self.selection.items.clone();
         at.sort_unstable();
         at.iter().filter_map(|i| self.schedule.rows.get(*i)).map(|r| (r.page, r.index)).collect()
     }
-}
 
-impl StackDialog for ScheduleDialog {
-    type Result = ();
-
-    fn id(&self) -> DialogId {
-        window_id()
+    /// Picks the rows of the areas `selected` on the drawing.
+    fn follow(&mut self, selected: Vec<(usize, usize)>) {
+        let rows = self.schedule.rows.iter().enumerate();
+        let items: Vec<usize> = rows.filter(|(_, r)| selected.contains(&(r.page, r.index))).map(|(i, _)| i).collect();
+        let keep = |at: Option<usize>| at.filter(|i| items.contains(i)).or(items.first().copied());
+        let (lead, anchor) = (keep(self.selection.lead), keep(self.selection.anchor));
+        self.selection = Selection::new(items, lead, anchor);
+        self.seen = selected;
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let picked = self.picked().len();
-        let empty = self.schedule.rows.is_empty();
-        let ScheduleDialog { schedule, lines, error, selection, wanted, .. } = self;
-        let mut unused = false;
-        let button = |label: &str, on: bool| FooterButton::new(label.to_owned(), DialogRole::Other).enabled(on);
-        let out = FormDialog::new(tl!("Area schedule").to_owned(), Bind::bound(&mut unused))
-            .buttons(FormButtons::Close)
-            .collection_body(true)
-            .extra_buttons([
-                button(tl!("Export to Excel…"), !empty),
-                button(tl!("Export to CSV…"), !empty),
-                button(tl!("Edit details of selected"), picked > 0),
-            ])
-            .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(1040.0, 700.0))))
-            .show(ui, |ui, _, _| {
-                if let Some(error) = error {
-                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
-                }
-                if empty {
-                    Notice::new(Tone::Info, tl!("No areas have been measured in this file yet.")).layout(NoticeLayout::Inline).show(ui);
-                }
-                for note in schedule::notes(schedule) {
-                    let tone = if note.aside { Tone::Neutral } else { Tone::Warn };
-                    Notice::new(tone, note_text(&note)).layout(NoticeLayout::Inline).show(ui);
-                }
-                if !empty {
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
-                        *selection = Selection::new((0..schedule.rows.len()).collect(), Some(0), Some(0));
-                    }
-                    let narrow = ui.available_width() < f32::from(LEAST_TABLE);
-                    if narrow {
-                        Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
-                            Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(LEAST_TABLE))).show(ui, |ui, _| table(ui, lines, selection));
-                        });
-                    } else {
-                        table(ui, lines, selection);
-                    }
-                }
-                true
-            });
-        // The first extra button is 2; a pass without a press asks for nothing.
-        *wanted = match out.picked {
-            Some(2) => Some(Wanted::Excel),
-            Some(3) => Some(Wanted::Csv),
-            Some(4) => Some(Wanted::Details),
-            _ => *wanted,
+    /// Every area listed, as (page, index).
+    pub(crate) fn areas(&self) -> Vec<(usize, usize)> {
+        self.schedule.rows.iter().map(|r| (r.page, r.index)).collect()
+    }
+
+    /// Whether the table has the keyboard.
+    pub(crate) fn focused(&self, ctx: &egui::Context) -> bool {
+        self.table.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    /// Whether the pointer rests on the table, whose rows have a card of their own for a cut text.
+    pub(crate) fn pointed_at(&self, frame: u64) -> bool {
+        self.pointed.is_some_and(|at| frame <= at.saturating_add(1))
+    }
+}
+
+/// The body of the schedule's panel: the notes, the details of the picked areas, then the table. Rows and areas are
+/// selected together, here and on the drawing.
+pub(crate) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+    let mut result = PanelResult::default();
+    let Some((index, id)) = app.active_ids() else { return result };
+    let Some(doc) = app.session.get(id) else { return result };
+    let Some(view) = app.views.get_mut(index) else { return result };
+    let state = &mut app.area_schedule;
+    let changed = state.refresh(id, doc);
+    let selected = view.session.comments.selection();
+    if changed || selected != state.seen {
+        state.follow(selected);
+    }
+    let editable = doc.allows_annotation();
+    refresh_listing(&mut view.session.measure, doc);
+
+    if let Some(error) = &state.error {
+        Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+    }
+    if state.schedule.rows.is_empty() {
+        Notice::new(Tone::Info, tl!("No areas have been measured in this file yet.")).layout(NoticeLayout::Inline).show(ui);
+    }
+    for note in schedule::notes(&state.schedule) {
+        let tone = if note.aside { Tone::Neutral } else { Tone::Warn };
+        Notice::new(tone, note_text(&note)).layout(NoticeLayout::Inline).show(ui);
+    }
+    if state.schedule.rows.is_empty() {
+        return result;
+    }
+    let picked = state.picked();
+    if let Some((generation, Ok(listing))) = view.session.measure.listing.as_ref() {
+        let areas: Vec<&Measurement> = listing.measurements.iter().filter(|m| m.reading.kind == Kind::Area).collect();
+        let draft = &mut state.details;
+        result.edit = follow_areas(draft, &areas, *generation, &picked, false);
+        // As high whatever is picked, so the rows stay under the pointer between the clicks of a double click.
+        let title = match picked.len() {
+            0 => tl!("Details: pick an area to edit").to_owned(),
+            1 => tl!("Details of the area picked").to_owned(),
+            n => i18n::fmt(tl!("Details of the {n} areas picked"), &[("n", &n.to_string())]),
         };
-        out.closed.map(|_| DialogResult::Cancel)
+        let editable = editable && !picked.is_empty();
+        let typed = Section::new(title).id_salt("area-details").show(ui, |ui, _| fields(ui, draft, &areas, editable)).inner.flatten();
+        result.edit = result.edit.take().or(typed);
+    }
+
+    let width = ui.available_width();
+    let narrow = (width < f32::from(LEAST_TABLE)).then(|| (width - FIGURES).max(NARROW_NAME));
+    let (rows, lines, selection) = (&state.schedule.rows, &state.lines, &mut state.selection);
+    let mut shown = Shown::default();
+    let place = ui.available_rect_before_wrap();
+    if let Some(name) = narrow {
+        let least = NARROW_TABLE.saturating_add((name - NARROW_NAME) as u16);
+        Stack::new().fill().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+            Stack::new()
+                .sizing(Sizing::RoleWidth(LeastWidth::Points(least)))
+                .show(ui, |ui, _| shown = table(ui, rows, lines, selection, editable, narrow));
+        });
+    } else {
+        shown = table(ui, rows, lines, selection, editable, None);
+    }
+    state.table = shown.table;
+    if ui.rect_contains_pointer(place) {
+        state.pointed = Some(ui.ctx().cumulative_frame_nr());
+    }
+    if let Some((at, name)) = shown.renamed
+        && let Some(row) = state.schedule.rows.get(at)
+        && row.name.trim() != name.trim()
+    {
+        let rename = Edit::SetAreaDetails { items: vec![(row.page, row.index)], change: Change { name: Some(name), ..Change::default() } };
+        // The rename field was opened by leaving another one: both are kept.
+        result.edit = Some(match result.edit.take() {
+            Some(details) => Edit::Batch { label: details.label().to_string(), edits: vec![details, rename] },
+            None => rename,
+        });
+    }
+    let now = state.picked();
+    if now != picked {
+        let lead = state.selection.lead.and_then(|i| state.schedule.rows.get(i)).map(|r| r.page);
+        view.session.comments.select_keys(&now);
+        state.seen = view.session.comments.selection();
+        if let Some(page) = lead.or(now.first().map(|(page, _)| *page))
+            && view.current() != page
+        {
+            view.go_to_page(page);
+        }
+        app.quick_tool = crate::QuickTool::Select;
+    }
+    result
+}
+
+/// The rows of the schedule: its areas, then the totals. Type-ahead and renaming go by the name.
+struct Rows<'a> {
+    areas: &'a [schedule::Row],
+    len: usize,
+}
+
+impl DisplayOrder<usize> for Rows<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.areas.get(at).map(|r| std::borrow::Cow::Borrowed(r.name.as_str()))
     }
 }
 
-/// The areas, then the totals, as the exports have them.
-fn table(ui: &mut egui::Ui, lines: &[schedule::Line], selection: &mut Selection<usize>) {
-    let out = Table::<usize>::new(tl!("Area schedule"), columns()).selection(Bind::bound(selection)).striped(true).show_items(
-        ui,
-        &PanelRows(lines.len()),
-        &mut |at, icx| {
+impl ItemSource<usize> for Rows<'_> {}
+
+/// What happened in the table this pass.
+#[derive(Default)]
+struct Shown {
+    /// A row and the name it was given.
+    renamed: Option<(usize, String)>,
+    /// The table's focus id.
+    table: Option<egui::Id>,
+}
+
+/// The areas, then the totals, as the exports have them. A double click on a name, or F2, renames the area.
+fn table(
+    ui: &mut egui::Ui,
+    areas: &[schedule::Row],
+    lines: &[schedule::Line],
+    selection: &mut Selection<usize>,
+    editable: bool,
+    narrow: Option<f32>,
+) -> Shown {
+    let order = if narrow.is_some() { &NARROW } else { &WIDE };
+    let rows = Rows { areas, len: lines.len() };
+    let out = Table::<usize>::new(tl!("Area schedule"), columns(order, narrow))
+        .selection(Bind::bound(selection))
+        .striped(true)
+        .rename(editable)
+        .rename_column(NAME)
+        .can_rename(|at: &usize| *at < areas.len())
+        .show_items(ui, &rows, &mut |at, icx| {
             let Some(line) = lines.get(*at) else { return ListRow::spacer() };
-            let mut cells = line.cells.iter().map(shown);
-            let row = ListRow::new(cells.next().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
+            let text = |column: usize| cell_text(line, column, *at < areas.len(), narrow.is_some());
+            let row = ListRow::new(text(1)).cells(icx.cells()).state(icx.row.clone());
             let row = if line.heading { row.section_heading() } else { row };
-            KEYS.into_iter().skip(1).zip(cells).fold(row, |row, (key, text)| row.cell(key, text))
-        },
-    );
-    whole_text(ui, lines, &out.shown);
+            KEYS.into_iter().enumerate().filter(|(at, _)| *at != 1).fold(row, |row, (at, key)| row.cell(key, text(at)))
+        });
+    let text = |at: usize, line: &schedule::Line, column: usize| cell_text(line, column, at < areas.len(), narrow.is_some());
+    whole_text(ui, lines, order, &out.shown, &text);
+    let mut said = Shown { table: Some(out.response.id), ..Shown::default() };
+    for event in out.events {
+        if let CollectionEvent::Rename(edit) = event
+            && matches!(edit.phase(), Some(GesturePhase::Commit) | None)
+            && let Some(rename) = edit.value()
+        {
+            said.renamed = Some((rename.key, rename.name.clone()));
+        }
+    }
+    said
+}
+
+/// The text of `line` in `column`. `area`: the line is an area, not a total. `narrow`: the texts after the name are out of
+/// view, so what a total is of stands in the name's place.
+fn cell_text(line: &schedule::Line, column: usize, area: bool, narrow: bool) -> String {
+    let text = |column: usize| line.cells.get(column).map(shown).unwrap_or_default();
+    let own = text(column);
+    if column != 1 || line.heading {
+        return own;
+    }
+    if area {
+        return if own.is_empty() { tl!("Unnamed area").to_owned() } else { own };
+    }
+    let of: Vec<String> = if narrow { [2, 3, 4].map(text).into_iter().filter(|t| !t.is_empty()).collect() } else { Vec::new() };
+    if of.is_empty() { own } else { of.join(", ") }
 }
 
 /// All of the text the pointer rests on when its column cuts it, over the columns of texts: the figures stay in view.
-fn whole_text(ui: &mut egui::Ui, lines: &[schedule::Line], rows: &[ShownRow<usize>]) {
+fn whole_text(
+    ui: &mut egui::Ui,
+    lines: &[schedule::Line],
+    order: &[usize],
+    rows: &[ShownRow<usize>],
+    shown: &dyn Fn(usize, &schedule::Line, usize) -> String,
+) {
     let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return };
     let Some(row) = rows.iter().find(|r| r.hovered) else { return };
     let Some(line) = lines.get(row.key) else { return };
-    let cell = |key: &ColumnKey| row.cells.iter().find(|(k, _)| k == key).map(|(_, rect)| *rect);
-    let keys = KEYS;
-    let [_, name, floor, usage, basis, m2, _, _, notes] = &keys;
-    let Some((column, room)) = keys.iter().enumerate().find_map(|(i, key)| cell(key).filter(|r| r.contains(at)).map(|r| (i, r))) else { return };
-    // Which columns it can cover: the texts before the figures, or the notes after them.
-    let key = keys.get(column);
-    let across = match key {
-        Some(key) if [name, floor, usage, basis].contains(&key) => cell(name).zip(cell(m2)).map(|(from, to)| (from.left(), to.left())),
-        Some(key) if key == notes => Some((room.left(), room.right())),
-        _ => None,
+    let cell = |column: usize| KEYS.get(column).and_then(|key| row.cells.iter().find(|(k, _)| k == key)).map(|(_, rect)| *rect);
+    let is_text = |column: &usize| matches!(column, 1..=4 | 8);
+    let Some((place, column, room)) = order.iter().enumerate().find_map(|(i, c)| cell(*c).filter(|r| r.contains(at)).map(|r| (i, *c, r))) else {
+        return;
     };
-    let (Some((left, right)), Some(text)) = (across, line.cells.get(column).map(shown)) else { return };
+    if !is_text(&column) {
+        return;
+    }
+    // It can cover the texts beside it, up to the figures on each side.
+    let (before, after) = order.split_at(place);
+    let first = before.iter().rev().take_while(|c| is_text(c)).last().copied().unwrap_or(column);
+    let last = after.iter().take_while(|c| is_text(c)).last().copied().unwrap_or(column);
+    let (Some(from), Some(to)) = (cell(first), cell(last)) else { return };
+    let text = shown(row.key, line, column);
     let left_to_rest = DELAY - f64::from(ui.input(|i| i.pointer.time_since_last_movement()));
     if left_to_rest > 0.0 {
         ui.ctx().request_repaint_after_secs(left_to_rest as f32);
         return;
     }
     let clip = ui.clip_rect();
-    let over = egui::Rect::from_x_y_ranges(left..=right, clip.y_range());
+    let over = egui::Rect::from_x_y_ranges(from.left()..=to.right(), clip.y_range());
     WholeText::new(&text).cell(room).over(over).at(at).strong(line.heading).show_at(ui, over);
 }
 
-/// Open the schedule of the file in front.
+/// The panel's pinned footer: the exports.
+pub(crate) fn footer(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let Some((_, id)) = app.active_ids() else { return };
+    // Before the body's first pass there is nothing of this file to export.
+    let ready = app.area_schedule.of.is_some_and(|(of, _)| of == id) && !app.area_schedule.schedule.rows.is_empty();
+    let excel = Button::new(tl!("Export to Excel…")).enabled(ready).show(ui).clicked();
+    let csv = Button::new(tl!("Export to CSV…")).enabled(ready).show(ui).clicked();
+    if !excel && !csv {
+        return;
+    }
+    let schedule = Arc::clone(&app.area_schedule.schedule);
+    if csv {
+        save(app, schedule::csv(&schedule).into_bytes(), "area schedule.csv", "CSV", "csv");
+        return;
+    }
+    let file = app.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
+    match pdfcraft_engine::area_schedule::workbook(&schedule, &file, &app.session.report_date()) {
+        Ok(bytes) => save(app, bytes, "area schedule.xlsx", "Excel", "xlsx"),
+        Err(e) => app.notify_error(e),
+    }
+}
+
+/// The button in the panel's header that docks it in the sidebar, or floats it when it is docked.
+pub(crate) fn header(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let docked = crate::side_panels::schedule_docked(app);
+    let (icon, label) = if docked { ("maximize_2", tl!("Undock from the sidebar")) } else { ("panel-right", tl!("Dock in the sidebar")) };
+    if IconButton::new(IconSpec::svg(IconId::new(icon))).label(label).show(ui).clicked() {
+        crate::side_panels::dock_schedule(app, !docked);
+    }
+}
+
+/// Open the schedule where it was last: floating the first time.
 pub(super) fn open(app: &mut PdfCraftApp) {
-    let dialog = ScheduleDialog { of: None, schedule: Arc::default(), lines: Vec::new(), error: None, selection: Selection::default(), wanted: None };
-    crate::dialogs::host::open(app, dialog);
-    refresh(app);
-}
-
-/// Works the schedule out again when the window is new or the file has changed. False when there is no window or no file.
-fn refresh(app: &mut PdfCraftApp) -> bool {
-    let doc = app.active_ids().and_then(|(_, id)| app.session.get(id).map(|d| (id, d)));
-    let Some(dialog) = app.dialogs.get_mut::<ScheduleDialog>() else { return false };
-    let Some((id, doc)) = doc else { return false };
-    let now = Some((id, doc.edit_generation()));
-    if dialog.of != now {
-        dialog.of = now;
-        dialog.selection = Selection::default();
-        match doc.area_schedule() {
-            Ok(schedule) => {
-                dialog.lines = schedule::table(&schedule);
-                dialog.schedule = Arc::new(schedule);
-                dialog.error = None;
-            }
-            Err(e) => {
-                (dialog.lines, dialog.schedule) = (Vec::new(), Arc::default());
-                dialog.error = Some(e);
-            }
-        }
-    }
-    true
-}
-
-/// Whether the window is open.
-pub(crate) fn is_open(app: &PdfCraftApp) -> bool {
-    app.dialogs.get::<ScheduleDialog>().is_some()
-}
-
-/// Once per frame while the window is open: keeps it up to date and does what its buttons ask.
-pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    let _ = app.dialogs.take_by_id::<ScheduleDialog>(window_id());
-    if app.dialogs.get::<ScheduleDialog>().is_none() {
-        return;
-    }
-    if !refresh(app) {
-        app.dialogs.cancel::<ScheduleDialog>(ctx);
-        return;
-    }
-    let file = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.name.clone()).unwrap_or_default();
-    let date = app.session.report_date();
-    let Some(dialog) = app.dialogs.get_mut::<ScheduleDialog>() else { return };
-    let (schedule, picked) = (dialog.schedule.clone(), dialog.picked());
-    match dialog.wanted.take() {
-        None => {}
-        Some(Wanted::Details) => {
-            app.dialogs.cancel::<ScheduleDialog>(ctx);
-            select(app, &picked);
-        }
-        Some(Wanted::Excel) => match pdfcraft_engine::area_schedule::workbook(&schedule, &file, &date) {
-            Ok(bytes) => save(app, bytes, "area schedule.xlsx", "Excel", "xlsx"),
-            Err(e) => app.notify_error(e),
-        },
-        Some(Wanted::Csv) => save(app, schedule::csv(&schedule).into_bytes(), "area schedule.csv", "CSV", "csv"),
-    }
-}
-
-/// Select `areas` in the document, with the Measure panel open to edit what they are for.
-fn select(app: &mut PdfCraftApp, areas: &[(usize, usize)]) {
-    let Some(((view, _), (page, _))) = app.active_ids().zip(areas.first().copied()) else { return };
-    app.quick_tool = crate::QuickTool::Select;
-    if let Some(view) = app.views.get_mut(view) {
-        view.go_to_page(page);
-        view.session.comments.select_keys(areas);
-    }
-    app.left = crate::LeftPanel::Tool("measure");
-    app.set_left_open(true);
+    app.choose_right_panel(Some(crate::RightPanel::AreaSchedule));
 }
 
 /// Ask where to, then write `bytes` there.

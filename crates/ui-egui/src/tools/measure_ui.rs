@@ -24,7 +24,7 @@ pub(crate) use carried::message as carried_message;
 pub(crate) use panel::{command, layer_field, panel, scale_name};
 use ratio::RATIO_RANGE;
 pub(crate) use ratio::parse_ratio;
-pub(crate) use schedule::{is_open as schedule_open, pass as schedule_pass};
+pub(crate) use schedule::{AreaSchedule, body as schedule_body, footer as schedule_footer, header as schedule_header};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {

@@ -284,7 +284,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,
         "view.theme.dark" => app.theme_preference == ModeChoice::Dark,
-        id if menus::is_panel_command(id) => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
+        id if menus::is_panel_command(id) => menus::panel(command).is_some_and(|p| crate::side_panels::showing(app, p)),
         _ => return None,
     })
 }

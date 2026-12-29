@@ -337,6 +337,8 @@ pub struct PdfCraftApp {
     /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
     /// only once it has placed its columns with the toolbar shown.
     pub(crate) place_toolbar: bool,
+    /// The dock's rect as its last pass had it.
+    pub(crate) dock_area: Option<egui::Rect>,
     /// The last automatic Tools width, for preserving a user-resized dock.
     pub(crate) default_tools_width: f32,
     /// The right panel that was open when the user switched to Read mode, which starts with the
@@ -636,6 +638,8 @@ pub struct PdfCraftApp {
     pub digital_ids: Vec<DigitalIdEntry>,
     /// Signatures panel: expanded entries (field names).
     pub sig_open: craft::ui::list::OpenSet<String>,
+    /// The Area schedule panel.
+    pub(crate) area_schedule: measure_ui::AreaSchedule,
     /// Accessibility Checker: options, the last check, and rules skipped by hand.
     pub a11y_options: a11y_ui::A11yOptions,
     /// Scan & OCR: the Recognize Text choices and the running job.

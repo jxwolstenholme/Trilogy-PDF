@@ -92,7 +92,10 @@ The area you are cutting is outlined in green. If areas overlap, select the one 
 Turn measured areas into a GIA and NIA table.
 
 1. Select one or more areas on the page. **Area details** in the Measure panel takes a **Name**, **Floor**, **Use** and **Basis** (GIA, NIA, GEA or none). Each is saved when you press Enter or leave the field, and a change is made to every area selected. All are optional and can be changed later.
-2. Choose **Area schedule…**. It lists each area with its page, m² and sq ft, then the totals by basis, floor and use, and net to gross (NIA divided by GIA). To change several areas at once, pick their rows and choose **Edit details of selected**; Ctrl+A picks every area. A long name is cut to its column: rest the pointer on it to read it all.
+2. Choose **Area schedule…**. It lists each area with its page, m² and sq ft, then the totals by basis, floor and use, and net to gross (NIA divided by GIA). A long name is cut to its column: rest the pointer on it to read it all.
+   - **Name an area** by double-clicking its name, or with F2 on its row. Enter saves the name and Escape keeps the old one.
+   - **Change the other details** above the table: pick one or more rows, then fill in **Name**, **Floor**, **Use** or **Basis**. Ctrl+A picks every area. A row and its area are selected together, so an area picked on the drawing shows which row it is.
+   - **Dock it**: the schedule opens in a window of its own. Drag it by the dots at its top onto the sidebar's icons, or to the left side of the window, or choose the button beside its title, **Dock in the sidebar**. The same button undocks it. It opens next time where you left it, also after a restart. In a narrow sidebar the name and the figures come first, and the rest is a scroll sideways away.
 3. **Export to Excel…** or **Export to CSV…** saves the same table. The workbook also has the name of the file and the date.
 
 How the figures are made:

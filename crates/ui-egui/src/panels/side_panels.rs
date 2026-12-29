@@ -67,6 +67,8 @@ pub enum PanelId {
     Compare,
     /// [`RightPanel::Properties`].
     Properties,
+    /// [`RightPanel::AreaSchedule`].
+    AreaSchedule,
 }
 
 /// The side panels, in the order the rail lists them.
@@ -84,6 +86,18 @@ const SIDE: [PanelId; 12] = [
     PanelId::Compare,
     PanelId::Properties,
 ];
+
+/// Every side panel: the rail's, then the area schedule, which floats until it is docked, so the default arrangement has
+/// no icon for it.
+fn side_panels() -> impl Iterator<Item = PanelId> {
+    SIDE.into_iter().chain([PanelId::AreaSchedule])
+}
+
+/// Where the area schedule opens the first time: beside the Tools pane, with room for all of its columns
+/// ([`fit_schedule`] keeps it inside a smaller window).
+const SCHEDULE_RECT: egui::Rect = egui::Rect { min: egui::pos2(360.0, 150.0), max: egui::pos2(1240.0, 710.0) };
+/// The least width the sidebar gets when the schedule is docked in it: a name and its figures.
+const SCHEDULE_WIDTH: f32 = 400.0;
 
 impl PanelId {
     /// The name `ui.panel` and the panel's toggle command use.
@@ -104,12 +118,13 @@ impl PanelId {
             Self::Search => "search",
             Self::Compare => "compare",
             Self::Properties => "properties",
+            Self::AreaSchedule => "area_schedule",
         }
     }
 
     /// The panel `name` names.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Tools, Self::Toolbar].into_iter().chain(SIDE).find(|panel| panel.name() == name)
+        [Self::Tools, Self::Toolbar].into_iter().chain(side_panels()).find(|panel| panel.name() == name)
     }
 
     /// The side panel this is, `None` for Tools and the toolbar.
@@ -127,6 +142,7 @@ impl PanelId {
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
             Self::Properties => RightPanel::Properties,
+            Self::AreaSchedule => RightPanel::AreaSchedule,
             Self::Tools | Self::Toolbar | Self::Document => return None,
         })
     }
@@ -148,6 +164,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
             RightPanel::Properties => Self::Properties,
+            RightPanel::AreaSchedule => Self::AreaSchedule,
         }
     }
 }
@@ -228,7 +245,7 @@ fn group_minimized(workspace: &Workspace<PanelId>, panel: &PanelId) -> bool {
 fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
     let layout = workspace.layout();
     SIDE.into_iter()
-        .find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()).filter(|active| SIDE.contains(active)))
+        .find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()).filter(|p| p.side().is_some()))
 }
 
 /// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where
@@ -462,9 +479,15 @@ fn edge_name(edge: Option<DockEdge>) -> &'static str {
 }
 
 /// The side panel that is open, if any: the front tab of the side panels' expanded column. Collapsed to its icons,
-/// the column shows none.
+/// the column shows none. The area schedule counts while it is docked: floating, it is a window beside whichever panel
+/// is open.
 fn open_side(workspace: &Workspace<PanelId>) -> Option<PanelId> {
-    SIDE.into_iter().find(|panel| workspace.layout().panel_state(panel) == PanelState::Front)
+    side_panels().find(|panel| workspace.layout().panel_state(panel) == PanelState::Front && !floating_schedule(workspace, panel))
+}
+
+/// Whether `panel` is the area schedule in a floating window.
+fn floating_schedule(workspace: &Workspace<PanelId>, panel: &PanelId) -> bool {
+    *panel == PanelId::AreaSchedule && matches!(workspace.layout().place(panel), Some(PanelPlace::Floating { .. }))
 }
 
 /// The label of a side panel, which its icon in the collapsed column and its tab share: production's rail button name.
@@ -482,6 +505,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
         RightPanel::Properties => "Properties",
+        RightPanel::AreaSchedule => "Area schedule",
     };
     crate::i18n::t(title).to_owned()
 }
@@ -501,6 +525,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
         RightPanel::Properties => "info",
+        RightPanel::AreaSchedule => "ruler",
     }
 }
 
@@ -508,7 +533,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
 /// ([`DockSpecs::of`]) and written to the app's [`Tracked`] only when it changed, so an idle pass reads no spec.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 pub(crate) struct DockSpecs {
-    /// The side panels' labels, in [`SIDE`]'s order.
+    /// The side panels' labels, in [`side_panels`]' order.
     side_labels: Vec<String>,
     /// The layer entries presented by the document's default configuration.
     listed_layers: Option<usize>,
@@ -548,7 +573,7 @@ impl DockSpecs {
             }
         };
         DockSpecs {
-            side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
+            side_labels: side_panels().filter_map(PanelId::side).map(side_label).collect(),
             listed_layers: info.map(|info| info.layer_order.iter().filter(|row| matches!(row.item, pdfcraft_render::LayerItem::Layer(_))).count()),
             comments: info.map(crate::comments_panel::count),
             pages: info.map(|info| info.pages.len()),
@@ -581,7 +606,7 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
-                let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
+                let label = side_panels().position(|p| p == *side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
                 let count = match side {
@@ -594,6 +619,9 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 };
                 if let Some(count) = count {
                     spec = spec.count(count);
+                }
+                if *side == PanelId::AreaSchedule {
+                    spec = spec.footer().float_size(SCHEDULE_RECT.size());
                 }
                 spec
             }
@@ -635,6 +663,8 @@ impl DockPanels<PanelId> for Panels<'_> {
     fn footer(&mut self, panel: &PanelId, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         if *panel == PanelId::Tools {
             super::tools::footer(self.app, ui);
+        } else if *panel == PanelId::AreaSchedule {
+            crate::measure_ui::schedule_footer(self.app, ui);
         }
     }
 
@@ -701,6 +731,7 @@ impl DockPanels<PanelId> for Panels<'_> {
             }
             PanelId::Bookmarks => super::bookmarks::header(self.app, ui),
             PanelId::Comments => self.comments_header(ui),
+            PanelId::AreaSchedule => crate::measure_ui::schedule_header(self.app, ui),
             _ => {}
         }
     }
@@ -821,8 +852,12 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // brings them back.
     let place = app.place_toolbar && toolbar && shown(&PanelId::Tools);
     // The panels shown, as the set the dock keeps; its revision moves only when the set changes.
-    let keep: BTreeSet<PanelKey> =
-        [PanelId::Tools, PanelId::Toolbar, PanelId::Document].iter().chain(SIDE.iter()).filter(|panel| shown(panel)).map(PanelKey::of).collect();
+    let keep: BTreeSet<PanelKey> = [PanelId::Tools, PanelId::Toolbar, PanelId::Document]
+        .into_iter()
+        .chain(side_panels())
+        .filter(shown)
+        .map(|panel| PanelKey::of(&panel))
+        .collect();
     if *app.dock_shown != keep {
         *app.dock_shown = keep;
     }
@@ -852,6 +887,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
     let rtl = Env::of(ui).direction.is_rtl();
     let area = output.float_space.as_ref().map(|space| space.area);
+    app.dock_area = area.or(app.dock_area);
     let mut moved = place && place_toolbar_by_the_page(app, &output.columns, area, rtl);
     // The toolbar follows the page edge while it is hidden too (Home, Read mode), so it is beside that edge when it
     // shows again: a rail moved on Home moves the edge once a document opens.
@@ -866,7 +902,8 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
     let before = right_of(&app.dock);
     let toolbar_before = toolbar_rect(&app.dock);
-    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
+    let floated = floating_schedule(&app.dock, &PanelId::AreaSchedule);
+    let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(|action| keep_rail_icons(&app.dock, action)).collect();
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
         for action in actions {
@@ -875,6 +912,12 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         }
     }
     keep_a_placed_toolbar(app, toolbar_before);
+    // Dropped on a sidebar that is collapsed to its icons, the schedule opens there instead of turning into one.
+    if floated && edge_of(&app.dock, PanelId::AreaSchedule).is_some() {
+        set_panel_visible(app, PanelId::AreaSchedule, true);
+        // Docked at another width it still shows.
+        let _ = size_docked_schedule(Arc::make_mut(&mut app.dock));
+    }
     let after = right_of(&app.dock);
     if after != before {
         app.right_panel_chosen(before, after);
@@ -885,13 +928,86 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
 }
 
 /// A side panel's close collapses the rail to its icons instead of taking panels out of the layout, which would drop
-/// their rail icons and leave no way back to them; Close Others in the rail's group closes nothing.
-fn keep_rail_icons(action: Action<PanelId>) -> Option<Action<PanelId>> {
+/// their rail icons and leave no way back to them; Close Others in the rail's group closes nothing. The area schedule
+/// outside the rail's group has no icon to keep, and closes.
+fn keep_rail_icons(workspace: &Workspace<PanelId>, action: Action<PanelId>) -> Option<Action<PanelId>> {
     match action {
+        Action::Close { panel: PanelId::AreaSchedule, .. } | Action::CloseGroup { panel: PanelId::AreaSchedule, .. }
+            if schedule_in_rail(workspace) =>
+        {
+            Some(Action::set_iconic(PanelId::AreaSchedule, true))
+        }
         Action::Close { panel, .. } | Action::CloseGroup { panel, .. } if SIDE.contains(&panel) => Some(Action::set_iconic(panel, true)),
         Action::CloseOthers { panel, .. } if SIDE.contains(&panel) => None,
         action => Some(action),
     }
+}
+
+/// Whether the area schedule shares its group with the rail's panels.
+fn schedule_in_rail(workspace: &Workspace<PanelId>) -> bool {
+    let layout = workspace.layout();
+    let place = layout.place(&PanelId::AreaSchedule);
+    place.and_then(|place| layout.group(&place)).is_some_and(|group| group.panels.iter().any(|panel| SIDE.contains(panel)))
+}
+
+/// Whether the area schedule is docked, not floating or closed.
+pub(crate) fn schedule_docked(app: &PdfCraftApp) -> bool {
+    edge_of(&app.dock, PanelId::AreaSchedule).is_some()
+}
+
+/// Whether `panel` is in view: the open side panel, or the area schedule in its window.
+pub(crate) fn showing(app: &PdfCraftApp, panel: RightPanel) -> bool {
+    right_of(&app.dock) == Some(panel)
+        || (panel == RightPanel::AreaSchedule && app.dock.layout().panel_state(&PanelId::AreaSchedule) == PanelState::Front)
+}
+
+/// Docks the area schedule as a tab of the sidebar, or floats it in a window of its own.
+pub(crate) fn dock_schedule(app: &mut PdfCraftApp, docked: bool) {
+    let moved = if docked { dock_in_rail(Arc::make_mut(&mut app.dock)) } else { float_schedule(Arc::make_mut(&mut app.dock)) };
+    match moved {
+        Ok(()) => fit_schedule(app),
+        Err(_) => app.notify(refused()),
+    }
+}
+
+/// Opens the area schedule in front of the sidebar's panels, in a column wide enough for its figures.
+fn dock_in_rail(workspace: &mut Workspace<PanelId>) -> Result<(), DockError> {
+    let anchor = SIDE.into_iter().find(|panel| edge_of(workspace, *panel).is_some());
+    let to = match anchor {
+        Some(anchor) => Target::at(anchor, DockPlacement::tab(None)),
+        None => edge_target(workspace, DockEdge::End),
+    };
+    workspace.apply(Action::move_panel(PanelId::AreaSchedule, to), false, permissions)?;
+    set_shown(workspace, PanelId::AreaSchedule, true)?;
+    size_docked_schedule(workspace)
+}
+
+/// Makes the column the schedule was just docked in wide enough for its figures. A column of its own would be as wide as
+/// the window was, and leave the page little room.
+fn size_docked_schedule(workspace: &mut Workspace<PanelId>) -> Result<(), DockError> {
+    let layout = workspace.layout();
+    let width = layout.place(&PanelId::AreaSchedule).and_then(|place| layout.column(&place)).and_then(|column| column.width);
+    if schedule_in_rail(workspace) && width.is_some_and(|width| width >= SCHEDULE_WIDTH) {
+        return Ok(());
+    }
+    workspace.apply(Action::resize_column(PanelId::AreaSchedule, SCHEDULE_WIDTH), false, permissions).map(drop)
+}
+
+/// Gives the area schedule a window of its own.
+fn float_schedule(workspace: &mut Workspace<PanelId>) -> Result<(), DockError> {
+    let rail = schedule_in_rail(workspace);
+    let place = workspace.layout().place(&PanelId::AreaSchedule);
+    let open = place.and_then(|place| workspace.layout().column(&place)).is_some_and(|column| !column.iconic);
+    let to = Target::float(SCHEDULE_RECT);
+    workspace.apply(Action::move_panel(PanelId::AreaSchedule, to), false, permissions)?;
+    // The sidebar was open for the schedule: it goes back to its icons rather than show another panel nobody asked for.
+    if rail
+        && open
+        && let Some(panel) = open_side(workspace)
+    {
+        workspace.apply(Action::set_iconic(panel, true), false, permissions)?;
+    }
+    Ok(())
 }
 
 /// What `ui.panel` and `ui.state` report.
@@ -914,7 +1030,27 @@ fn refused() -> String {
 
 /// Opens or closes `panel` in the workspace, the one write path for panel visibility.
 fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<(), String> {
-    set_shown(Arc::make_mut(&mut app.dock), panel, visible).map_err(|_| refused())
+    let was_shown = app.dock.layout().contains(&panel);
+    set_shown(Arc::make_mut(&mut app.dock), panel, visible).map_err(|_| refused())?;
+    if panel == PanelId::AreaSchedule && !was_shown {
+        fit_schedule(app);
+    }
+    Ok(())
+}
+
+/// Room kept between the floating area schedule and the edges of the window when it opens.
+const FLOAT_MARGIN: f32 = 8.0;
+
+/// Brings the floating area schedule inside the dock, as large as it is or as there is room for.
+fn fit_schedule(app: &mut PdfCraftApp) {
+    let layout = app.dock.layout();
+    let Some(rect) = layout.floating.iter().find(|window| window.contains(&PanelId::AreaSchedule)).map(|window| window.rect) else { return };
+    let Some(room) = app.dock_area.map(|area| area.shrink(FLOAT_MARGIN)).filter(|room| room.is_positive()) else { return };
+    let size = rect.size().min(room.size());
+    let fitted = egui::Rect::from_min_size(rect.min.clamp(room.min, room.max - size), size);
+    if fitted != rect {
+        drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::AreaSchedule, fitted), false, permissions));
+    }
 }
 
 /// Shows or hides `panel` in `workspace`. A side panel stays in the layout as an icon of its column: showing it
@@ -924,6 +1060,18 @@ fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) 
     let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
     if panel.side().is_none() {
         return workspace.set_visible(panel, visible, fallback, false, permissions);
+    }
+    if panel == PanelId::AreaSchedule {
+        let known = workspace.layout().contains(&panel) || workspace.hidden().iter().any(|(hidden, _)| *hidden == panel);
+        if visible && !known {
+            // Opened in the sidebar first, so the dock has a docked place to send it back to.
+            let anchor = SIDE.into_iter().find(|side| workspace.layout().contains(side));
+            workspace.set_visible(panel, true, anchor, false, permissions)?;
+            return workspace.apply(Action::move_panel(panel, Target::float(SCHEDULE_RECT)), false, permissions).map(drop);
+        }
+        if !visible && !schedule_in_rail(workspace) {
+            return workspace.set_visible(panel, false, None, false, permissions);
+        }
     }
     if visible {
         workspace.set_visible(panel, true, fallback, false, permissions)?;
@@ -960,7 +1108,7 @@ fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result
     if edge_of(&app.dock, panel) == Some(edge) {
         return Ok(());
     }
-    let to = if SIDE.contains(&panel) && edge_of(&app.dock, PanelId::Toolbar) == Some(edge) {
+    let to = if panel.side().is_some() && edge_of(&app.dock, PanelId::Toolbar) == Some(edge) {
         Target::at(PanelId::Toolbar, DockPlacement::column(false))
     } else {
         edge_target(&app.dock, edge)
@@ -1591,7 +1739,7 @@ mod tests {
         for close in [Action::close(PanelId::Bookmarks), Action::close_group(PanelId::Bookmarks), Action::close_others(PanelId::Bookmarks)] {
             let mut workspace = default_workspace(DockSide::End);
             set_shown(&mut workspace, PanelId::Bookmarks, true).unwrap();
-            if let Some(action) = keep_rail_icons(close.clone()) {
+            if let Some(action) = keep_rail_icons(&workspace, close.clone()) {
                 workspace.apply(action, false, permissions).unwrap();
             }
             assert!(SIDE.iter().all(|panel| workspace.layout().contains(panel)), "{close:?} dropped a rail icon");

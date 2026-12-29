@@ -128,6 +128,7 @@ impl PdfCraftApp {
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
                     "properties" => Some(RightPanel::Properties),
+                    "area_schedule" => Some(RightPanel::AreaSchedule),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };

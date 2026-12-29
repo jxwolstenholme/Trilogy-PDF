@@ -457,6 +457,8 @@ impl PdfCraftApp {
             presign: None,
             digital_ids: Vec::new(),
             sig_open: Default::default(),
+            area_schedule: Default::default(),
+            dock_area: None,
             a11y_options: a11y_ui::A11yOptions::default(),
             ocr_draft: ocr_ui::OcrDraft::default(),
             ocr_run: None,
@@ -645,8 +647,8 @@ impl PdfCraftApp {
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
-            // The area schedule's rows would show a cut name over the row below; its window has a card of its own.
-            .tooltips(!crate::measure_ui::schedule_open(self))
+            // The area schedule's rows would show a cut name over the row below; its table has a card of its own.
+            .tooltips(!self.area_schedule.pointed_at(ctx.cumulative_frame_nr()))
             // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
             .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
