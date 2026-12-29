@@ -16,7 +16,7 @@ mod layers;
 pub(super) mod organize_panel;
 mod pages;
 pub(super) mod properties_panel;
-mod right;
+pub(crate) mod right;
 pub(super) mod search_ui;
 pub mod side_panels;
 pub(crate) mod tools;

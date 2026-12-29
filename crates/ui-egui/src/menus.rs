@@ -66,6 +66,7 @@ pub(crate) const PANELS: &[(RightPanel, &str, &str)] = &[
     (RightPanel::Search, "search", "Search"),
     (RightPanel::Compare, "compare", "Compare"),
     (RightPanel::Properties, "properties", "Properties"),
+    (RightPanel::AreaSchedule, "area_schedule", "Area schedule"),
 ];
 
 /// The English titles of the menus and submenus, for the bar's mnemonics in languages whose

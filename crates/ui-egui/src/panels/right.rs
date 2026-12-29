@@ -36,6 +36,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         RightPanel::Attachments => super::attachments::show(app, ui, cx),
         RightPanel::Fields => super::fields::show(app, ui),
         RightPanel::Search => super::search_ui::show(app, ui),
+        RightPanel::AreaSchedule => crate::measure_ui::schedule_body(app, ui),
         _ => PanelResult::default(),
     };
     let mut sig_action: Option<crate::sign_ui::PanelAction> = None;

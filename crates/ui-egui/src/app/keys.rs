@@ -42,7 +42,7 @@ impl PdfCraftApp {
 
 impl PdfCraftApp {
     /// Select all (`edit.select_all`): the page grid's pages while the Pages panel has the
-    /// keyboard, else the document's objects, fields or text for the tool in use. The runtime fires
+    /// keyboard, the measured areas while the area schedule has it, else the document's objects, fields or text for the tool in use. The runtime fires
     /// the command only when no modal or text field has the key.
     pub(crate) fn select_all(&mut self, i: usize, ctx: &egui::Context) {
         if self.views.get(i).is_none() {
@@ -55,6 +55,8 @@ impl PdfCraftApp {
         let edit_objects = self.quick_tool == QuickTool::EditText && view.session.line_editor.is_none() && view.session.content.draft.is_none();
         if pages_owns_keyboard {
             self.views[i].select_all_pages();
+        } else if self.area_schedule.focused(ctx) {
+            self.views[i].session.comments.select_keys(&self.area_schedule.areas());
         } else if let Some(doc) = self.session.get(view.id).filter(|d| edit_objects && d.allows_modification()) {
             object_ui::select_all(&mut self.views[i], doc);
         } else if self.is_preparing() {
