@@ -748,7 +748,7 @@ fn read_measurement(
     let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
-        None => scale_point(doc, p, &points).and_then(|at| scale_on(doc, p, at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
+        None => scale_here(doc, p, &points),
     };
     let extras = Extras::read(doc, d, kind)?;
     let reading = reading_with(kind, &points, &scale, &extras)?;
@@ -765,6 +765,10 @@ fn read_measurement(
         extras,
         details: details::Details::read(doc, d, kind),
     })
+}
+/// The scale in force where `points` start, for an angle, which has none of its own and takes only its decimal mark.
+fn scale_here(doc: &Document, p: &pdfcraft_model::Page, points: &[Point]) -> Scale {
+    scale_point(doc, p, points).and_then(|at| scale_on(doc, p, at, 1.0 / 72.0, "in").ok()).unwrap_or_default()
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
 /// circle was fitted to, or an angle's arm, apex and arm.
@@ -1118,6 +1122,8 @@ pub fn csv(measurements: &[Measurement]) -> String {
 
 #[cfg(test)]
 mod extras_tests;
+#[cfg(test)]
+mod repoint_tests;
 #[cfg(test)]
 mod reshape_tests;
 #[cfg(test)]

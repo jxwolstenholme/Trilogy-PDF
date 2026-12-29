@@ -83,6 +83,13 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
             }
             r
         }
+        Shape::CloudBox { rect, .. } => {
+            let r = normalize(*rect);
+            if !finite(rect) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
+                return Err(bad("rectangle (too small)"));
+            }
+            grow(r, cloud_box_margin(r, style.width))
+        }
         Shape::CustomStamp { rect, .. } => {
             let r = normalize(*rect);
             // Image signatures may be very thin; a positive PDF appearance box still works.
@@ -147,6 +154,21 @@ pub(crate) fn polygon_rect(vertices: &[[f64; 2]], width: f64, cloud: Option<f64>
     Ok(grow(b, width.max(0.0) / 2.0 + 1.0 + reach))
 }
 
+/// How far `/Rect` goes past the box `r` a new cloud's bumps are drawn around, with a line `width` wide.
+fn cloud_box_margin(r: [f64; 4], width: f64) -> f64 {
+    let bump = appearance::cloud_bump(width, 1.0);
+    let perimeter = 2.0 * ((r[2] - r[0]) + (r[3] - r[1]));
+    appearance::cloud_reach(perimeter, bump) + width.max(0.0) / 2.0
+}
+
+/// The cloudy border of new clouds (§12.5.4, Table 169).
+fn cloudy() -> Object {
+    let mut be = Dict::new();
+    be.set(b"S".to_vec(), Object::name("C"));
+    be.set(b"I".to_vec(), Object::Int(1));
+    Object::Dict(be)
+}
+
 pub(crate) fn base_dict(subtype: &str, rect: [f64; 4], page: ObjRef, contents: &str, author: &str, meta: &Meta) -> Dict {
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));
@@ -182,6 +204,7 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::TextMarkup { kind: Markup::Squiggly, .. } => "Squiggly",
         Shape::Rectangle { .. } => "Rectangle",
         Shape::Oval { .. } => "Oval",
+        Shape::CloudBox { .. } => "Cloud",
         Shape::Line { start: LineEnding::None, end: LineEnding::OpenArrow, .. } => "Arrow",
         Shape::Line { .. } => "Line",
         Shape::FreehandHighlight { .. } => "Freehand Highlight",
@@ -370,10 +393,14 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"QuadPoints".to_vec(), num_array(&quads.concat()));
         }
         Shape::Redact { quads, overlay, look } => set_redaction_properties(&mut d, style, quads, overlay, look),
-        Shape::Rectangle { .. } | Shape::Oval { .. } => {
+        Shape::Rectangle { .. } | Shape::Oval { .. } | Shape::CloudBox { .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
             if let Some(f) = style.fill {
                 d.set(b"IC".to_vec(), rgb(f));
+            }
+            if let Shape::CloudBox { rect, .. } = &new.shape {
+                d.set(b"BE".to_vec(), cloudy());
+                d.set(b"RD".to_vec(), num_array(&[cloud_box_margin(normalize(*rect), style.width); 4]));
             }
             border(&mut d);
         }
@@ -443,10 +470,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"Vertices".to_vec(), num_array(&vertices.concat()));
             if *cloud {
                 d.set(b"IT".to_vec(), Object::name("PolygonCloud"));
-                let mut be = Dict::new();
-                be.set(b"S".to_vec(), Object::name("C"));
-                be.set(b"I".to_vec(), Object::Int(1));
-                d.set(b"BE".to_vec(), Object::Dict(be));
+                d.set(b"BE".to_vec(), cloudy());
             }
             border(&mut d);
         }

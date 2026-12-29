@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use craft::review::AnnotationEdit;
 use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
+use craft::review::{AnnotationEdit, AnnotationKind};
 
 use super::bridge::{self, PageMap};
 use super::geometry::{frame, is_markup};
@@ -92,10 +92,18 @@ const SETTLE_MAX: usize = 16;
 impl CommentView {
     /// Remember a released drag drawing so it stays on screen until its page is re-rendered.
     pub(crate) fn settle(&mut self, now: f64, page: usize, tool: CommentTool, points: &[[f64; 2]]) {
-        if !matches!(
-            tool,
-            CommentTool::Ink | CommentTool::FreehandHighlight | CommentTool::Line | CommentTool::Arrow | CommentTool::Rectangle | CommentTool::Oval
-        ) {
+        let cloud = matches!(tool, CommentTool::CloudRectangle | CommentTool::CloudOval);
+        if !cloud
+            && !matches!(
+                tool,
+                CommentTool::Ink
+                    | CommentTool::FreehandHighlight
+                    | CommentTool::Line
+                    | CommentTool::Arrow
+                    | CommentTool::Rectangle
+                    | CommentTool::Oval
+            )
+        {
             return;
         }
         self.settling.retain(|s| now - s.since < SETTLE_SECS);
@@ -103,6 +111,11 @@ impl CommentView {
             self.settling.remove(0);
         }
         self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false });
+    }
+
+    /// The comment tool that drew a shape of `kind`: the one in hand, else the first that draws the kind.
+    pub(crate) fn drawing_with(&self, kind: AnnotationKind) -> Option<CommentTool> {
+        self.drawing.filter(|t| t.kind() == Some(kind)).or_else(|| CommentTool::from_kind(kind))
     }
 
     /// How many released drawings are still painted from their points (waiting for a raster).
@@ -134,6 +147,8 @@ impl CommentView {
 pub struct CommentView {
     /// The annotation tool on the page: its selection, drawing and in-flight edit.
     pub tool: AnnotateTool,
+    /// The comment tool in hand, which says what a shape that several tools draw is to be (a rectangle, or a cloud in one).
+    pub(crate) drawing: Option<CommentTool>,
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
     /// page clicked; Escape or a right-click lets them go.
     pub paste: Option<PastePlacement>,

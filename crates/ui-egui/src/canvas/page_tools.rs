@@ -297,6 +297,7 @@ pub(crate) fn page_tool<'a>(
     press: &'a PressState,
 ) -> PageTool<'a> {
     let tool = seen_tool(session, chosen);
+    session.comments.drawing = if let QuickTool::Comment(t) = tool { Some(t) } else { None };
     let ToolBench { texts: texts_slot, xforms, map: map_slot } = bench;
     let sizes = cx.sizes;
     let size = move |page: usize| sizes.get(page).copied().unwrap_or_default();
@@ -498,7 +499,10 @@ impl<'a> PageTool<'a> {
         };
         match self.arm {
             Arm::Camera(tool) => finish.camera_page = tool.moved_to(),
-            Arm::Measure(mut tool) => finish.edit = tool.take_edit(),
+            Arm::Measure(mut tool) => {
+                finish.edit = tool.take_edit();
+                finish.back_to_select = tool.left();
+            }
             Arm::Stamp(mut tool) => {
                 finish.edit = tool.placed();
                 finish.back_to_select = finish.edit.is_some();

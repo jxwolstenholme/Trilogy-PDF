@@ -468,7 +468,7 @@ impl PdfCraftApp {
     /// `edit` for each selected comment that `only` picks and whose properties `takes` allows, as
     /// one undo step. Replies, comments whose look can't change and locked ones are left alone: a
     /// locked one would refuse the whole step.
-    fn restyle_selection(
+    pub(crate) fn restyle_selection(
         &mut self,
         ctx: &egui::Context,
         only: impl Fn(&pdfcraft_render::Annotation) -> bool,

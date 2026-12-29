@@ -84,3 +84,40 @@ fn what_comment_edit_moves_half_into_another_scale_keeps_its_own() {
     assert_eq!(list(&mut a), before);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn lengths_and_counts_are_reshaped_and_a_moved_radius_stays_a_radius() {
+    let dir = workdir("reshape-any");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    let at = |points: &[(f64, f64)]| points.iter().map(|(x, y)| shown(*x, *y)).collect::<Vec<_>>();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":at(&[(60.0, 60.0), (160.0, 60.0)])}));
+    ok(&mut a, "measure_count", json!({"doc":doc,"page":1,"points":at(&[(60.0, 90.0), (80.0, 90.0)])}));
+    ok(&mut a, "measure_radius", json!({"doc":doc,"page":1,"points":at(&[(140.0, 120.0), (120.0, 140.0), (100.0, 120.0)])}));
+    ok(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":1,"points":at(&[(60.0, 60.0), (110.0, 60.0)])}));
+    ok(&mut a, "measure_reshape", json!({"doc":doc,"page":1,"index":2,"points":at(&[(60.0, 90.0), (80.0, 90.0), (100.0, 90.0)])}));
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":3,"move":[10.0, 10.0]}));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let read = |n: usize| {
+        (list["measurements"][n]["reading"]["kind"].as_str().unwrap().to_owned(), list["measurements"][n]["reading"]["value"].as_f64().unwrap())
+    };
+    for (n, kind, value) in [(0, "distance", 5.0), (1, "count", 3.0), (2, "radius", 2.0)] {
+        let (k, v) = read(n);
+        assert!(k == kind && (v - value).abs() < 0.05, "{list}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn clouds_are_added_in_a_rectangle() {
+    let dir = workdir("cloud-boxes");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    for (kind, listed) in [("cloud_rectangle", "Square"), ("cloud_oval", "Circle")] {
+        ok(&mut a, "comment_add", json!({"doc":doc,"page":1,"type":kind,"rect":[60.0, 60.0, 160.0, 120.0]}));
+        let last = ok(&mut a, "comment_list", json!({"doc":doc}))["comments"].as_array().unwrap().last().unwrap().clone();
+        assert!(last.to_string().contains(listed), "{last}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

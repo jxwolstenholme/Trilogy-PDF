@@ -26,6 +26,9 @@ pub(crate) fn comment_list(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_render:
             no_rotate: s.no_rotate,
             points: s.points,
             cutouts: s.cutouts,
+            strokes: s.strokes,
+            measure_kind: s.measure_kind,
+            cloudy: s.cloudy,
             layer: s.layer.map(|r| (r.num, r.generation)),
             text_box: s.text_box,
             popup: s.popup.map(|p| pdfcraft_render::Popup { rect: p.rect, open: p.open }),
@@ -93,6 +96,7 @@ pub fn comment_kind(a: &pdfcraft_render::Annotation) -> &str {
         Some("FreeTextCallout") => "Callout",
         Some("PolygonCloud") => "Cloud",
         Some("FreeTextTypeWriter") => "Typewriter",
+        _ if a.cloudy && matches!(a.subtype.as_str(), "Square" | "Circle") => "Cloud",
         _ => comment_type_name(&a.subtype),
     }
 }

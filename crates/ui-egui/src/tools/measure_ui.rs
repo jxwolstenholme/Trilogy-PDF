@@ -14,6 +14,7 @@ use pdfcraft_engine::{
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 
+pub(crate) mod bar;
 mod carried;
 mod panel;
 mod ratio;
@@ -21,7 +22,7 @@ mod room;
 mod schedule;
 mod whole_text;
 pub(crate) use carried::message as carried_message;
-pub(crate) use panel::{command, layer_field, panel, scale_name};
+pub(crate) use panel::{command, layer_field, panel, resume_count, scale_name};
 use ratio::RATIO_RANGE;
 pub(crate) use ratio::parse_ratio;
 pub(crate) use schedule::{AreaSchedule, body as schedule_body, footer as schedule_footer, header as schedule_header};
@@ -45,11 +46,11 @@ pub enum Tool {
     Radius,
     Diameter,
     Calibrate,
-    /// Two points to line one drawing up with another by ([`crate::overlay_ui`]); not offered in the panel.
+    /// Two points to line one drawing up with another by ([`crate::overlay_ui`]); not offered on the toolbar.
     Align,
 }
 impl Tool {
-    /// Every tool that is offered, in the order the panel shows them.
+    /// Every tool that is offered.
     pub const ALL: [Self; 12] = [
         Self::Distance,
         Self::Perimeter,
@@ -136,7 +137,7 @@ impl Tool {
             Self::Cutout => tl!("Click two opposite corners of each column or core inside a measured area. Keep going for as many as you need."),
             Self::CutoutShape => tl!("Click round each part to take out of a measured area. Click its first corner or press Enter to finish it."),
             Self::Volume => tl!("Enter the depth, then click each corner of the area. Enter finishes."),
-            Self::Count => tl!("Click each item. Enter finishes the count."),
+            Self::Count => tl!("Click each item, or a dot to take it away. Enter finishes the count."),
             Self::Angle => tl!("Click a point on one side, the corner, then a point on the other side."),
             Self::Radius | Self::Diameter => tl!("Click three or more points on the curve. Enter finishes."),
             Self::Align => tl!("Click two points that are on both drawings, such as grid crossings."),
@@ -219,6 +220,8 @@ pub struct MeasureView {
     /// The area, by page and index, that parts are cut out of before any other they fall in: the one selected when the
     /// tool was taken up, then the one last cut.
     cut_area: Option<(usize, usize)>,
+    /// The saved count, by page and index, that `points` are the dots of from now on, while it is carried on with.
+    resumed: Option<(usize, usize)>,
     /// The scales set in the file and the pages (0-based) with each, as last worked out; `None` is no scale.
     scales: Vec<(Option<String>, Vec<usize>)>,
     /// The edit generation `scales` is of.
@@ -313,6 +316,7 @@ impl Default for MeasureView {
             totals: Vec::new(),
             details: schedule::Draft::default(),
             cut_area: None,
+            resumed: None,
             scales: Vec::new(),
             scales_at: None,
             seeded_page: None,
@@ -401,7 +405,13 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.resumed = None;
         self.room.drop_room();
+    }
+
+    /// Whether something has been started that Escape gives up: points placed, a line to calibrate from, a room found.
+    fn under_way(&self) -> bool {
+        !self.points.is_empty() || self.calibration.is_some() || self.room.under_way()
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -520,6 +530,8 @@ pub(crate) struct MeasureTool<'a> {
     units: crate::units::Unit,
     author: String,
     edit: Option<Edit>,
+    /// Escape was pressed with nothing under way: the tool is put away.
+    left: bool,
 }
 
 impl<'a> MeasureTool<'a> {
@@ -550,12 +562,17 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None, left: false }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
     pub(crate) fn take_edit(&mut self) -> Option<Edit> {
         self.edit.take()
+    }
+
+    /// Whether the person has put the tool away with Escape.
+    pub(crate) fn left(&self) -> bool {
+        self.left
     }
 
     /// The page, user-space point and snap kind under `pos`, snapped to the drawing and turned
@@ -655,6 +672,16 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.cancel();
             self.view.page = Some(page);
         }
+        // A click on a dot takes it away again. The second of a double click finishes the count instead.
+        if self.tool == Tool::Count && pointer.clicks < 2 {
+            let shown = |p: &Point| self.pages.to_screen(page, self.pages.to_doc(page, *p));
+            let hit = self.view.points.iter().rposition(|p| shown(p).is_some_and(|at| at.distance(pointer.pos) <= cx.slop));
+            if let Some(hit) = hit {
+                self.view.points.remove(hit);
+                self.refresh_reading();
+                return ToolAction::Done;
+            }
+        }
         if self.view.points.is_empty() {
             match scale_of(self.doc, page, &[point], self.units) {
                 Ok(_) => self.view.error = None,
@@ -720,6 +747,7 @@ impl CanvasTool for MeasureTool<'_> {
                 popped
             }
             ToolKey::Cancel => {
+                self.left = self.tool != Tool::Align && !self.view.under_way();
                 self.view.cancel();
                 self.view.calibration = None;
                 self.view.hover = None;
@@ -865,6 +893,11 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         }
     };
     let kind = tool.kind();
+    if let Some((page, index)) = state.resumed.filter(|_| tool == Tool::Count) {
+        *pending = Some(Edit::ReshapeAnnotation { page, index, points });
+        state.cancel();
+        return;
+    }
     if tool.cuts() {
         match cut_target(state, doc, page, &points).map(|m| (m.index, m.extras.cutouts.clone())) {
             Some((index, mut cutouts)) => {

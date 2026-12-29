@@ -9,7 +9,7 @@ use craft::behavior::{CancelReason, DisplayOrder, EditEvent, IconId, ItemSource,
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
 use craft::ui::{
-    buttons::{Button, ToggleButton},
+    buttons::Button,
     choice::Checkbox,
     contract::{Bind, CollectionEvent, EditResponse, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     form::{Field, Help, SliderField},
@@ -105,7 +105,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         QuickTool::Measure(t) => Some(t),
         _ => None,
     };
-    let mut asked = Asked { tool: tool_picker(ui, current), ..Asked::default() };
+    let mut asked = Asked::default();
     let Some(doc) = app.session.get(id) else { return };
     let units = app.units;
     let page = app.views[index].current();
@@ -117,12 +117,17 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     match current {
         Some(tool) => reading(ui, state, tool),
         None => {
-            Notice::new(Tone::Neutral, tl!("Choose a tool, then click on the drawing.")).show(ui);
+            Notice::new(Tone::Neutral, tl!("Choose a tool from the measuring toolbar above the page, then click on the drawing.")).show(ui);
         }
     }
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
+    if current.is_none() {
+        crate::selected_ui::section(app, ui);
+    }
+    let Some(doc) = app.session.get(id) else { return };
+    let state = &mut app.views[index].session.measure;
     let room = if current == Some(Tool::Room) { super::room::section(ui, state, doc, &app.comment_prefs.author) } else { None };
     // What changes from one take-off to the next stays by the tools; the results come before the settings
     // that are chosen once.
@@ -228,7 +233,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// Take up `tool` with nothing measured yet.
-fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
+pub(super) fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
     let session = &mut app.views[index].session;
     let state = &mut session.measure;
     if tool.cuts() {
@@ -240,6 +245,23 @@ fn start(app: &mut PdfCraftApp, index: usize, tool: Tool) {
         state.calibration = None;
     }
     app.quick_tool = QuickTool::Measure(tool);
+}
+
+/// Take up the count tool with the dots of the saved count at `(page, index)`, to add to them and take some away.
+pub(crate) fn resume_count(app: &mut PdfCraftApp, index: usize, at: (usize, usize)) {
+    let Some(doc) = app.views.get(index).and_then(|_| app.active_ids()).and_then(|(_, id)| app.session.get(id)) else { return };
+    let state = &mut app.views[index].session.measure;
+    refresh_listing(state, doc);
+    let Some((_, Ok(listing))) = state.listing.as_ref() else { return };
+    let saved = listing.measurements.iter().find(|m| (m.page, m.index) == at && m.reading.kind == Kind::Count);
+    let Some(points) = saved.map(|m| m.points.clone()) else { return };
+    start(app, index, Tool::Count);
+    let state = &mut app.views[index].session.measure;
+    // In hand already as far as the pages are concerned, which otherwise start a tool with nothing placed.
+    state.tool = Some(Tool::Count);
+    state.page = Some(at.0);
+    state.points = points;
+    state.resumed = Some(at);
 }
 
 /// Let go of a line drawn to calibrate from once it is given up: for another tool, or by closing the panel or going to
@@ -348,23 +370,7 @@ fn fields_give(state: &MeasureView, per_point: f64, unit: &str, units: crate::un
     state.unit.trim() == unit && (given - per_point).abs() <= per_point.abs() * 1e-6
 }
 
-/// The tools as toggles, the one in hand on. The tool picked, if another one was.
-fn tool_picker(ui: &mut egui::Ui, current: Option<Tool>) -> Option<Tool> {
-    let mut picked = None;
-    Row::new().wrap(true).show(ui, |ui, _| {
-        for tool in Tool::ALL {
-            let mut on = current == Some(tool);
-            let was = on;
-            ToggleButton::new(tool_label(tool), Bind::bound(&mut on)).tooltip(tool.hint()).show(ui);
-            if on && !was {
-                picked = Some(tool);
-            }
-        }
-    });
-    picked
-}
-
-fn tool_label(tool: Tool) -> &'static str {
+pub(super) fn tool_label(tool: Tool) -> &'static str {
     match tool {
         Tool::Distance => tl!("Distance"),
         Tool::Perimeter => tl!("Perimeter"),
@@ -400,7 +406,7 @@ fn kind_label(kind: Kind) -> &'static str {
 fn reading(ui: &mut egui::Ui, state: &MeasureView, tool: Tool) {
     let Some(reading) = &state.reading else {
         Notice::new(Tone::Neutral, tool.hint())
-            .lines([tl!("Hold Shift for 45° steps. Backspace removes the last point. Escape starts again.")])
+            .lines([tl!("Hold Shift for 45° steps. Backspace removes the last point. Escape starts again, and once more puts the tool away.")])
             .show(ui);
         return;
     };
@@ -416,7 +422,7 @@ fn reading(ui: &mut egui::Ui, state: &MeasureView, tool: Tool) {
 }
 
 /// Whether the scale set on `page` is a plain drawing scale, its N; and how it is worded.
-fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Option<String> {
+pub(super) fn scale_status(doc: &Document, page: usize, units: crate::units::Unit) -> Option<String> {
     let at = doc.info.pages.get(page).map(|p| p.view_to_user(p.width / 2.0, p.height / 2.0))?;
     let scale = doc.measurement_scale_set(page, [f64::from(at[0]), f64::from(at[1])]).ok()??;
     scale_name(doc, page, scale, units)

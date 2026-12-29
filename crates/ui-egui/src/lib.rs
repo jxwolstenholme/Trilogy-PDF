@@ -171,6 +171,7 @@ pub use tools::measure_ui::Tool as MeasureTool;
 use tools::object_ui;
 pub use tools::prepare;
 use tools::redact_ui;
+use tools::selected_ui;
 use tools::sign_ui;
 use tools::stamp_sets_ui;
 use tools::stamps_ui;

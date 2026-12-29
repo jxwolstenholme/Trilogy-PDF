@@ -41,14 +41,14 @@ mod tool;
 use bridge::hover_tip;
 /// The comment thread of the annotation at `(page, index)`: the key the Comments panel files it under.
 pub use bridge::thread_id;
-pub(crate) use bridge::{PageMap, delete_selected, id_of, key_of, kind_of, parts, pdf_date_seconds, rgb8};
+pub(crate) use bridge::{PageMap, delete_selected, id_of, is_measurement, key_of, kind_of, parts, pdf_date_seconds, rgb8};
 pub(crate) use colours::{RecentColours, border_choice, fill_choice, palette, to_rgb};
 pub(crate) use composer::composer;
 pub(crate) use geometry::caret_snap;
-pub(crate) use geometry::page_rotation;
 #[cfg(test)]
 pub(crate) use geometry::snapped_caret;
 pub use geometry::{drawn_text_box_rect, snug_text_box_rect, text_box_rect};
+pub(crate) use geometry::{is_count, page_rotation};
 pub use menu::CanvasAction;
 pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, pin_button, popover_from, quick_bar_controls};
 pub(crate) use overlay::{Hover, show};
@@ -83,6 +83,8 @@ pub enum CommentTool {
     Polygon,
     PolyLine,
     Cloud,
+    CloudRectangle,
+    CloudOval,
     Callout,
     Caret,
     ReplaceText,
@@ -110,12 +112,15 @@ pub const GROUPS: [&[CommentTool]; 3] = [
         CommentTool::Oval,
         CommentTool::PolyLine,
         CommentTool::Polygon,
+        CommentTool::CloudRectangle,
+        CommentTool::CloudOval,
         CommentTool::Cloud,
         CommentTool::Eraser,
     ],
 ];
 
-pub const ALL: [CommentTool; 20] = [
+// `from_kind` takes the first that draws a kind, so the clouds that are dragged out come after the plain shapes.
+pub const ALL: [CommentTool; 22] = [
     CommentTool::FreehandHighlight,
     CommentTool::Eraser,
     CommentTool::ReplaceText,
@@ -136,6 +141,8 @@ pub const ALL: [CommentTool; 20] = [
     CommentTool::Arrow,
     CommentTool::Rectangle,
     CommentTool::Oval,
+    CommentTool::CloudRectangle,
+    CommentTool::CloudOval,
 ];
 
 impl CommentTool {
@@ -157,6 +164,8 @@ impl CommentTool {
             Self::Polygon => "comment.polygon",
             Self::PolyLine => "comment.polyline",
             Self::Cloud => "comment.cloud",
+            Self::CloudRectangle => "comment.cloud_rectangle",
+            Self::CloudOval => "comment.cloud_oval",
             Self::Callout => "comment.callout",
             Self::Caret => "comment.caret",
             Self::ReplaceText => "comment.replace",
@@ -187,7 +196,9 @@ impl CommentTool {
             Self::Oval => "Oval",
             Self::Polygon => "Polygon",
             Self::PolyLine => "Connected lines",
-            Self::Cloud => "Cloud",
+            Self::Cloud => "Cloud of any shape",
+            Self::CloudRectangle => "Rectangular cloud",
+            Self::CloudOval => "Oval cloud",
             Self::Callout => "Add a callout",
             Self::Caret => "Insert text",
             Self::ReplaceText => "Replace text",
@@ -209,8 +220,8 @@ impl CommentTool {
             Self::FreehandHighlight => AnnotationKind::FreehandHighlight,
             Self::Line => AnnotationKind::Line,
             Self::Arrow => AnnotationKind::Arrow,
-            Self::Rectangle => AnnotationKind::Rectangle,
-            Self::Oval => AnnotationKind::Oval,
+            Self::Rectangle | Self::CloudRectangle => AnnotationKind::Rectangle,
+            Self::Oval | Self::CloudOval => AnnotationKind::Oval,
             Self::Polygon => AnnotationKind::Polygon,
             Self::PolyLine => AnnotationKind::PolyLine,
             Self::Cloud => AnnotationKind::Cloud,
@@ -250,6 +261,8 @@ impl CommentTool {
             Self::Polygon => "pentagon",
             Self::PolyLine => "spline",
             Self::Cloud => "cloud",
+            Self::CloudRectangle => "cloud-rectangle",
+            Self::CloudOval => "cloud-oval",
             Self::Callout => "message-square-quote",
             Self::Caret => "message-square-text",
             Self::ReplaceText => "replace",
@@ -275,6 +288,12 @@ impl CommentTool {
     /// Tools that draw with a drag gesture.
     pub fn draws(self) -> bool {
         matches!(self, Self::Ink | Self::FreehandHighlight | Self::Line | Self::Arrow | Self::Rectangle | Self::Oval | Self::Eraser)
+            || matches!(self, Self::CloudRectangle | Self::CloudOval)
+    }
+
+    /// Tools that draw a cloud, whichever way its shape is given.
+    pub fn is_cloud(self) -> bool {
+        matches!(self, Self::Cloud | Self::CloudRectangle | Self::CloudOval)
     }
 
     /// Tools that place points one click at a time (double-click or Enter finishes).
@@ -300,7 +319,7 @@ impl CommentTool {
 
     /// Whether the fill-colour control applies to this tool.
     pub fn has_fill(self) -> bool {
-        matches!(self, Self::Rectangle | Self::Oval | Self::Polygon | Self::Cloud | Self::TextBox | Self::Callout)
+        self.is_cloud() || matches!(self, Self::Rectangle | Self::Oval | Self::Polygon | Self::TextBox | Self::Callout)
     }
 
     /// The font size new comments of this kind start with (`None`: no text).
@@ -327,6 +346,8 @@ impl CommentTool {
             Self::Oval => Shape::Oval { rect: [0.0; 4] },
             Self::Polygon => Shape::Polygon { vertices: Vec::new(), cloud: false },
             Self::Cloud => Shape::Polygon { vertices: Vec::new(), cloud: true },
+            Self::CloudRectangle => Shape::CloudBox { rect: [0.0; 4], round: false },
+            Self::CloudOval => Shape::CloudBox { rect: [0.0; 4], round: true },
             Self::PolyLine => Shape::PolyLine { vertices: Vec::new(), start: LineEnding::None, end: LineEnding::None },
             Self::Callout => Shape::Callout { rect: [0.0; 4], knee: [0.0; 2], point: [0.0; 2], font_size: 10.0, ending: LineEnding::OpenArrow },
             Self::Caret => Shape::Caret { rect: [0.0; 4] },
@@ -539,6 +560,8 @@ pub fn tool_for(a: &Annotation) -> Option<CommentTool> {
         ("Ink", Some("FreehandHighlight")) => CommentTool::FreehandHighlight,
         ("Ink", _) => CommentTool::Ink,
         ("Line", _) => CommentTool::Line,
+        ("Square", _) if a.cloudy => CommentTool::CloudRectangle,
+        ("Circle", _) if a.cloudy => CommentTool::CloudOval,
         ("Square", _) => CommentTool::Rectangle,
         ("Circle", _) => CommentTool::Oval,
         ("Polygon", Some("PolygonCloud")) => CommentTool::Cloud,

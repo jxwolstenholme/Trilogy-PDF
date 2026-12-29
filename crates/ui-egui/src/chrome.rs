@@ -36,6 +36,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
     // The view controls in a bar above the document (#5240): the bar is its own row, so it never covers the page.
     let controls_bar = window_ui && app.rail_controls_top && app.active_ids().is_some() && !app.full_screen_document();
+    let measure_bar = window_ui && !hidden.toolbar && !app.full_screen_document() && crate::measure_ui::bar::visible(app);
     let out = AppShell::new(WindowKey::main())
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))
@@ -56,6 +57,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 });
             },
         )
+        .top(Slot::new("measure-bar").visible(measure_bar), |_| None, |ui, _, app: &mut PdfCraftApp| crate::measure_ui::bar::show(app, ui))
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
             |_| None,

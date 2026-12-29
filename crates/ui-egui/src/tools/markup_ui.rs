@@ -4,7 +4,7 @@
 use craft::behavior::{IconId, Selection};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::Row;
@@ -71,7 +71,7 @@ fn starters() -> Vec<MarkupTool> {
         MarkupTool { name: name.to_owned(), tool, style, font_size: prefs.font_size(tool) }
     };
     vec![
-        make(tl!("Revision cloud"), CommentTool::Cloud, RED, 2.0, None),
+        make(tl!("Revision cloud"), CommentTool::CloudRectangle, RED, 2.0, None),
         make(tl!("Note"), CommentTool::TextBox, RED, 1.0, Some((WHITE, 1.0))),
         make(tl!("Callout"), CommentTool::Callout, RED, 1.0, Some((WHITE, 1.0))),
         make(tl!("Arrow"), CommentTool::Arrow, RED, 2.0, None),
@@ -79,8 +79,10 @@ fn starters() -> Vec<MarkupTool> {
         make(tl!("Highlighter"), CommentTool::FreehandHighlight, YELLOW, prefs.style(CommentTool::FreehandHighlight).width, None),
         make(tl!("Demolition"), CommentTool::Polygon, RED, 1.5, Some((RED, 0.25))),
         make(tl!("New work"), CommentTool::Polygon, GREEN, 1.5, Some((GREEN, 0.25))),
-        make(tl!("Query"), CommentTool::Cloud, BLUE, 2.0, Some((BLUE, 0.1))),
+        make(tl!("Query"), CommentTool::CloudRectangle, BLUE, 2.0, Some((BLUE, 0.1))),
         make(tl!("Box"), CommentTool::Rectangle, RED, 2.0, None),
+        make(tl!("Oval revision cloud"), CommentTool::CloudOval, RED, 2.0, None),
+        make(tl!("Revision cloud of any shape"), CommentTool::Cloud, RED, 2.0, None),
     ]
 }
 
@@ -172,6 +174,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if ids.is_none() {
         Notice::new(Tone::Info, tl!("Open a PDF to mark it up.")).show(ui);
     }
+    if app.quick_tool == QuickTool::Select {
+        crate::selected_ui::section(app, ui);
+    }
+    if ids.is_some() {
+        clouds(app, ui);
+    }
     tool_list(app, ui);
     if let Some((index, id)) = ids
         && let Some(doc) = app.session.get(id)
@@ -189,6 +197,26 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Section::new(tl!("Tool in hand")).show(ui, |ui, _| look(app, ui, tool));
     }
     Section::new(tl!("Share this tool set")).initially_open(false).show(ui, |ui, _| sharing(app, ui));
+}
+
+/// The three ways to draw a cloud, whichever of them the person's own set has.
+fn clouds(app: &PdfCraftApp, ui: &mut egui::Ui) {
+    Field::new(tl!("Draw a cloud")).id_salt("markup-clouds").show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for tool in [CommentTool::CloudRectangle, CommentTool::CloudOval, CommentTool::Cloud] {
+                let tip = match tool {
+                    CommentTool::CloudRectangle => tl!("Drag from corner to corner. Hold Shift for a square."),
+                    CommentTool::CloudOval => tl!("Drag from corner to corner. Hold Shift for a circle."),
+                    _ => tl!("Click each corner. Click the first corner, press Enter or double-click to finish."),
+                };
+                IconButton::command(IconId::new(tool.icon()), tool.command())
+                    .label(tl!(tool.label()))
+                    .tooltip(format!("{}\n{tip}", tl!(tool.label())))
+                    .selected(app.quick_tool == QuickTool::Comment(tool))
+                    .show(ui);
+            }
+        });
+    });
 }
 
 fn tool_list(app: &mut PdfCraftApp, ui: &mut egui::Ui) {

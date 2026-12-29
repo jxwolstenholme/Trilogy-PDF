@@ -46,6 +46,7 @@ mod document_links;
 mod drawing_sets;
 mod drawings;
 mod edit;
+mod edit_drawn;
 mod editing;
 mod editor_taps;
 mod embedded_links;
