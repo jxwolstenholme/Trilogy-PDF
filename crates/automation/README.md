@@ -239,11 +239,12 @@ painted in a fallback colour". A page without warnings returns
 the PNG alone.
 
 
-## Tables to Excel
+## Tables to Excel or CSV
 
 `doc_tables {doc, pages?, boxes?, others?, join?}` lists the tables found on pages, with their cells as
 written on the page. `doc_export_tables {doc, path, pages?, boxes?, others?, join?, dates?, tables?}` writes them
-to an `.xlsx` file, a worksheet each; `tables` picks some by the numbers `doc_tables` gave.
+to an `.xlsx` file, a worksheet each; `tables` picks some by the numbers `doc_tables` gave. A path
+ending in `.csv` takes one table: amounts as plain digits, percentages with their sign, dates and the rest as written.
 `boxes` (`[{page, rect: [left, top, right, bottom], columns?}]`) takes exactly what is in each box
 instead of looking for tables; with `others: true` the other tables on `pages` are found too, and a
 box takes the place of just those it overlaps. `columns` says where a box's columns part, when they

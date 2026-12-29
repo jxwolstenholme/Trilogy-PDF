@@ -52,13 +52,17 @@ struct Shell {
 
 impl Shell {
     fn open(bytes: Vec<u8>) -> Shell {
-        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["/out/rents.xlsx".into()])]));
+        Shell::open_with(bytes, "/out/rents.xlsx", crate::support::RecordingClipboard::default())
+    }
+
+    fn open_with(bytes: Vec<u8>, save_to: &str, clipboard: crate::support::RecordingClipboard) -> Shell {
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![save_to.into()])]));
         let jobs = Arc::new(ManualJobs::new());
         let host = crate::support::host_with(jobs.clone(), files.clone());
         let given = bytes.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1500.0, 1300.0)).build_eframe(move |cc| {
             crate::support::install_runtime(&cc.egui_ctx);
-            let mut app = crate::support::test_app(host);
+            let mut app = PdfCraftApp::with_host(host, crate::support::services(clipboard));
             let ctx = egui::Context::default();
             app.set_option(&ctx, "language", "en").unwrap();
             app.open_bytes(&ctx, "rents.pdf", None, given).unwrap();
@@ -82,6 +86,29 @@ impl Shell {
 
     fn click(&mut self, label: &str) {
         self.h.get_by_label(label).click();
+        self.settle();
+    }
+
+    /// Drags from one point of page 1 to another, in points from its top left.
+    fn drag(&mut self, from: [f32; 2], to: [f32; 2]) {
+        let r = self.h.state().views[0].page_screen_rect(0).expect("page on screen");
+        let [from, to] = [from, to].map(|[x, y]| egui::pos2(r.left() + x / 600.0 * r.width(), r.top() + y / 800.0 * r.height()));
+        self.h.hover_at(from);
+        self.h.run_steps(1);
+        self.h.drag_at(from);
+        self.h.run_steps(1);
+        self.h.hover_at(to);
+        self.h.run_steps(1);
+        self.h.drop_at(to);
+        self.settle();
+    }
+
+    /// Clicks the first or last button called `label`: the panel's or the one on the page.
+    fn click_one(&mut self, label: &str, last: bool) {
+        let mut all: Vec<_> = self.h.get_all_by_role_and_label(Role::Button, label).collect();
+        all.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        assert_eq!(all.len(), 2, "{label} is in the panel and under the box");
+        if last { all.last() } else { all.first() }.expect("a button").click();
         self.settle();
     }
 
@@ -126,18 +153,8 @@ fn a_box_drawn_round_part_of_a_table_takes_just_that() {
     s.settle();
     s.click("Draw a box round a table");
     assert!(!crate::support::dialog_open(&s.h), "the page is in reach");
-    let r = s.h.state().views[0].page_screen_rect(0).expect("page on screen");
-    let at = |x: f32, y: f32| egui::pos2(r.left() + x / 600.0 * r.width(), r.top() + y / 800.0 * r.height());
     // The first two columns of the first three rows.
-    let (from, to) = (at(40.0, 92.0), at(300.0, 155.0));
-    s.h.hover_at(from);
-    s.h.run_steps(1);
-    s.h.drag_at(from);
-    s.h.run_steps(1);
-    s.h.hover_at(to);
-    s.h.run_steps(1);
-    s.h.drop_at(to);
-    s.settle();
+    s.drag([40.0, 92.0], [300.0, 155.0]);
     s.h.get_by_role_and_label(Role::Dialog, "Export to Excel");
     assert!(s.has("Box 1 on page 1") && s.has("Page 1 · 3 rows, 2 columns"));
     s.click("Export…");
@@ -342,4 +359,44 @@ fn a_row_joined_over_the_page_without_being_sure_is_said() {
     assert!(s.h.execute("export.xlsx"));
     s.settle();
     assert!(s.has("On these pages a table may be the rest of the one before it"));
+}
+
+#[test]
+fn a_table_dragged_over_with_the_tool_is_copied_and_saved() {
+    let clipboard = crate::support::RecordingClipboard::default();
+    let mut s = Shell::open_with(schedule(&[RENTS]), "/out/rents.csv", clipboard.clone());
+    s.click("Extract tables");
+    assert!(s.has("Drag a box over a table on the page"));
+    s.drag([40.0, 92.0], [450.0, 180.0]);
+    assert!(s.has("Page 1 · 4 rows, 3 columns") && s.has("£31,250"), "the table shows at once");
+    assert!(!crate::support::dialog_open(&s.h), "with no window in the way");
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        s.h.render().unwrap().save(Path::new(&dir).join("tables-tool.png")).unwrap();
+    }
+    s.click_one("Copy table", true);
+    assert_eq!(clipboard.copied().as_deref(), Some("Unit\tRef\tRent\r\nShop\t007\t£31,250\r\nStore\t012\t£9,500\r\nYard\t013\t£1,200"));
+    s.click_one("Save as CSV…", false);
+    let written = String::from_utf8(s.files.file(Path::new("/out/rents.csv")).expect("a file")).unwrap();
+    assert_eq!(written.trim_start_matches('\u{feff}').lines().nth(1), Some("Shop,007,31250"));
+    // The tool stays up: the next box takes the place of the first, and Ctrl+C copies it.
+    s.drag([40.0, 92.0], [300.0, 155.0]);
+    assert!(s.has("Page 1 · 3 rows, 2 columns") && !s.has("4 rows"));
+    s.h.event(egui::Event::Copy);
+    s.settle();
+    assert_eq!(clipboard.copied().as_deref(), Some("Unit\tRef\r\nShop\t007\r\nStore\t012"));
+}
+
+#[test]
+fn the_tool_saves_the_box_as_a_workbook_and_goes_with_its_panel() {
+    let mut s = Shell::open(schedule(&[RENTS]));
+    assert!(s.h.execute("tables.copy"), "with no box yet it says what to do");
+    s.settle();
+    assert!(s.has("Drag a box over a table first"));
+    s.drag([40.0, 92.0], [450.0, 180.0]);
+    s.click_one("Save as Excel…", true);
+    let area = tables::Area { page: 0, rect: [40.0, 92.0, 450.0, 180.0], parts: None };
+    assert_eq!(s.files.file(Path::new("/out/rents.xlsx")).expect("a workbook"), s.expected(&[], &[area], &[0]));
+    s.h.state_mut().left = pdfcraft_ui_egui::LeftPanel::AllTools;
+    s.settle();
+    assert!(s.h.state().quick_tool == pdfcraft_ui_egui::QuickTool::Select && !s.has("Copy table"), "a drag selects text again");
 }

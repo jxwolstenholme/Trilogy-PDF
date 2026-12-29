@@ -146,6 +146,24 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         }],
     },
     ToolGroup {
+        id: "tables",
+        label: "Extract tables",
+        icon: "grid",
+        hue: GREEN,
+        badge: None,
+        availability: Ready,
+        sections: &[ToolSection {
+            title: "Tables",
+            items: &[
+                item("Select a table", "grid", "tables.select", Ready),
+                item("Copy table", "copy", "tables.copy", Ready),
+                item("Save table as Excel", "grid", "tables.xlsx", Ready),
+                item("Save table as CSV", "file-text", "tables.csv", Ready),
+                item("Find all tables", "search", "export.xlsx", Ready),
+            ],
+        }],
+    },
+    ToolGroup {
         id: "export",
         label: "Export a PDF",
         icon: "file-output",
@@ -605,7 +623,7 @@ pub struct ToolCategory {
 }
 
 pub static TOOL_CATEGORIES: &[ToolCategory] = &[
-    ToolCategory { label: "Create & Edit", groups: &["create", "edit", "export", "combine", "organize", "scan", "compress"] },
+    ToolCategory { label: "Create & Edit", groups: &["create", "edit", "export", "tables", "combine", "organize", "scan", "compress"] },
     ToolCategory { label: "Review & Compare", groups: &["markup", "measure", "compare", "comment", "stamp"] },
     ToolCategory { label: "Forms & Signatures", groups: &["fill_sign", "form", "certificate"] },
     ToolCategory { label: "Protect & Standardize", groups: &["protect", "redact", "accessibility", "standards", "print_production"] },

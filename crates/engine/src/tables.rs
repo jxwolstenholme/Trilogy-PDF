@@ -290,3 +290,13 @@ pub fn workbook(tables: &[Joined]) -> Result<Vec<u8>, String> {
 pub fn workbook_with(tables: &[Joined], dates: Dates) -> Result<Vec<u8>, String> {
     crate::guard(|| pdfcraft_export::xlsx::workbook(&tables::sheets_with(tables, dates)).map_err(|e| e.to_string()))?
 }
+
+/// `table` as a CSV file.
+pub fn csv(table: &Joined) -> Result<Vec<u8>, String> {
+    crate::guard(|| table.csv().into_bytes())
+}
+
+/// `table` as a copy puts it on the clipboard: as HTML, and as text with a tab between cells.
+pub fn copied(table: &Joined, dates: Dates) -> Result<[String; 2], String> {
+    crate::guard(|| [table.html(dates), table.tabbed()])
+}

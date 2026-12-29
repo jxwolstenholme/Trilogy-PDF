@@ -39,7 +39,7 @@ use crate::i18n::{current, fmt, trn};
 use crate::{PdfCraftApp, QuickTool};
 
 /// The rows of a table in view at once in the preview, which scrolls to the rest, and the columns it shows.
-const PREVIEW: (u16, usize) = (12, 26);
+pub(super) const PREVIEW: (u16, usize) = (12, 26);
 
 /// A table found: its page and box, which stay the same when others are found beside it.
 type Place = (usize, [f64; 4]);
@@ -88,10 +88,10 @@ pub(crate) struct TablesState {
 
 /// What a search is for: a change in any part starts a new one.
 #[derive(Clone, PartialEq)]
-struct Key {
-    generation: u64,
-    pages: Vec<usize>,
-    boxes: Vec<Area>,
+pub(super) struct Key {
+    pub generation: u64,
+    pub pages: Vec<usize>,
+    pub boxes: Vec<Area>,
 }
 
 /// What the dialog closed for.
@@ -110,26 +110,31 @@ pub(crate) struct TablesDialog {
     page: usize,
     /// The size of the current page, for a box round the whole of it.
     size: [f64; 2],
+    finder: Finder,
+}
+
+/// Looks for tables off the window's thread, and keeps what it found last.
+pub(super) struct Finder {
     key: Option<Key>,
     queue: Search,
     /// The serial of the search for `key`; a result of any other is stale.
     serial: u64,
     wake: Wake,
     done: Arc<AtomicUsize>,
-    found: Option<Result<Found, String>>,
+    pub found: Option<Result<Found, String>>,
     /// The found tables as they would go in the workbook, for the `join` they were worked out with.
     joined: Option<(bool, Vec<Joined>)>,
-    looks: Vec<Look>,
+    pub looks: Vec<Look>,
     /// What was read in each box, kept while a change to it is searched for.
-    pictures: Vec<(Place, Picture)>,
+    pub pictures: Vec<(Place, Picture)>,
 }
 
 /// What a table's cells become in the workbook.
-struct Look {
+pub(super) struct Look {
     /// The cells with a date, and those with something like one that can't be read for sure.
-    dates: [usize; 2],
+    pub dates: [usize; 2],
     /// The columns with numbers, with dates as text and with dates as dates.
-    numeric: [Vec<bool>; 2],
+    pub numeric: [Vec<bool>; 2],
 }
 
 impl Look {
@@ -143,9 +148,26 @@ impl Look {
     }
 }
 
-impl TablesDialog {
+impl Finder {
+    pub fn new(app: &PdfCraftApp) -> Self {
+        let wake = app.wake.clone();
+        let options = QueueOptions { lanes: 1, name: "tables", ..QueueOptions::default() };
+        Finder {
+            key: None,
+            queue: JobQueue::new(app.host.jobs_shared().clone(), wake.clone(), options),
+            serial: 0,
+            wake,
+            done: Arc::default(),
+            found: None,
+            joined: None,
+            looks: Vec::new(),
+            pictures: Vec::new(),
+        }
+    }
+
     /// Starts a search when `key` is not the one searched for, cancelling the old one, and takes a result that arrived.
-    fn update(&mut self, key: Key, source: impl FnOnce() -> ExportSource) {
+    /// Whether the tables were put together anew.
+    pub fn update(&mut self, key: Key, join: bool, source: impl FnOnce() -> ExportSource) -> bool {
         if self.key.as_ref() != Some(&key) {
             self.queue.reprioritize(|_, _| None);
             self.key = Some(key.clone());
@@ -174,26 +196,37 @@ impl TablesDialog {
             }
         }
         if let Some(Ok(found)) = &self.found
-            && self.joined.as_ref().is_none_or(|(join, _)| *join != self.choices.join)
+            && self.joined.as_ref().is_none_or(|(with, _)| *with != join)
         {
-            let joined = tables::joined(&found.tables, self.choices.join);
+            let joined = tables::joined(&found.tables, join);
             self.looks = joined.iter().map(Look::of).collect();
-            if let Some(i) = self.choices.look_at.take() {
-                let table = found.areas.get(i).and_then(|a| a.table);
-                self.choices.shown = joined.iter().position(|j| table.is_some_and(|t| j.parts.contains(&t))).unwrap_or(0);
-            }
-            self.joined = Some((self.choices.join, joined));
+            self.joined = Some((join, joined));
+            return true;
         }
+        false
     }
 
-    fn tables(&self) -> &[Joined] {
+    pub fn tables(&self) -> &[Joined] {
         self.joined.as_ref().map_or(&[], |(_, t)| t)
+    }
+}
+
+impl TablesDialog {
+    /// Keeps the search to what the choices ask for, and shows the table of a box just made.
+    fn update(&mut self, key: Key, source: impl FnOnce() -> ExportSource) {
+        if self.finder.update(key, self.choices.join, source)
+            && let Some(i) = self.choices.look_at.take()
+            && let Some(Ok(found)) = &self.finder.found
+        {
+            let table = found.areas.get(i).and_then(|a| a.table);
+            self.choices.shown = self.finder.tables().iter().position(|j| table.is_some_and(|t| j.parts.contains(&t))).unwrap_or(0);
+        }
     }
 
     /// The tables that go in the workbook.
     fn ticked(&self) -> Vec<Joined> {
-        let Some(Ok(found)) = &self.found else { return Vec::new() };
-        self.tables().iter().filter(|t| is_on(&self.choices, found, t)).cloned().collect()
+        let Some(Ok(found)) = &self.finder.found else { return Vec::new() };
+        self.finder.tables().iter().filter(|t| is_on(&self.choices, found, t)).cloned().collect()
     }
 }
 
@@ -238,11 +271,11 @@ impl StackDialog for TablesDialog {
             count: self.count,
             page: self.page,
             size: self.size,
-            done: self.done.load(Ordering::Relaxed),
-            found: self.found.as_ref(),
-            tables: self.joined.as_ref().map_or(&[], |(_, t)| t),
-            looks: &self.looks,
-            pictures: &self.pictures,
+            done: self.finder.done.load(Ordering::Relaxed),
+            found: self.finder.found.as_ref(),
+            tables: self.finder.tables(),
+            looks: &self.finder.looks,
+            pictures: &self.finder.pictures,
         };
         let out = FormDialog::new(tl!("Export to Excel").to_owned(), Bind::bound(&mut self.choices))
             .ok_label(tl!("Export…").to_owned())
@@ -323,7 +356,7 @@ fn body(ui: &mut Ui, choices: &mut Choices, view: &View<'_>) -> bool {
 }
 
 /// A name over the rows it is for.
-fn heading(ui: &mut Ui, text: &str) {
+pub(super) fn heading(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).role(TypeRole::BodyStrong).show(ui);
 }
 
@@ -388,7 +421,7 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// What the person has to know about the pages searched.
-fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
+pub(super) fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
     let empty: Vec<usize> = boxes.iter().zip(&found.areas).filter(|(_, m)| m.table.is_none()).map(|(a, _)| a.page).collect();
     let on = |note: Note, in_box: bool| -> Vec<usize> {
         let of = |p: &usize| note != Note::NoText || empty.contains(p) == in_box;
@@ -478,7 +511,7 @@ fn notes(found: &Found, boxes: &[Area]) -> Vec<(Tone, String)> {
 }
 
 /// "Pages 3-5 · 40 rows, 6 columns".
-fn title(table: &Joined) -> String {
+pub(super) fn title(table: &Joined) -> String {
     let [first, last] = table.pages;
     let place = if first == last {
         fmt(tl!("Page {n}"), &[("n", &(first + 1).to_string())])
@@ -517,7 +550,9 @@ fn results(ui: &mut Ui, choices: &mut Choices, found: &Found, view: &View<'_>) {
             }
         });
     });
-    dates(ui, choices, found, view);
+    let ticked = view.tables.iter().zip(view.looks).filter(|(t, _)| is_on(choices, found, t));
+    let count = ticked.fold([0; 2], |n, (_, l)| [n[0] + l.dates[0], n[1] + l.dates[1]]);
+    dates(ui, &mut choices.uk_dates, count);
     choices.shown = choices.shown.min(tables.len().saturating_sub(1));
     heading(ui, tl!("Preview"));
     if tables.len() > 1 {
@@ -544,15 +579,13 @@ fn results(ui: &mut Ui, choices: &mut Choices, found: &Found, view: &View<'_>) {
     }
 }
 
-/// The choice of dates as dates, when the tables ticked have any, and what stays text.
-fn dates(ui: &mut Ui, choices: &mut Choices, found: &Found, view: &View<'_>) {
-    let ticked = view.tables.iter().zip(view.looks).filter(|(t, _)| is_on(choices, found, t));
-    let [read, unread] = ticked.fold([0; 2], |n, (_, l)| [n[0] + l.dates[0], n[1] + l.dates[1]]);
+/// The choice of dates as dates, when the tables have any ([`Look::dates`]), and what stays text.
+pub(super) fn dates(ui: &mut Ui, uk_dates: &mut bool, [read, unread]: [usize; 2]) {
     if read + unread == 0 {
         return;
     }
-    Checkbox::new(Bind::bound(&mut choices.uk_dates)).label(tl!("UK dates (day/month/year)").to_owned()).show(ui);
-    if choices.uk_dates {
+    Checkbox::new(Bind::bound(uk_dates)).label(tl!("UK dates (day/month/year)").to_owned()).show(ui);
+    if *uk_dates {
         if unread > 0 {
             let text = trn(
                 current(),
@@ -596,7 +629,7 @@ impl DisplayOrder<usize> for Lines<'_> {
 impl ItemSource<usize> for Lines<'_> {}
 
 /// `table`, under the letters a spreadsheet gives its columns, with the columns of numbers set right.
-fn preview(ui: &mut Ui, table: &Joined, numeric: &[bool]) {
+pub(super) fn preview(ui: &mut Ui, table: &Joined, numeric: &[bool]) {
     let columns = table.rows.first().map_or(0, Vec::len);
     let keys: Vec<(ColumnKey, String)> = (0..).map(ColumnKey::index).zip(('A'..='Z').map(String::from)).take(columns.min(PREVIEW.1)).collect();
     let numeric = |c: usize| numeric.get(c) == Some(&true);
@@ -647,25 +680,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 fn reopen(app: &mut PdfCraftApp, doc: DocId) {
-    let wake = app.wake.clone();
-    let options = QueueOptions { lanes: 1, name: "tables", ..QueueOptions::default() };
-    let queue = JobQueue::new(app.host.jobs_shared().clone(), wake.clone(), options);
-    let dialog = TablesDialog {
-        doc,
-        choices: app.tables.choices.clone(),
-        count: 0,
-        page: 0,
-        size: [0.0; 2],
-        key: None,
-        queue,
-        serial: 0,
-        wake,
-        done: Arc::default(),
-        found: None,
-        joined: None,
-        looks: Vec::new(),
-        pictures: Vec::new(),
-    };
+    let dialog = TablesDialog { doc, choices: app.tables.choices.clone(), count: 0, page: 0, size: [0.0; 2], finder: Finder::new(app) };
     crate::dialogs::host::open(app, dialog);
 }
 
@@ -676,6 +691,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
             DialogResult::Ok(Answer::Export(tables, dates)) => export(app, tables, dates),
             DialogResult::Ok(Answer::DrawBox) => {
                 app.quick_tool = QuickTool::TableBox;
+                app.table_panel.for_dialog = true;
                 app.notify_tr("Drag a box round the table");
             }
             _ => {}
@@ -699,8 +715,13 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     dialog.update(key, || document.export_source());
 }
 
-/// A box was drawn on `page` of `doc`: the dialog comes back with it.
+/// A box was drawn on `page` of `doc`: the dialog comes back with it when it asked for one, and the Extract tables
+/// panel takes it otherwise.
 pub(crate) fn box_drawn(app: &mut PdfCraftApp, doc: DocId, page: usize, rect: [f32; 4]) {
+    if !std::mem::take(&mut app.table_panel.for_dialog) {
+        super::table_panel::box_drawn(app, doc, page, rect);
+        return;
+    }
     app.quick_tool = QuickTool::Select;
     // The tool outlives the tab it was chosen on.
     if !app.may_copy(doc) {
@@ -716,12 +737,30 @@ pub(crate) fn box_drawn(app: &mut PdfCraftApp, doc: DocId, page: usize, rect: [f
 }
 
 /// Asks where, then writes `tables` to a workbook there.
-fn export(app: &mut PdfCraftApp, tables: Vec<Joined>, dates: Dates) {
+pub(super) fn export(app: &mut PdfCraftApp, tables: Vec<Joined>, dates: Dates) {
+    let count = tables.len();
+    save(app, ["XLSX", "xlsx"], tl!("Export to Excel"), count, move || tables::workbook_with(&tables, dates));
+}
+
+/// Asks where, then writes `table` to a CSV file there.
+pub(super) fn export_csv(app: &mut PdfCraftApp, table: Joined) {
+    save(app, ["CSV", "csv"], tl!("Save table as CSV"), 1, move || tables::csv(&table));
+}
+
+/// Asks where to save a file of this `kind` (its name and extension), then writes there what `make` gives, off the
+/// window's thread.
+fn save(
+    app: &mut PdfCraftApp,
+    [kind, extension]: [&'static str; 2],
+    title: &str,
+    count: usize,
+    make: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+) {
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_owned();
     let folder = super::files::document_folder(doc.path.as_deref());
-    let mut request = PickRequest::save("export.tables").title(tl!("Export to Excel")).filter("XLSX", &["xlsx"]).file_name(format!("{stem}.xlsx"));
+    let mut request = PickRequest::save("export.tables").title(title).filter(kind, &[extension]).file_name(format!("{stem}.{extension}"));
     if let Some(folder) = folder {
         request = request.default_directory(folder);
     }
@@ -731,11 +770,10 @@ fn export(app: &mut PdfCraftApp, tables: Vec<Joined>, dates: Dates) {
         app.export_jobs.submit(id, Priority::VISIBLE, move |_| {
             // Runs on a worker thread: the message is in the window's language.
             crate::i18n::set_current(lang);
-            let written = tables::workbook_with(&tables, dates)
-                .and_then(|bytes| host.files().write(&path, &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string()));
+            let written = make().and_then(|bytes| host.files().write(&path, &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string()));
             match written {
                 Ok(()) => {
-                    let count = trn(lang, tables.len() as u64, "Exported {n} table", "Exported {n} tables");
+                    let count = trn(lang, count as u64, "Exported {n} table", "Exported {n} tables");
                     fmt(tl!("{msg} to {dir}"), &[("msg", &count), ("dir", &path.display().to_string())])
                 }
                 Err(e) => fmt(tl!("Export stopped: {e}"), &[("e", &e)]),

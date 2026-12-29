@@ -421,6 +421,8 @@ pub struct PageSession {
     /// Snapshot: the area just copied (page, view-space rect), kept with a small bar under it
     /// (Print area…, Save as image…).
     pub area_pick: Option<(usize, [f32; 4])>,
+    /// Extract tables: the box drawn round a table, kept with a bar under it (Copy table, Save as Excel…).
+    pub(crate) table_box: Option<pdfcraft_engine::tables::Area>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
     /// Complete the Fill & Sign draft only after its queued edit applies.
@@ -501,6 +503,7 @@ impl PageSession {
             camera_done: None,
             sign: Default::default(),
             area_pick: None,
+            table_box: None,
             fill_text: None,
             fill_text_placement: None,
             fill_selection: Default::default(),
@@ -736,6 +739,7 @@ impl DocView {
         // A Snapshot area names a page by its index and a rectangle on it: after pages were
         // deleted or moved it would outline, print and save a different page.
         self.session.area_pick = None;
+        self.session.table_box = None;
         self.view.go_to = None;
         self.session.flash = None;
         // Thumbnail drags hold page indexes from before the change.
@@ -958,6 +962,8 @@ struct PageBodyCx<'a> {
     tool: QuickTool,
     /// The tool the user picked, before that rule.
     chosen: QuickTool,
+    /// The table in the box of Extract tables is read.
+    table_ready: bool,
     /// The view's rotation this pass: the page view holds the view state while the body runs.
     rotation: u16,
     /// The view's current page this pass.
@@ -1045,6 +1051,8 @@ struct BodyOut {
     turn: Option<bool>,
     /// The Snapshot bar's choice.
     area_choice: Option<crate::zoom_snap::AreaChoice>,
+    /// The command chosen on the bar of a table's box.
+    table_choice: Option<&'static str>,
     /// The selection bar's Copy.
     copy_selected: bool,
     /// What the Camera image controls asked the app for.
@@ -1559,7 +1567,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     )
     .show_at(ui, body.rect);
     let view_picked = session.picked_image;
-    let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
+    let table_box = session.table_box.as_ref().filter(|_| cx.chosen == QuickTool::TableBox).map(|a| (a.page, a.rect.map(|v| v as f32)));
+    let kept = session.area_pick.or(table_box).filter(|_| !session.box_drag.is_active());
     for (page, xf, page_tabs) in &tabs {
         let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
             .highlight_fields(session.highlight_fields)
@@ -1747,6 +1756,13 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         out.area_choice =
             crate::zoom_snap::area_bar(ui, body, body.pages, session.area_pick, cx.rotation, |page| sizes.get(page).copied().unwrap_or_default());
     }
+    if cx.chosen == QuickTool::TableBox
+        && let Some(area) = session.table_box.as_ref().filter(|_| !session.box_drag.is_active())
+    {
+        let sizes = cx.sizes;
+        let size = |page: usize| sizes.get(page).copied().unwrap_or_default();
+        out.table_choice = crate::workflows::table_panel::bar(ui, body, area, cx.rotation, size, cx.table_ready);
+    }
     if cx.unobstructed && matches!(cx.tool, QuickTool::Select | QuickTool::ColumnSelect) {
         out.copy_selected =
             selection::selection_bar(ui, body, session, cx.info, cx.rotation, cx.prefs, cx.allowed && !cx.comments_hidden, cx.can_copy);
@@ -1860,6 +1876,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
     let chosen = app.quick_tool;
+    let table_ready = crate::workflows::table_panel::ready(app);
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();
@@ -1974,6 +1991,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         revisions,
         tool,
         chosen,
+        table_ready,
         rotation: state.rotation,
         current: state.current,
         render_scale: scale,
@@ -2238,6 +2256,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         } else {
             app.finish_marquee(ui.ctx(), index, (page, area));
         }
+    }
+    if let Some(id) = body_out.table_choice {
+        app.run_command(ui.ctx(), id);
     }
     let link_open = follow_link(app, index, clicked_link);
     if let Some((page, link)) = javascript_link {

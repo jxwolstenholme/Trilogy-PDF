@@ -841,6 +841,8 @@ pub struct PdfCraftApp {
     pub(crate) export_jobs: export_ui::ExportJobs,
     /// Export to Excel: the choices last made.
     pub(crate) tables: workflows::tables_ui::TablesState,
+    /// The Extract tables tool.
+    pub(crate) table_panel: workflows::table_panel::TablePanel,
     /// The saved Fill & Sign signature and initials (drawn, typed or an image).
     pub signature: Option<craft::review::SavedSignature>,
     pub initials: Option<craft::review::SavedSignature>,

@@ -1,4 +1,4 @@
-//! Tables on pages: listing them, and writing them to an Excel file.
+//! Tables on pages: listing them, and writing them to an Excel or CSV file.
 
 use pdfcraft_engine::tables::{self, Area, Dates, Found, Joined, MAX_AREAS, Note, Table};
 use serde_json::{Value, json};
@@ -66,14 +66,19 @@ impl Automation {
 
     pub(crate) fn doc_export_tables(&self, a: &Args) -> Result<Value> {
         let path = self.resolve(a.str("path")?, true)?;
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
-            return Err(ToolError::InvalidArgs("path must end in .xlsx".into()));
+        let is = |kind: &str| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind));
+        let csv = is("csv");
+        if !csv && !is("xlsx") {
+            return Err(ToolError::InvalidArgs("path must end in .xlsx or .csv".into()));
         }
         let dates = match a.opt_str("dates")? {
             None | Some("text") => Dates::Text,
             Some("uk") => Dates::DayFirst,
             Some(_) => return Err(Args::wrong("dates", "\"text\" or \"uk\"")),
         };
+        if csv && dates == Dates::DayFirst {
+            return Err(ToolError::InvalidArgs("a .csv file has dates as the page writes them: dates goes with .xlsx".into()));
+        }
         let (tables, found) = self.wanted_tables(a)?;
         let mut warnings = warnings(&found);
         if tables.is_empty() {
@@ -94,6 +99,9 @@ impl Automation {
         if picked.is_empty() {
             return Err(ToolError::InvalidArgs("tables must list at least one table".into()));
         }
+        if csv && picked.len() > 1 {
+            return Err(ToolError::InvalidArgs(format!("a .csv file holds one table and there are {}: pick one with tables", picked.len())));
+        }
         let about: Vec<Value> = picked.iter().map(|(i, t)| about(*i, t, &found.tables)).collect();
         let picked: Vec<Joined> = picked.into_iter().map(|(_, t)| t).collect();
         let [read, unread] = picked.iter().map(Joined::dates).fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
@@ -101,12 +109,15 @@ impl Automation {
             Dates::DayFirst if unread > 0 => warnings.push(format!(
                 "{unread} cells look like dates but do not say which day for sure (a year of two figures, no day or no year), so they were left as text."
             )),
-            Dates::Text if read + unread > 0 => {
+            Dates::Text if !csv && read + unread > 0 => {
                 warnings.push(format!("{} dates were left as text. dates: \"uk\" writes them as dates, read day/month/year.", read + unread));
             }
             _ => {}
         }
-        let bytes = tables::workbook_with(&picked, dates).map_err(failed)?;
+        let bytes = match picked.first().filter(|_| csv) {
+            Some(table) => tables::csv(table).map_err(failed)?,
+            None => tables::workbook_with(&picked, dates).map_err(failed)?,
+        };
         write_atomic(&path, &bytes)?;
         let mut out =
             json!({ "path": path.to_string_lossy(), "bytes": bytes.len(), "tables": about, "pages": page_notes(&found), "warnings": warnings });
