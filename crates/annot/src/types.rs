@@ -422,6 +422,12 @@ pub enum Shape {
     Oval {
         rect: [f64; 4],
     },
+    /// A rectangle or, when `round`, an oval whose border is a row of bumps (§12.5.4, `/BE /S /C`): the bumps go around
+    /// `rect`, so `/Rect` is that much larger.
+    CloudBox {
+        rect: [f64; 4],
+        round: bool,
+    },
     /// A line. An open arrow at `to` is `start: None`, `end: OpenArrow` (the Arrow tool).
     Line {
         from: [f64; 2],
@@ -567,8 +573,8 @@ impl Shape {
         match self {
             Shape::Note { .. } => "Text",
             Shape::TextMarkup { kind, .. } => kind.subtype(),
-            Shape::Rectangle { .. } => "Square",
-            Shape::Oval { .. } => "Circle",
+            Shape::Rectangle { .. } | Shape::CloudBox { round: false, .. } => "Square",
+            Shape::Oval { .. } | Shape::CloudBox { round: true, .. } => "Circle",
             Shape::Line { .. } => "Line",
             Shape::Ink { .. } | Shape::FreehandHighlight { .. } | Shape::Signature { .. } => "Ink",
             Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. } => "FreeText",
@@ -799,9 +805,12 @@ impl Style {
             Shape::TextMarkup { kind: Markup::Underline, .. } => ([0.0, 0.47, 0.84], 1.0),
             Shape::TextMarkup { kind: Markup::StrikeOut, .. } => ([0.89, 0.13, 0.13], 1.0),
             Shape::TextMarkup { kind: Markup::Squiggly, .. } => ([0.18, 0.62, 0.36], 1.0),
-            Shape::Rectangle { .. } | Shape::Oval { .. } | Shape::Line { .. } | Shape::Polygon { .. } | Shape::PolyLine { .. } => {
-                ([0.89, 0.13, 0.13], 2.0)
-            }
+            Shape::Rectangle { .. }
+            | Shape::Oval { .. }
+            | Shape::CloudBox { .. }
+            | Shape::Line { .. }
+            | Shape::Polygon { .. }
+            | Shape::PolyLine { .. } => ([0.89, 0.13, 0.13], 2.0),
             Shape::Callout { .. } => ([0.0, 0.0, 0.0], 1.0),
             Shape::Caret { .. } | Shape::Attachment { .. } => ([0.0, 0.47, 0.84], 1.0),
             Shape::FreehandHighlight { .. } => return Self { color: [1.0, 0.94, 0.0], opacity: 0.35, width: 14.0, ..Self::default() },

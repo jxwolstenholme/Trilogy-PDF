@@ -93,6 +93,9 @@ fn choose_parts(a: &Args, found: &mut pdfcraft_engine::FoundRoom) -> Result<()> 
     Ok(())
 }
 
+/// The page and index of a saved measurement, and its cut-outs.
+type Found = (usize, usize, Vec<Vec<measure::Point>>);
+
 impl Automation {
     /// What the measurements on each layer add up to.
     pub(crate) fn measurement_totals(&self, a: &Args) -> Result<Value> {
@@ -143,7 +146,11 @@ impl Automation {
         Ok(points)
     }
     /// The page, index and cut-outs of the saved area or volume the call names.
-    fn measured_area(&self, a: &Args) -> Result<(usize, usize, Vec<Vec<measure::Point>>)> {
+    fn measured_area(&self, a: &Args) -> Result<Found> {
+        self.measured(a, |kind| kind.is_polygon())?.ok_or_else(|| failed("there is no saved area or volume at that page and index"))
+    }
+    /// The page, index and cut-outs of the saved measurement the call names, when it is of a kind `which` takes.
+    fn measured(&self, a: &Args, which: fn(Kind) -> bool) -> Result<Option<Found>> {
         let page = self.page(a)?;
         let index = a
             .opt_int("index")?
@@ -151,13 +158,15 @@ impl Automation {
             .and_then(|n| n.checked_sub(1))
             .ok_or_else(|| ToolError::InvalidArgs("index must be 1 or more, as measure_list numbers it".into()))?;
         let all = self.doc(a)?.measurements().map_err(failed)?;
-        let found = all.measurements.into_iter().find(|m| m.page == page && m.index == index && m.reading.kind.is_polygon());
-        let found = found.ok_or_else(|| failed("there is no saved area or volume at that page and index"))?;
-        Ok((page, index, found.extras.cutouts))
+        let found = all.measurements.into_iter().find(|m| m.page == page && m.index == index && which(m.reading.kind));
+        Ok(found.map(|m| (page, index, m.extras.cutouts)))
     }
-    /// Move the corners of a saved area or volume, and with `cutouts` those of what is cut out of it.
+    /// Move the points of a saved measurement, and with `cutouts` those of what is cut out of an area.
     pub(crate) fn measurement_reshape(&mut self, a: &Args) -> Result<Value> {
-        let (page, index, had) = self.measured_area(a)?;
+        let (page, index, had) = match a.get("cutouts") {
+            Some(_) => self.measured_area(a)?,
+            None => self.measured(a, |_| true)?.ok_or_else(|| failed("there is no saved measurement at that page and index"))?,
+        };
         let points = self.points_on(a, page, a.get("points"))?;
         let edit = if let Some(outlines) = a.get("cutouts") {
             let outlines = outlines.as_array().filter(|l| l.len() <= measure::MAX_POINTS);

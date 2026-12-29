@@ -405,6 +405,14 @@ pub struct Annotation {
     pub points: Vec<[f32; 2]>,
     /// What is cut out of a measured area, each by its corners, in user space.
     pub cutouts: Vec<Vec<[f32; 2]>>,
+    /// The strokes of a drawing (`/InkList`), in user space; empty for other comments, and for a drawing with more than
+    /// [`MAX_LISTED_STROKE_POINTS`] points.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// What a measurement without a line dimension of its own is: `Angle`, `Count` or `Volume` (`/PCMeasureKind`), or
+    /// `radius` or `diameter` (`/Subj`) for one worked out from points on a circle.
+    pub measure_kind: Option<String>,
+    /// A square's, a circle's, a polygon's or a text box's border is a cloud (`/BE /S /C`).
+    pub cloudy: bool,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`): where it sits and whether it is open.
@@ -947,6 +955,9 @@ mod review_state_tests {
                 no_rotate: false,
                 points: Vec::new(),
                 cutouts: Vec::new(),
+                strokes: Vec::new(),
+                measure_kind: None,
+                cloudy: false,
                 layer: None,
                 text_box: None,
                 popup: None,

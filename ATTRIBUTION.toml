@@ -11,6 +11,171 @@
 # Adobe-authored non-visual technical data allowed by clean-room.md.
 
 [[asset]]
+path = "assets/icons/cloud-oval.svg"
+title = "Cloud drawn as an oval"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "c9ca44b22a095db098582d105fc7769cf69d1c31b9a697fd49cf105480b92e43"
+
+[[asset]]
+path = "assets/icons/cloud-rectangle.svg"
+title = "Cloud drawn as a rectangle"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "af3b034f0b0c4f33fbd91c648886e4ff20e6895bafaef7d9a036db5ebfacfdf3"
+
+[[asset]]
+path = "assets/icons/measure-distance.svg"
+title = "Measuring tool: distance"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "98da8210a854223c336bf096d36ce8f51584810ce3cf456829dc208a903164ff"
+
+[[asset]]
+path = "assets/icons/measure-perimeter.svg"
+title = "Measuring tool: perimeter"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "8aef279d96024a8b9ed10b83e9fa4d34c19a71b630c9e2f6aa2a12f9b30d65b1"
+
+[[asset]]
+path = "assets/icons/measure-area.svg"
+title = "Measuring tool: area"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "ac8327b7faef6eceb4f0637bd1cdfa3deb67ca647eb0989160f2a636bee607c9"
+
+[[asset]]
+path = "assets/icons/measure-rectangle.svg"
+title = "Measuring tool: rectangle"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "e5b552bc50296a1301750baf79bd044f9b716a71ce974c267517c5b0f873d82e"
+
+[[asset]]
+path = "assets/icons/measure-cutout.svg"
+title = "Measuring tool: cutout"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "43cfa4a85a9619794fb22a2f200fa8d7b57305af4d4b17d86ff17edda2a959f1"
+
+[[asset]]
+path = "assets/icons/measure-cutout-shape.svg"
+title = "Measuring tool: cutout shape"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "b0231f4e980387171094a4d853419e82d29316f01a6a0e54a2858cb2a18bc350"
+
+[[asset]]
+path = "assets/icons/measure-volume.svg"
+title = "Measuring tool: volume"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "e6d1695029ea22962fdb2e392e49d43ea94709382dec7135367bc82eda9d1137"
+
+[[asset]]
+path = "assets/icons/measure-count.svg"
+title = "Measuring tool: count"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "f0dbabe31ffc1b514d4b2689a19766ff94418c06042ad9feba4d4f3b8e67dbd3"
+
+[[asset]]
+path = "assets/icons/measure-angle.svg"
+title = "Measuring tool: angle"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "0e9bff9025bd0152f8e348deff4ffcd8ff8658be0aade65c2a2a3da470cd997a"
+
+[[asset]]
+path = "assets/icons/measure-radius.svg"
+title = "Measuring tool: radius"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "1f3bb44806d7745691a7316d9a64e186ba23f3ffbdddbf23aa3b9d6ec7126961"
+
+[[asset]]
+path = "assets/icons/measure-snap.svg"
+title = "Measuring tool: snap to the drawing"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "791ac2ae54bae8a855415a96c4dedd4a3b8ed9dc43f6dc7a2beceaab17867132"
+
+[[asset]]
+path = "assets/icons/measure-diameter.svg"
+title = "Measuring tool: diameter"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "3c96825e643406e39adba7a36bc64415a5b82b1680967c745c09fa2f73306492"
+
+[[asset]]
+path = "assets/icons/measure-calibrate.svg"
+title = "Measuring tool: calibrate"
+author = "Trilogy PDF contributors"
+source = "Drawn for this repository"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/icons/LICENSE-trilogy.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "48c9c0ef8ad6f9b8268d69887022eb5aa9e2360be5a9b0e26e242dc8fcb0aea7"
+
+[[asset]]
 path = "assets/icons/accessibility.svg"
 title = "Lucide icon \"accessibility\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"

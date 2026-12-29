@@ -1,0 +1,9 @@
+cloud-oval.svg, cloud-rectangle.svg and measure-*.svg in this directory.
+
+Original artwork made for this repository, with no third-party material. Licensed like the rest of
+the repository, under either of
+
+  * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+  * MIT license (https://opensource.org/licenses/MIT)
+
+at your option.

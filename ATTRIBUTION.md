@@ -4,10 +4,25 @@
 
 Every asset PdfCraft includes, bundles or uses to build its published material, with its author, source and licence. The policy is in [AGENTS.md](AGENTS.md) §1. The machine-readable list, with the SHA-256 of every asset, is [ATTRIBUTION.toml](ATTRIBUTION.toml). Licence texts are kept beside the assets and summarised in [NOTICE](NOTICE).
 
-## In this repository (119)
+## In this repository (134)
 
 | Asset | Title | Author | Licence | Source | Used for |
 |---|---|---|---|---|---|
+| `assets/icons/cloud-oval.svg` | Cloud drawn as an oval | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/cloud-rectangle.svg` | Cloud drawn as a rectangle | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-distance.svg` | Measuring tool: distance | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-perimeter.svg` | Measuring tool: perimeter | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-area.svg` | Measuring tool: area | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-rectangle.svg` | Measuring tool: rectangle | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-cutout.svg` | Measuring tool: cutout | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-cutout-shape.svg` | Measuring tool: cutout shape | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-volume.svg` | Measuring tool: volume | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-count.svg` | Measuring tool: count | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-angle.svg` | Measuring tool: angle | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-radius.svg` | Measuring tool: radius | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-snap.svg` | Measuring tool: snap to the drawing | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-diameter.svg` | Measuring tool: diameter | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
+| `assets/icons/measure-calibrate.svg` | Measuring tool: calibrate | Trilogy PDF contributors | MIT OR Apache-2.0 | Drawn for this repository | UI icon, embedded via crates/ui-egui/src/icons.rs |
 | `assets/icons/accessibility.svg` | Lucide icon "accessibility" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/accessibility.svg) | UI icon, embedded via crates/ui-egui/src/icons.rs |
 | `assets/icons/square-terminal.svg` | Lucide icon "square-terminal" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/square-terminal.svg) | UI icon, embedded via crates/ui-egui/src/icons.rs |
 | `assets/icons/file-code.svg` | Lucide icon "file-code" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/file-code.svg) | UI icon, embedded via crates/ui-egui/src/icons.rs |

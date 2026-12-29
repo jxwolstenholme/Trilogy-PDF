@@ -407,6 +407,9 @@ impl Automation {
                 }
                 "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
                 "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
+                "cloud_rectangle" | "cloud_oval" => {
+                    Shape::CloudBox { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangular or oval cloud")?), round: kind == "cloud_oval" }
+                }
                 "textbox" => {
                     let font_size = a.opt_num("font_size")?.unwrap_or(12.0);
                     Shape::TextBox { rect: rect_to_user(&info, a.need::<4>("rect", "a text box")?), font_size }
@@ -514,7 +517,9 @@ impl Automation {
         // The fill's and a text box's text's own opacities (the line keeps `opacity`).
         let (fill_opacity, text_opacity) = (a.opt_num("fill_opacity")?, a.opt_num("text_opacity")?);
         let texts = matches!(shape, Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. });
-        if fill_opacity.is_some() && !(texts || matches!(shape, Shape::Rectangle { .. } | Shape::Oval { .. } | Shape::Polygon { .. })) {
+        if fill_opacity.is_some()
+            && !(texts || matches!(shape, Shape::Rectangle { .. } | Shape::Oval { .. } | Shape::CloudBox { .. } | Shape::Polygon { .. }))
+        {
             return Err(ToolError::InvalidArgs(
                 "fill_opacity applies to a rectangle, oval, polygon, cloud, text box, typewriter text or callout".into(),
             ));

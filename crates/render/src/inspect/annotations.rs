@@ -71,6 +71,9 @@ pub(super) const MAX_REMOTE_FILE_SPEC_BYTES: usize = 4096;
 
 const MAX_REMOTE_DESTINATION_NAME_BYTES: usize = 1024;
 
+/// The most points a listed drawing's strokes have together; keep in step with `pdfcraft_annot::MAX_LISTED_STROKE_POINTS`.
+const MAX_LISTED_STROKE_POINTS: usize = 20_000;
+
 /// Text and geometry `DocInfo::annotations` keeps, as counted by [`retained`]. Past it the rest
 /// are not listed: real comments stay far below, many small ones sharing one long string do not.
 pub(super) const MAX_ANNOTATION_BYTES: usize = 64 << 20;
@@ -126,6 +129,7 @@ pub(super) fn retained(a: &Annotation) -> usize {
             a.subtype.len(),
             std::mem::size_of_val(a.quads.as_slice()),
             std::mem::size_of_val(a.points.as_slice()),
+            a.strokes.iter().map(|s| std::mem::size_of_val(s.as_slice()) + std::mem::size_of::<Vec<[f32; 2]>>()).fold(0, usize::saturating_add),
             std::mem::size_of::<Annotation>(),
         ])
         .fold(0, usize::saturating_add)
@@ -149,6 +153,33 @@ impl<'a> Inspector<'a> {
             "Ink" => self.text(d, b"Subj").as_deref() == Some("Signature"),
             _ => false,
         }
+    }
+
+    /// A drawing's strokes as they are listed: none when it has too many points, or one that can't be read.
+    fn strokes(&self, d: &Dictionary) -> Vec<Vec<[f32; 2]>> {
+        let Ok(Object::Array(list)) = d.get(b"InkList").map(|o| self.resolve(o)) else { return Vec::new() };
+        let mut left = MAX_LISTED_STROKE_POINTS;
+        let strokes = list.iter().map(|s| {
+            let a = self.resolve(s).as_array().ok()?;
+            left = left.checked_sub((a.len() / 2).max(1))?;
+            let v: Vec<f32> = a.iter().map(|x| self.resolve(x).as_float().ok().filter(|x| x.is_finite())).collect::<Option<_>>()?;
+            Some(v.as_chunks::<2>().0.to_vec())
+        });
+        strokes.collect::<Option<_>>().unwrap_or_default()
+    }
+
+    fn measure_kind(&self, d: &Dictionary) -> Option<String> {
+        match d.get(b"PCMeasureKind") {
+            Ok(_) => self.name(d, b"PCMeasureKind"),
+            Err(_) if d.has(b"PCMeasurePoints") => self.text(d, b"Subj").filter(|s| matches!(s.as_str(), "radius" | "diameter")),
+            Err(_) => None,
+        }
+    }
+
+    fn cloudy(&self, d: &Dictionary) -> bool {
+        d.get(b"BE").ok().and_then(|o| self.dict(o)).is_some_and(|be| {
+            self.name(be, b"S").as_deref() == Some("C") && be.get(b"I").ok().and_then(|i| self.resolve(i).as_float().ok()).is_some_and(|i| i > 0.0)
+        })
     }
 
     // ── annotations ─────────────────────────────────────────────────────────────────────────
@@ -295,6 +326,9 @@ impl<'a> Inspector<'a> {
                     .collect(),
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_annot::summaries`.
+            let strokes = if subtype == "Ink" { self.strokes(d) } else { Vec::new() };
+            let (measure_kind, cloudy) = (self.measure_kind(d), self.cloudy(d));
             // A callout: its arrow point and knee, and its text box (keep in step with
             // `pdfcraft_annot::summaries`).
             let (points, text_box) = match self.callout(d, rect) {
@@ -350,6 +384,9 @@ impl<'a> Inspector<'a> {
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
                 cutouts,
+                strokes,
+                measure_kind,
+                cloudy,
                 text_box,
                 popup,
             };

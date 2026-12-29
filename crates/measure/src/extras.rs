@@ -323,15 +323,20 @@ pub(crate) fn restate(doc: &mut Document, (r, mut d): (ObjRef, Dict), info: &Rea
         crate::reshape::settled(&mut d);
     }
     d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
+    relabel(doc, (r, d), &info.label, meta)
+}
+
+/// Save `label` as what a measurement now reads, and draw it again.
+pub(crate) fn relabel(doc: &mut Document, (r, mut d): (ObjRef, Dict), label: &str, meta: &Meta) -> Result<()> {
     // The comment's text is the value until somebody writes their own.
     let old = crate::text(doc, &d, b"PCMeasureValue");
     if old.is_empty() || crate::text(doc, &d, b"Contents") == old {
-        d.set(b"Contents".to_vec(), PdfString::text(&info.label));
+        d.set(b"Contents".to_vec(), PdfString::text(label));
         d.remove(b"RC");
     }
-    d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
+    d.set(b"PCMeasureValue".to_vec(), PdfString::text(label));
     // One another program made has no room for the caption yet.
-    if let Some(rect) = widened(doc, &d, &info.label, if old.is_empty() { 16.0 } else { 0.0 }) {
+    if let Some(rect) = widened(doc, &d, label, if old.is_empty() { 16.0 } else { 0.0 }) {
         d.set(b"Rect".to_vec(), rect);
     }
     if let Some(date) = &meta.date {

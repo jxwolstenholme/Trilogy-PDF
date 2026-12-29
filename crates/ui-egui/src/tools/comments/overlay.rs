@@ -1,7 +1,6 @@
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft::behavior::{Input, Sense};
 use craft::pages::ui::PageBody;
-use craft::review::annotate::pick_at;
 use craft::review::ui::annotate::{AnnotationOverlay, BodyPaint};
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule};
 use craft::ui::canvas::ToolContext;
@@ -73,7 +72,8 @@ pub(crate) fn show(
                 on_page.push(a);
             }
         }
-        let mut overlay = AnnotationOverlay::new(tl!("Comments"), &on_page, &selected).bodies(BodyPaint::Only(&settling_ids));
+        let (drawn, chosen) = ringed(info, &on_page, &selected, in_flight.as_ref());
+        let mut overlay = AnnotationOverlay::new(tl!("Comments"), &drawn, &chosen).bodies(BodyPaint::Only(&settling_ids));
         if let Some(edit) = &in_flight {
             overlay = overlay.live(edit);
         }
@@ -81,7 +81,7 @@ pub(crate) fn show(
         let Some(at) = hover.pointer.filter(|p| idle && page.rect.contains(*p)) else { continue };
         let at = body.view.to_doc(at);
         let (tolerance, icon_side) = hover.pick;
-        let under = pick_at(&on_page, at, tolerance, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
+        let under = bridge::picked(&map, &on_page, at, (tolerance, icon_side), &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
         if let Some(a) = under
             && let (page_of, index) = bridge::key_of(a.id)
             && info.annotations.iter().any(|e| e.page == page_of && e.index == index && e.subtype == "Redact")
@@ -93,6 +93,32 @@ pub(crate) fn show(
             .map(|a| hover_shape(a, &markers, icon_side));
         HoverOutline::new(tl!("Comment under the pointer"), shape).show(ui);
     }
+}
+
+/// What the overlay draws for `selected`: a count is shown by a ring round each of its dots, where they are during a drag,
+/// since the framework would join them with a line.
+fn ringed(info: &DocInfo, on_page: &[Marked], selected: &[AnnotationId], live: Option<&AnnotationEdit>) -> (Vec<Marked>, Vec<AnnotationId>) {
+    let mut drawn = on_page.to_vec();
+    let mut chosen = selected.to_vec();
+    let counts = on_page.iter().filter(|m| selected.contains(&m.id)).filter(|m| {
+        let (page, index) = bridge::key_of(m.id);
+        info.annotations.iter().any(|a| (a.page, a.index) == (page, index) && super::is_count(a))
+    });
+    for (n, count) in counts.enumerate() {
+        chosen.retain(|id| *id != count.id);
+        let now = live.and_then(|edit| count.edited(edit)).unwrap_or_else(|| count.clone());
+        let half = count.stroke_width * 0.75;
+        for (d, dot) in now.points.iter().enumerate() {
+            // Ids of their own, far from those of comments and of settling strokes.
+            let id = bridge::id_of(count.page, u32::MAX as usize / 2 - n * pdfcraft_engine::measure::MAX_POINTS - d);
+            let rect = DocRect::new(dot.x - half, dot.y - half, dot.x + half, dot.y + half);
+            let ring =
+                Marked { id, kind: AnnotationKind::Rectangle, rect, points: Vec::new(), strokes: Vec::new(), text: String::new(), ..count.clone() };
+            drawn.push(Marked { handle_rule: HandleRule::NoResize, ..ring });
+            chosen.push(id);
+        }
+    }
+    (drawn, chosen)
 }
 
 /// The outline of `a`: the lines of a text markup, else its extent, with the marker of a commented markup.

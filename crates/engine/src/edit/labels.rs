@@ -410,6 +410,7 @@ fn add_annotation(s: &Shape) -> &'static str {
         Shape::TextMarkup { kind: Markup::Squiggly, .. } => "Add squiggly underline",
         Shape::Rectangle { .. } => "Add rectangle",
         Shape::Oval { .. } => "Add oval",
+        Shape::CloudBox { .. } => "Add cloud",
         Shape::Line { start: LineEnding::None, end: LineEnding::OpenArrow, .. } => "Add arrow",
         Shape::Line { .. } => "Add line",
         Shape::FreehandHighlight { .. } => "Add freehand highlight",

@@ -54,6 +54,7 @@ pub fn kind_label(a: &Annotation) -> &str {
         Some("PolygonCloud") => "Cloud",
         Some("FreeTextTypeWriter") => "Typewriter",
         Some("FreehandHighlight") if a.subtype == "Ink" => "Freehand-Highlight",
+        _ if a.cloudy && matches!(a.subtype.as_str(), "Square" | "Circle") => "Cloud",
         _ => subtype_label(&a.subtype),
     }
 }
@@ -504,6 +505,9 @@ mod tests {
             no_rotate: false,
             points: Vec::new(),
             cutouts: Vec::new(),
+            strokes: Vec::new(),
+            measure_kind: None,
+            cloudy: false,
             layer: None,
             text_box: None,
             popup: None,

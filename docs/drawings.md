@@ -46,7 +46,9 @@ Always check one printed dimension before you rely on the results.
 
 ## Measure
 
-Choose a tool, then click on the drawing.
+The measuring tools are on their own toolbar, which appears above the drawing while you measure (**Measure** in the tools, or any measuring command). Rest the pointer on a button to read its name. The toolbar also turns **Snap to the drawing** on and off and shows the scale; click the scale to change it in the panel. The panel keeps the scale, the layer, the options of the tool in hand and the totals.
+
+Choose a tool, then click on the drawing. **Select and edit**, first on the toolbar, picks up what is already drawn.
 
 | Tool | How |
 |---|---|
@@ -60,11 +62,23 @@ Choose a tool, then click on the drawing.
 | Count | click each item; Enter finishes |
 | Angle, Radius, Diameter | follow the hint in the panel |
 
-Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Lines on a layer that is switched off are ignored. Hold Shift for 45° steps, Backspace removes the last point, Escape starts again.
+Points snap to the lines of the drawing when it was exported from CAD; a scan has no lines to snap to. Lines on a layer that is switched off are ignored. Hold Shift for 45° steps, Backspace removes the last point. Escape gives up what you have begun; press it again to put the tool away and go back to selecting.
+
+### Change a measurement afterwards
+
+Choose **Select and edit** and click a measurement. An area can be clicked anywhere inside it.
+
+- **Distance, perimeter, angle**: drag an end or a corner. The value is worked out again.
+- **Area, volume**: drag a corner (see below).
+- **Count**: drag a dot to move it. **Carry on counting** in the panel adds to the same count: click new items, click a dot again to take it away, then press Enter.
+- **Radius, diameter**: move or delete it, and measure again to change its size.
+- Drag the line itself to move the whole measurement, and press Delete to remove it. **Selected on the page** in the panel changes its colour, thickness and fill.
+
+A volume keeps the depth it was measured with, and **Deduct from the total** can't be changed later: draw it again for those.
 
 ### Correct an area
 
-Choose the **Select** tool and click the edge of an area or a volume. Drag a corner to where it belongs: the area is worked out again and the figure on the drawing changes. The corners of what is cut out of it can be dragged too, and a thin line joins them to the outline while it is selected. The scale, layer, description and colour stay as they are, and each drag is one step for **Undo**.
+Choose **Select and edit** and click an area or a volume. Drag a corner to where it belongs: the area is worked out again and the figure on the drawing changes. The corners of what is cut out of it can be dragged too, and a thin line joins them to the outline while it is selected. The scale, layer, description and colour stay as they are, and each drag is one step for **Undo**.
 
 A corner can't be dragged to where the sides would cross, or where a cut-out would run over the edge or into another one. The shape goes back to what it was and a message says why.
 
@@ -118,7 +132,11 @@ Layers and measurements are saved in the PDF itself in the standard way, so they
 
 ## Mark up
 
-**Mark up drawings** holds ready-made tools: revision cloud, note, callout, arrow, highlighter, "Demolition", "New work" and others. Ctrl+Shift+1 to 9 picks the first nine on Windows; on a Mac, click them.
+**Mark up drawings** holds ready-made tools: revision clouds, note, callout, arrow, highlighter, "Demolition", "New work" and others. Ctrl+Shift+1 to 9 picks the first nine on Windows; on a Mac, click them.
+
+**Draw a cloud** has three buttons. Drag out a **Rectangular cloud** or an **Oval cloud**, or click the corners of a **Cloud of any shape** and press Enter. They are under **Draw** in the comment tools too.
+
+To change a markup later, choose the **Select** tool and click it. Drag it to move it, drag its handles to resize or reshape it, and use **Selected on the page** in the panel for its colour, thickness, fill and words. Delete removes it.
 
 Change the colour, thickness or fill of the tool in hand and use **Add to my tools** to keep it. **Save tool set…** writes your tools to a file; colleagues use **Load tool set…** so everyone marks up the same way.
 

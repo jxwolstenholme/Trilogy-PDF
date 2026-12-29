@@ -13,7 +13,7 @@ use craft::review::annotate::{marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
 
-use super::geometry::{CARET_SIZE, corners, frame, measured_area, on_text, reshapable, resizable};
+use super::geometry::{CARET_SIZE, corners, frame, inside, is_count, on_circle, on_text, own_corners, reshapable, resizable};
 use super::popups::has_popup;
 use super::state::{CommentView, Composer, ComposerKind, PageCx};
 use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, LineEnding, NewAnnotation, PageInfo, QuickTool, Shape, tool_for_default};
@@ -252,12 +252,16 @@ pub(crate) fn rgb8(c: [f32; 3]) -> [u8; 3] {
 
 /// The framework's annotation for `a`, in `map`'s document space, with `members` (its group's subordinates) joined
 /// to its shape.
-// PLAN: `DocInfo` carries no ink strokes, opacity or line width, and the image signatures' aspect lives in the view's
-// signature drag: `strokes` is empty, opacity 1 and width 1, and `aspect` is only a drawn signature's box.
+// PLAN: `DocInfo` carries no opacity or line width, and the image signatures' aspect lives in the view's signature drag:
+// opacity is 1 and width 1 (a count's dots have their own), and `aspect` is only a drawn signature's box.
 pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation], allowed: bool) -> Option<Marked> {
     let info = map.info;
     let page = info.pages.get(a.page)?;
-    let kind = kind_of(&info.annotations, a);
+    // A drawing is picked along its strokes; one listed without them, by its box.
+    let kind = match kind_of(&info.annotations, a) {
+        AnnotationKind::Ink | AnnotationKind::FreehandHighlight if a.strokes.is_empty() => AnnotationKind::Rectangle,
+        kind => kind,
+    };
     let rotation = page.rotation;
     let mut rect = map.doc_rect(a.page, frame(a, rotation));
     for m in members {
@@ -286,7 +290,7 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         Vec::new()
     };
     let drawn_signature = a.fill_sign && a.subtype == "Ink" && rect.height() > 0.0;
-    let handle_rule = if measures(a) && !measured_area(a) {
+    let handle_rule = if on_circle(a) {
         HandleRule::FixedPoints
     } else if kind == AnnotationKind::Callout && a.text_box.is_none() {
         HandleRule::NoResize
@@ -299,14 +303,35 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         kind,
         rect,
         points,
-        strokes: Vec::new(),
+        strokes: a.strokes.iter().map(|s| s.iter().copied().map(doc).collect()).collect(),
         color: a.color.map_or([255, 240, 0], rgb8),
         opacity: 1.0,
-        stroke_width: 1.0,
+        stroke_width: if is_count(a) { map.frame(a.page).map_or(COUNT_DOT, |f| f.doc_len(COUNT_DOT)) } else { 1.0 },
         text: a.contents.clone().unwrap_or_default(),
         locked: a.locked || !allowed,
         aspect: drawn_signature.then(|| rect.width() / rect.height()),
         handle_rule,
+    })
+}
+
+/// How wide a count's dots are taken to be, in points.
+const COUNT_DOT: f64 = pdfcraft_engine::measure::COUNT_DOT;
+
+/// The comment of `anns` (all of one page) at the document point `at`: the topmost whose outline, box or marker is there, else
+/// the topmost that has it inside ([`inside`]).
+pub(super) fn picked(
+    map: &PageMap<'_>,
+    anns: &[Marked],
+    at: Point,
+    (tolerance, icon_side): (f64, f64),
+    markers: &[(AnnotationId, Rect)],
+) -> Option<AnnotationId> {
+    pick_at(anns, at, tolerance, icon_side, markers).or_else(|| {
+        let within = |a: &&Marked| {
+            let (page, index) = key_of(a.id);
+            a.rect.contains(at) && engine(map.info, page, index).is_some_and(|e| inside(e, map.to_user(page, at).map(|v| v as f32)))
+        };
+        anns.iter().rev().find(within).map(|a| a.id)
     })
 }
 
@@ -407,7 +432,7 @@ pub(crate) fn parts(
     let Some(at) = map.to_page(page, screen) else { return Vec::new() };
     let anns: Vec<Marked> = annotations(info, map, QuickTool::Select, true).into_iter().filter(|a| a.page == page).collect();
     let markers = marker_boxes(map, &anns, icon_side);
-    let Some(id) = pick_at(&anns, at, tolerance, icon_side, &markers) else { return Vec::new() };
+    let Some(id) = picked(map, &anns, at, (tolerance, icon_side), &markers) else { return Vec::new() };
     let Some(found) = anns.iter().find(|a| a.id == id) else { return Vec::new() };
     // A markup's lines, or its box when it has none (a highlight with no /QuadPoints is picked by its box too).
     let lines: Vec<Rect> = if found.kind.is_markup() { found.points.chunks(4).filter_map(bounds).collect() } else { Vec::new() };
@@ -461,14 +486,14 @@ pub(crate) fn parts(
 }
 
 /// Whether a comment is a measurement.
-fn measures(a: &Annotation) -> bool {
-    matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"))
+pub(crate) fn is_measurement(a: &Annotation) -> bool {
+    is_count(a) || matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"))
 }
 
 /// Whether the comment `id` is a measurement.
 pub(super) fn is_measured(info: &DocInfo, id: AnnotationId) -> bool {
     let (page, index) = key_of(id);
-    engine(info, page, index).is_some_and(measures)
+    engine(info, page, index).is_some_and(is_measurement)
 }
 
 fn engine(info: &DocInfo, page: usize, index: usize) -> Option<&Annotation> {
@@ -498,7 +523,7 @@ pub(super) fn edited_user_rect(map: &PageMap<'_>, a: &Annotation, edit: &Annotat
 /// `Place` opens a composer draft (or asks for an attachment's file) on `view` and gives none itself.
 pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
     match e {
-        AnnotationEdit::Create(a) => create(&a, map, prefs),
+        AnnotationEdit::Create(a) => create(&a, map, view.drawing_with(a.kind)?, prefs),
         AnnotationEdit::Move { ids, delta } => moved(&ids, delta, map, info),
         AnnotationEdit::Resize { id, rect } => {
             let (page, index) = key_of(id);
@@ -510,8 +535,11 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
             let (page, index) = key_of(id);
             let a = engine(info, page, index).filter(|a| reshapable(a))?;
             let mut points: Vec<[f64; 2]> = points.iter().map(|p| map.to_user(page, *p)).collect();
+            if is_count(a) {
+                return Some(Edit::ReshapeAnnotation { page, index, points });
+            }
             // A drag moves one corner: of the outline, or of something cut out of it.
-            let holes = points.split_off(a.points.len().min(points.len()));
+            let holes = points.split_off(own_corners(a).min(points.len()));
             let moved = |new: &[[f64; 2]], old: &mut dyn Iterator<Item = [f32; 2]>| {
                 new.iter().zip(old).any(|(n, o)| (n[0] - f64::from(o[0])).hypot(n[1] - f64::from(o[1])) > 0.002)
             };
@@ -638,8 +666,7 @@ fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, 
     (!edits.is_empty()).then(|| Edit::Batch { label: "Erase".into(), edits })
 }
 
-fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
-    let tool = CommentTool::from_kind(a.kind)?;
+fn create(a: &Marked, map: &PageMap<'_>, tool: CommentTool, prefs: &CommentPrefs) -> Option<Edit> {
     let page = map.page_rect(a.page)?;
     let user = |p: Point| map.to_user(a.page, Point::new(p.x.clamp(page.x0, page.x1), p.y.clamp(page.y0, page.y1)));
     let pts: Vec<[f64; 2]> = a.points.iter().map(|p| user(*p)).collect();
@@ -657,6 +684,9 @@ fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
             start: LineEnding::None,
             end: if a.kind == AnnotationKind::Arrow { LineEnding::OpenArrow } else { LineEnding::None },
         },
+        AnnotationKind::Rectangle | AnnotationKind::Oval if tool.is_cloud() => {
+            Shape::CloudBox { rect: boxed(), round: a.kind == AnnotationKind::Oval }
+        }
         AnnotationKind::Rectangle => Shape::Rectangle { rect: boxed() },
         AnnotationKind::Oval => Shape::Oval { rect: boxed() },
         AnnotationKind::Polygon | AnnotationKind::Cloud => Shape::Polygon { vertices: pts, cloud: a.kind == AnnotationKind::Cloud },

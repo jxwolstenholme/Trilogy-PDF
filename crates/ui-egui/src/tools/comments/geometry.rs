@@ -20,23 +20,51 @@ pub(super) fn resizable(a: &Annotation) -> bool {
 }
 
 /// Lines, connected lines, polygons, clouds and callouts: their ends, corners, or a callout's
-/// arrow point and knee have handles of their own (a measured length or angle keeps the points it measured,
-/// and a locked comment its shape).
+/// arrow point and knee have handles of their own, and so has each dot of a count. A measurement is worked out again
+/// when they move. A radius and a diameter keep the curve they measured ([`on_circle`]), and a locked comment its shape.
 pub(super) fn reshapable(a: &Annotation) -> bool {
-    (matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") || is_callout(a))
-        && !a.points.is_empty()
-        && !a.locked
-        && (measured_area(a) || !a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension")))
+    let shaped = matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") || is_callout(a);
+    !a.locked && !on_circle(a) && (shaped && !a.points.is_empty() || is_count(a) && !a.strokes.is_empty())
 }
 
-/// A measured area or volume: it is worked out again when its corners move.
-pub(super) fn measured_area(a: &Annotation) -> bool {
-    a.subtype == "Polygon" && a.intent.as_deref() == Some("PolygonDimension")
+/// A radius or a diameter: it is worked out from points on a curve that aren't drawn, so its line has no handles.
+pub(super) fn on_circle(a: &Annotation) -> bool {
+    matches!(a.measure_kind.as_deref(), Some("radius" | "diameter"))
 }
 
-/// The corners a comment is reshaped by: those of its outline, then those of what is cut out of it.
+/// A count of items: a drawing with a dot on each.
+pub(crate) fn is_count(a: &Annotation) -> bool {
+    a.subtype == "Ink" && a.measure_kind.as_deref() == Some("Count")
+}
+
+/// A measured angle: its points are those it is measured between, then those of the arc drawn at its corner.
+fn is_angle(a: &Annotation) -> bool {
+    a.measure_kind.as_deref() == Some("Angle")
+}
+
+/// How many of a comment's points it is reshaped by.
+pub(super) fn own_corners(a: &Annotation) -> usize {
+    if is_angle(a) { a.points.len().min(3) } else { a.points.len() }
+}
+
+/// The corners a comment is reshaped by: those of its outline, then those of what is cut out of it. A count's are its dots.
 pub(super) fn corners(a: &Annotation) -> impl Iterator<Item = [f32; 2]> + '_ {
-    a.points.iter().chain(a.cutouts.iter().flatten()).copied()
+    let dots = if is_count(a) { a.strokes.as_slice() } else { &[] };
+    a.points.iter().take(own_corners(a)).chain(a.cutouts.iter().flatten()).chain(dots.iter().filter_map(|s| s.first())).copied()
+}
+
+/// Whether the point `at` lies inside a polygon, a cloud or a measured area, less what is cut out of it: a click there
+/// selects it, as one inside a rectangle does.
+pub(super) fn inside(a: &Annotation, at: [f32; 2]) -> bool {
+    if a.subtype != "Polygon" {
+        return false;
+    }
+    let within = |ring: &[[f32; 2]]| {
+        let sides = ring.iter().zip(ring.iter().cycle().skip(1));
+        let crossed = sides.filter(|(p, q)| (p[1] > at[1]) != (q[1] > at[1]) && at[0] < (q[0] - p[0]) * (at[1] - p[1]) / (q[1] - p[1]) + p[0]);
+        crossed.count() % 2 == 1
+    };
+    within(&a.points) && !a.cutouts.iter().any(|c| within(c))
 }
 
 /// A callout whose text box and leader line PdfCraft can read.

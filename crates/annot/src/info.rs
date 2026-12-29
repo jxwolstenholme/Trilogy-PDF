@@ -8,6 +8,9 @@ use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
 
+/// The most points a listed drawing's strokes have together: past it, it is picked by its box.
+pub const MAX_LISTED_STROKE_POINTS: usize = 20_000;
+
 /// One comment as the viewer lists it (the same fields and rules as
 /// `pdfcraft_render::Annotation`), read straight from the object graph. The engine uses it to
 /// refresh the comment list after a comment edit without re-inspecting the whole document.
@@ -43,6 +46,14 @@ pub struct Summary {
     pub points: Vec<[f32; 2]>,
     /// What is cut out of a measured area, each by its corners, in user space.
     pub cutouts: Vec<Vec<[f32; 2]>>,
+    /// The strokes of a drawing (`/InkList`), in user space; empty for other comments, and for a drawing with more than
+    /// [`MAX_LISTED_STROKE_POINTS`] points.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// What a measurement without a line dimension of its own is: `Angle`, `Count` or `Volume` (`/PCMeasureKind`), or
+    /// `radius` or `diameter` (`/Subj`) for one worked out from points on a circle.
+    pub measure_kind: Option<String>,
+    /// A square's, a circle's, a polygon's or a text box's border is a cloud (`/BE /S /C`).
+    pub cloudy: bool,
     /// The layer that shows or hides it (`/OC`).
     pub layer: Option<ObjRef>,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
@@ -215,6 +226,13 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_render::inspect`.
+            let strokes = if subtype == "Ink" { listed_strokes(doc, d) } else { Vec::new() };
+            let measure_kind = match d.get(b"PCMeasureKind").map(|o| doc.resolve(o)) {
+                Some(o) => o.as_name().map(|n| String::from_utf8_lossy(n).into_owned()),
+                None if d.contains(b"PCMeasurePoints") => text_value(doc, d, b"Subj").filter(|s| matches!(s.as_str(), "radius" | "diameter")),
+                None => None,
+            };
             let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));
@@ -255,6 +273,14 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 points,
                 layer: super::layers::shown_with(doc, d),
                 cutouts: super::appearance::cutouts(d).into_iter().map(|c| c.into_iter().map(|(x, y)| [x as f32, y as f32]).collect()).collect(),
+                strokes,
+                measure_kind,
+                cloudy: d.get(b"BE").map(|o| doc.resolve(o)).is_some_and(|be| {
+                    be.as_dict().is_some_and(|be| {
+                        let named = |k: &[u8]| be.get(k).map(|o| doc.resolve(o));
+                        named(b"S").is_some_and(|s| s.as_name() == Some(b"C")) && named(b"I").and_then(|i| i.as_f64()).is_some_and(|i| i > 0.0)
+                    })
+                }),
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
             });
@@ -262,6 +288,21 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
     out
+}
+
+/// A drawing's strokes as they are listed: none when it has too many points, or one that can't be read.
+fn listed_strokes(doc: &Document, d: &Dict) -> Vec<Vec<[f32; 2]>> {
+    let list = d.get(b"InkList").map(|l| doc.resolve(l));
+    let mut left = MAX_LISTED_STROKE_POINTS;
+    let strokes = list.as_deref().and_then(Object::as_array).into_iter().flatten().map(|s| {
+        let s = doc.resolve(s);
+        let a = s.as_array()?;
+        // Charged before the numbers are read: a shared array costs each time it is listed.
+        left = left.checked_sub((a.len() / 2).max(1))?;
+        let v: Vec<f32> = a.iter().map(|x| doc.resolve(x).as_f64().map(|x| x as f32).filter(|x| x.is_finite())).collect::<Option<_>>()?;
+        Some(v.as_chunks::<2>().0.to_vec())
+    });
+    strokes.collect::<Option<_>>().unwrap_or_default()
 }
 
 /// Change a comment's author (`/T`), subject (`/Subj`) and, for notes, icon (`/Name`, redrawn).

@@ -694,14 +694,14 @@ fn run_on_layer(doc: &mut pdfcraft_cos::Document, layer: &str, edit: &Edit, cx: 
     Ok(())
 }
 
-/// Give an annotation other corners. A measured area is worked out again from them, and from those of its cut-outs.
+/// Give an annotation other points. A measurement is worked out again from them, an area also from those of its cut-outs.
 fn reshape(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
         Edit::ReshapeArea { page, index, points, cutouts } => {
             measure::reshape::set_outline(doc, *page, *index, points, Some(cutouts), &cx.meta())?;
         }
-        Edit::ReshapeAnnotation { page, index, points } if measure::reshape::is_shaped(doc, *page, *index) => {
-            measure::reshape::set_outline(doc, *page, *index, points, None, &cx.meta())?;
+        Edit::ReshapeAnnotation { page, index, points } if measure::reshape::is_measured(doc, *page, *index) => {
+            measure::reshape::set_points(doc, *page, *index, points, &cx.meta())?;
         }
         Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
         _ => {}

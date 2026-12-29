@@ -508,7 +508,7 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
     for event in view.tool.take_edits() {
         let (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = event else { continue };
         if let AnnotationEdit::Create(a) = &after
-            && let Some(tool) = CommentTool::from_kind(a.kind)
+            && let Some(tool) = view.drawing_with(a.kind)
         {
             view.settle(now, a.page, tool, &settled_points(a, map));
         }

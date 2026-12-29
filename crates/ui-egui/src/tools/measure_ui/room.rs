@@ -81,6 +81,10 @@ impl Default for RoomState {
     }
 }
 impl RoomState {
+    /// Whether a room is shown or waited for.
+    pub(super) fn under_way(&self) -> bool {
+        self.found.is_some() || self.wanted.is_some()
+    }
     /// Forget the room shown or waited for.
     pub(super) fn drop_room(&mut self) {
         self.wanted = None;

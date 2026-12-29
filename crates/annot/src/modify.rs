@@ -712,6 +712,11 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
         moved.push((k, v));
     }
+    // The points on the curve a radius or a diameter was worked out from, so that it goes on being one.
+    let circle = annot.get(b"PCMeasurePoints").map(|o| doc.resolve(o));
+    if let Some(v) = circle.as_deref().and_then(Object::as_array).filter(|a| a.len() / 2 <= MAX_POINTS).and_then(|a| shift(doc, a, true)) {
+        moved.push((b"PCMeasurePoints", v));
+    }
     // The strokes of a drawing, and what is cut out of a measured area.
     for (key, name, each) in [
         (&b"InkList"[..], "the comment's /InkList", "a stroke of the comment's /InkList"),
@@ -950,6 +955,25 @@ pub fn set_measured_points(doc: &mut Document, page: usize, index: usize, points
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
     put_points(doc, r, d, points, meta)
+}
+
+/// Give a drawing that is a dot at each point (a count's) the dots `points`; its value is the caller's to work out again.
+pub fn set_dots(doc: &mut Document, page: usize, index: usize, points: &[[f64; 2]], meta: &Meta) -> Result<(), AnnotError> {
+    let (_, r) = annot_ref(doc, page, index)?;
+    unlocked(doc, r)?;
+    let d = annot_dict(doc, r);
+    if d.name(b"Subtype") != Some(b"Ink") || points.len() > MAX_POINTS {
+        return Err(AnnotError::Invalid(format!("a count has at most {MAX_POINTS} dots")));
+    }
+    let style = Style { width: appearance::border_width(&d), ..Style::default() };
+    let rect = rect_for(&Shape::Ink { strokes: points.iter().map(|p| vec![*p]).collect() }, &style)?;
+    let before = d;
+    doc.update_dict(r, |d| {
+        d.set(b"InkList".to_vec(), Object::Array(points.iter().map(|p| num_array(p)).collect()));
+        d.set(b"Rect".to_vec(), num_array(&rect));
+        touch(d, meta);
+    })?;
+    redraw_or_restore(doc, r, before)
 }
 
 fn put_points(doc: &mut Document, r: ObjRef, d: Dict, points: &[[f64; 2]], meta: &Meta) -> Result<(), AnnotError> {

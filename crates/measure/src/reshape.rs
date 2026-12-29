@@ -1,8 +1,8 @@
-//! Moving the corners of an area or a volume that is already saved.
+//! Moving the points of a measurement that is already saved.
 use pdfcraft_annot::Meta;
 use pdfcraft_cos::{Dict, Document, Object};
 
-use crate::{Extras, Kind, Point, Result, Scale, cutouts, distance, invalid, open_polygon};
+use crate::{Extras, Kind, MeasureError, Point, Result, Scale, angle, cutouts, distance, invalid, open_polygon};
 
 /// Points this close to where they were haven't been moved: a view keeps them less exactly than the file does.
 const STILL: f64 = 0.002;
@@ -10,11 +10,6 @@ const STILL: f64 = 0.002;
 /// The kind of the measurement `d`, if its corners can be moved.
 fn shaped(doc: &Document, d: &Dict) -> Option<crate::Kind> {
     crate::claimed_kind(doc, d).filter(|k| k.is_polygon()).filter(|_| d.contains(b"Measure"))
-}
-
-/// Whether the annotation at `page` and `index` is an area or a volume, whose corners [`set_outline`] moves.
-pub fn is_shaped(doc: &Document, page: usize, index: usize) -> bool {
-    crate::annot(doc, page, index).is_ok_and(|(_, d)| shaped(doc, &d).is_some())
 }
 
 /// Refuse a shape whose area would be nonsense, or that nobody could see.
@@ -30,13 +25,18 @@ fn sound(doc: &Document, page: usize, kind: Kind, points: &[Point]) -> Result<()
     if flat(points) {
         return Err(invalid("the corners lie on one line, so there is no area between them"));
     }
+    on_sheet(doc, page, points, "the area would be off the page")
+}
+
+/// Refuse, saying `off_page`, points of which nothing would be seen on the page.
+fn on_sheet(doc: &Document, page: usize, points: &[Point], off_page: &str) -> Result<()> {
     let (w, h) = crate::page(doc, page)?.display_size(doc);
     let sheet = [crate::view_to_user(doc, page, [0.0, 0.0])?, crate::view_to_user(doc, page, [w, h])?];
     let off = |k: usize| {
         let of = |s: &[Point], pick: fn(f64, f64) -> f64, from: f64| s.iter().filter_map(|p| p.get(k)).copied().fold(from, pick);
         of(points, f64::max, f64::MIN) <= of(&sheet, f64::min, f64::MAX) || of(points, f64::min, f64::MAX) >= of(&sheet, f64::max, f64::MIN)
     };
-    if off(0) || off(1) { Err(invalid("the area would be off the page")) } else { Ok(()) }
+    if off(0) || off(1) { Err(invalid(off_page)) } else { Ok(()) }
 }
 
 /// Whether an outline is a line and no area: narrower across than anybody could draw.
@@ -134,6 +134,100 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
         d.set(b"Rect".to_vec(), rect);
     }
     crate::extras::restate(doc, (r, d), &info, &scale, &extras, meta)
+}
+
+/// Give the measurement at `page` and `index` the points `points` (user space), and work its value out again: the corners of
+/// an area or a volume ([`set_outline`]), the ends of a distance, the points along a perimeter, the arm, apex and arm of an
+/// angle, or the dots of a count, which can be more or fewer than it had. Its scale, description, layer and look stay. What
+/// would measure nothing or be off the page is refused, as are a radius and a diameter, whose circle comes from other points
+/// than are drawn.
+pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[Point], meta: &Meta) -> Result<()> {
+    let (_, d) = crate::annot(doc, page, index)?;
+    let kind = crate::saved_kind(doc, &d, &mut crate::circle::Fits::default(), &mut 0, usize::MAX);
+    match kind.ok_or_else(|| invalid("there is no measurement there"))? {
+        Kind::Area | Kind::Volume => set_outline(doc, page, index, points, None, meta),
+        Kind::Radius | Kind::Diameter => Err(invalid("a radius or a diameter can't be reshaped: delete it and measure the curve again")),
+        _ if crate::extras::locked(doc, &d) => Err(invalid("the measurement is locked")),
+        Kind::Angle => set_angle(doc, (page, index), &d, points, meta),
+        Kind::Count => set_count(doc, (page, index), points, meta),
+        kind @ (Kind::Distance | Kind::Perimeter) => set_length(doc, (page, index), (&d, kind), points, meta),
+    }
+}
+
+/// Whether [`set_points`] can give the annotation at `page` and `index` other points or says why not: it is a measurement.
+pub fn is_measured(doc: &Document, page: usize, index: usize) -> bool {
+    crate::annot(doc, page, index).is_ok_and(|(_, d)| match crate::claimed_kind(doc, &d) {
+        Some(Kind::Angle | Kind::Count) => true,
+        Some(_) => d.contains(b"Measure"),
+        None => false,
+    })
+}
+
+const OFF_PAGE: &str = "the measurement would be off the page";
+
+fn set_length(doc: &mut Document, (page, index): (usize, usize), (d, kind): (&Dict, Kind), points: &[Point], meta: &Meta) -> Result<()> {
+    let scale = Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("measurement has no scale"))?)?;
+    let points = still(points, &crate::vertices(doc, d, kind)?);
+    crate::validate_geometry(kind, &points)?;
+    on_sheet(doc, page, &points, OFF_PAGE)?;
+    let info = crate::reading(kind, &points, &scale)?;
+    let part = part(doc, page, index);
+    let (first, away) = start(doc, page, &points, &scale, part)?;
+    pdfcraft_annot::set_measured_points(doc, page, index, &points, meta).map_err(|e| invalid(&e.to_string()))?;
+    let (r, mut d) = crate::annot(doc, page, index)?;
+    mark(&mut d, AWAY, away.then_some(1));
+    mark(&mut d, FROM, first.filter(|first| *first > 0).and_then(|first| i64::try_from(first).ok()));
+    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
+        d.set(b"Rect".to_vec(), rect);
+    }
+    crate::extras::restate(doc, (r, d), &info, &scale, &Extras::default(), meta)
+}
+
+fn set_angle(doc: &mut Document, (page, index): (usize, usize), d: &Dict, points: &[Point], meta: &Meta) -> Result<()> {
+    let was = crate::vertices(doc, d, Kind::Angle)?;
+    if points.len() != was.len() {
+        return Err(invalid("an angle has three points: a point on one side, the corner, and a point on the other side"));
+    }
+    let points = still(points, &was);
+    angle::validate(&points)?;
+    on_sheet(doc, page, &points, OFF_PAGE)?;
+    let scale = match d.get(b"Measure") {
+        Some(own) => Scale::read(doc, own)?,
+        None => crate::scale_here(doc, &crate::page(doc, page)?, &points),
+    };
+    let info = angle::reading(&points, &scale)?;
+    if info.value < angle::MIN_DEGREES {
+        return Err(MeasureError::AngleTooSmall { degrees: info.value, min: angle::MIN_DEGREES });
+    }
+    // An arc drawn at a distance of its own keeps it; one at the usual distance keeps to that.
+    let mut drawn = points.clone();
+    if let (Some(set), Ok((apex, side, _))) = (own_radius(doc, d, &was), angle::arms(&points)) {
+        drawn.push([side[0].mul_add(set, apex[0]), side[1].mul_add(set, apex[1])]);
+    }
+    let path = angle::path(&drawn)?;
+    pdfcraft_annot::set_measured_points(doc, page, index, &path, meta).map_err(|e| invalid(&e.to_string()))?;
+    let (r, mut d) = crate::annot(doc, page, index)?;
+    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
+        d.set(b"Rect".to_vec(), rect);
+    }
+    crate::extras::relabel(doc, (r, d), &info.label, meta)
+}
+
+/// How far from its corner the arc of the saved angle `d` with the points `was` is drawn, when that was chosen for it.
+fn own_radius(doc: &Document, d: &Dict, was: &[Point]) -> Option<f64> {
+    let vertices = doc.resolve(d.get(b"Vertices")?);
+    let at = |i: usize| vertices.as_array().and_then(|v| v.get(i)).and_then(|v| doc.resolve(v).as_f64());
+    let radius = distance(*was.get(1)?, [at(6)?, at(7)?]);
+    (radius.is_finite() && (radius - angle::radius(was).ok()?).abs() > STILL).then_some(radius)
+}
+
+fn set_count(doc: &mut Document, (page, index): (usize, usize), points: &[Point], meta: &Meta) -> Result<()> {
+    crate::validate_geometry(Kind::Count, points)?;
+    on_sheet(doc, page, points, OFF_PAGE)?;
+    let info = crate::extras::count(points)?;
+    pdfcraft_annot::set_dots(doc, page, index, points, meta).map_err(|e| invalid(&e.to_string()))?;
+    let found = crate::annot(doc, page, index)?;
+    crate::extras::relabel(doc, found, &info.label, meta)
 }
 
 /// Which point of a length its scale is looked up at, counted from 0, when that isn't the first: an area starts at another
