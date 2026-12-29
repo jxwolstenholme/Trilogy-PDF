@@ -140,7 +140,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
             title: "Compare",
             items: &[
                 item("Select files to compare", "git-compare", "doc.compare", Ready),
-                item("Overlay drawings", "layers", "doc.overlay", Ready),
+                item("Overlay pages", "layers", "doc.overlay", Ready),
                 item("Compare drawing sets", "layers", "doc.overlay_sets", Ready),
             ],
         }],

@@ -533,6 +533,8 @@ pub enum ViewAction {
     Split,
     /// Split before each selected page: opens Split on that mode.
     SplitBeforeSelected,
+    /// Lay two pages on each other: the two selected, or this one and another to choose.
+    OverlayPages,
     /// Copy the selected pages (Cut also deletes them).
     CopyPages {
         cut: bool,
@@ -2514,6 +2516,9 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         }
         Some(PageMenuAction::AddImage) => {
             app.add_image_dialog();
+        }
+        Some(PageMenuAction::OverlayPage(page)) => {
+            crate::overlay_ui::open_dialog(app, Some(page));
         }
         Some(PageMenuAction::DeletePage(page)) => {
             app.request_delete_pages(index, vec![page]);

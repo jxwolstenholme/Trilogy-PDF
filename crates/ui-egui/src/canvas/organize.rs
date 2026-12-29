@@ -122,7 +122,7 @@ fn commit_reorder(view: &mut DocView, mut pages: Vec<usize>, to: usize, copy: bo
     view.selected = Selection::new((to..to + count).collect(), Some(to), Some(to));
 }
 
-/// The page menu's rows: Extract, Split, Replace, a rule, Cut, Copy, Paste after.
+/// The page menu's rows: Extract, Split, Replace, Overlay, a rule, Cut, Copy, Paste after.
 fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
     if MenuItem::new(tl!("Extract pages")).show(ui).ran {
         view.pending_action = Some(ViewAction::Extract);
@@ -132,6 +132,9 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
     }
     if MenuItem::new(tl!("Replace pages…")).enabled(editable).show(ui).ran {
         view.pending_action = Some(ViewAction::ReplacePages);
+    }
+    if MenuItem::new(tl!("Overlay pages…")).show(ui).ran {
+        view.pending_action = Some(ViewAction::OverlayPages);
     }
     Divider::horizontal().show(ui);
     if MenuItem::new(tl!("Cut")).enabled(editable).show(ui).ran {

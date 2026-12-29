@@ -31,6 +31,7 @@ pub(crate) enum PageMenuAction {
     EditPdf,
     AddText,
     AddImage,
+    OverlayPage(usize),
     DeletePage(usize),
     ExportPdf,
     Find,
@@ -161,6 +162,7 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
     }
     rows.push(item(tl!("Add bookmark").to_string(), perms.can_assemble, A::AddBookmark));
     rows.push(item(tl!("Take a snapshot").to_string(), perms.can_copy, A::TakeSnapshot));
+    rows.push(item(tl!("Overlay with another page…").to_string(), perms.can_copy, A::OverlayPage(page)));
     rows.push(PageMenuRow::Separator);
     // PLAN: `MenuItem` has no emphasis prop, so "Edit this PDF" (the primary row) shows in the normal weight.
     rows.push(item(tl!("Edit this PDF").to_string(), perms.can_modify, A::EditPdf));
