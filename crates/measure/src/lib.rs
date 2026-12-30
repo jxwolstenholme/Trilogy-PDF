@@ -632,9 +632,10 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
+    pdfcraft_annot::write_figure(&mut d, if new.kind == Kind::Count { Default::default() } else { new.style.figure });
     // Leave room for the readable numeric caption above the geometry; a count draws none.
     if new.kind != Kind::Count
-        && let Some(rect) = extras::widened(doc, &d, &info.label, 16.0)
+        && let Some(rect) = extras::widened(doc, &d, &info.label, pdfcraft_annot::figure_room(&d))
     {
         d.set(b"Rect".to_vec(), rect);
     }

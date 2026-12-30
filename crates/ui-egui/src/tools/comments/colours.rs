@@ -7,7 +7,8 @@ use craft::behavior::Mixed;
 use craft::color_ui::ui::SwatchPalette;
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::form::Field;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::ColorRequest;
 
@@ -95,6 +96,12 @@ pub(crate) fn palette(ui: &mut egui::Ui, label: &str, current: Option<Rgb>, key:
     PalettePick { picked, request: out.pick_color }
 }
 
+/// [`palette`] with its label shown before it, where the text has a colour as well as the line.
+pub(crate) fn labelled_palette(ui: &mut egui::Ui, label: &'static str, current: Option<Rgb>, key: &str, recent: &RecentColours) -> PalettePick {
+    let field = Field::new(label).id_salt(format!("{key}-field")).show(ui, |ui, _| palette(ui, label, current, key, recent));
+    field.inner.unwrap_or_default()
+}
+
 /// What a none-or-colour choice reported this pass.
 #[derive(Default)]
 pub(crate) struct ColourChoice {
@@ -122,6 +129,11 @@ pub(crate) fn fill_choice(ui: &mut egui::Ui, current: Option<Rgb>, key: &str, re
 /// "Same as text" above the palette, for a border that takes the text's colour unless picked.
 pub(crate) fn border_choice(ui: &mut egui::Ui, current: Option<Rgb>, key: &str, recent: &RecentColours) -> ColourChoice {
     choice(ui, tl!("Same as text"), current, key, recent)
+}
+
+/// "Same as line" above the palette, for a measurement's figure, which takes the line's colour unless picked.
+pub(crate) fn figure_choice(ui: &mut egui::Ui, current: Option<Rgb>, key: &str, recent: &RecentColours) -> ColourChoice {
+    choice(ui, tl!("Same as line"), current, key, recent)
 }
 
 /// "No color" above the palette, for a form field's border or fill: on, the field has none; off, it is black

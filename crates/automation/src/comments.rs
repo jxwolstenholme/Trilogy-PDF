@@ -247,6 +247,12 @@ impl Automation {
                 if let Some(t) = p.text_opacity {
                     v["text_opacity"] = json!(t);
                 }
+                if let Some(figure) = p.figure {
+                    v["font_size"] = json!(figure.size);
+                    if let Some(c) = figure.color {
+                        v["text_color"] = json!(hex(c.map(|v| v as f32)));
+                    }
+                }
             }
             // A line's ends, the corners of connected lines, a polygon or a cloud, or a callout's
             // arrow point and knee, as comment_edit's `points` takes them.
@@ -813,6 +819,10 @@ impl Automation {
             let fill = if f.eq_ignore_ascii_case("none") { None } else { Some(parse_color(f)?) };
             edits.push(Edit::FillAnnotation { page, index, fill });
         }
+        if let Some(c) = a.opt_str("text_color")? {
+            let color = if c.eq_ignore_ascii_case("line") { None } else { Some(parse_color(c)?) };
+            edits.push(Edit::TextColorAnnotation { page, index, color });
+        }
         if let Some(c) = a.opt_str("border_color")? {
             let color = if c.eq_ignore_ascii_case("text") { None } else { Some(parse_color(c)?) };
             edits.push(Edit::BorderColorAnnotation { page, index, color });
@@ -864,7 +874,7 @@ impl Automation {
         }
         if edits.is_empty() {
             return Err(ToolError::InvalidArgs(
-                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
+                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, text_color, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
             ));
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Edit comment".into(), edits } };

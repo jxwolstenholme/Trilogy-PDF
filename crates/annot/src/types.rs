@@ -666,6 +666,27 @@ pub struct Style {
     pub fill_opacity: Option<f64>,
     /// A text box's text's own opacity, 0–1 (`/PCTextOpacity`); `None`: as the fill's.
     pub text_opacity: Option<f64>,
+    /// How a measurement's figure is written.
+    pub figure: FigureStyle,
+}
+
+/// The size a measurement's figure is written in until another is chosen.
+pub const FIGURE_SIZE: f64 = 10.0;
+
+/// How a measurement's figure is written beside its line (PdfCraft's `/PCMeasureTextSize` and
+/// `/PCMeasureTextColor`, each absent for the default).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigureStyle {
+    /// In points.
+    pub size: f64,
+    /// `None`: the line's colour.
+    pub color: Option<Rgb>,
+}
+
+impl Default for FigureStyle {
+    fn default() -> Self {
+        Self { size: FIGURE_SIZE, color: None }
+    }
 }
 
 /// The style properties changed by one annotation edit. `None` leaves a property unchanged.
@@ -704,6 +725,7 @@ impl Default for Style {
             fill: None,
             fill_opacity: None,
             text_opacity: None,
+            figure: FigureStyle::default(),
             border_color: None,
             border_shape: BorderShape::Rectangle,
         }

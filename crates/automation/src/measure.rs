@@ -68,6 +68,19 @@ fn measure_style(a: &Args, kind: Kind) -> Result<Style> {
         o => Ok(o),
     };
     style.opacity = part("opacity")?.unwrap_or(1.0);
+    let (size, text) = (a.opt_num("font_size")?, a.opt_str("text_color")?);
+    if (size.is_some() || text.is_some()) && kind == Kind::Count {
+        return Err(ToolError::InvalidArgs("a count has no text: font_size and text_color don't apply to it".into()));
+    }
+    if let Some(size) = size {
+        if !(1.0..=400.0).contains(&size) {
+            return Err(ToolError::InvalidArgs("font_size must be 1\u{2013}400 pt".into()));
+        }
+        style.figure.size = size;
+    }
+    if let Some(c) = text {
+        style.figure.color = Some(crate::comments::parse_color(c)?);
+    }
     let (fill, tint) = (a.opt_str("fill")?, part("fill_opacity")?);
     if (fill.is_some() || tint.is_some()) && !kind.is_polygon() {
         return Err(ToolError::InvalidArgs("fill and fill_opacity apply to an area or a volume".into()));

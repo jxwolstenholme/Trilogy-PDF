@@ -3886,6 +3886,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             fill: Some([1.0, 0.0, 0.0]),
             fill_opacity: None,
             text_opacity: None,
+            figure: Default::default(),
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
         };

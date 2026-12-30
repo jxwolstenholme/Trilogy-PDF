@@ -104,9 +104,52 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The colour, opacity, fill and thickness of what is selected; each change goes to all of it.
+/// The size and colour of the text of what is selected: a measurement's figure, or a text box's words, whose colour is
+/// the comment's own.
+fn text(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usize, usize), props: &pdfcraft_engine::CommentProps) {
+    let Some(size) = props.figure.map(|f| f.size).or(props.font_size) else { return };
+    if let Some(size) = slider(ui, ("text", at), tl!("Text size"), size, comments::TEXT_SIZES, "pt") {
+        app.restyle_selection(
+            ctx,
+            |_| true,
+            |c| c.figure.is_some() || c.font_size.is_some(),
+            |page, index| Edit::FontSizeAnnotation { page, index, size: size.round() },
+        );
+    }
+    let Some(figure) = props.figure else { return };
+    let colour = Field::new(tl!("Text colour"))
+        .id_salt("selected-text-colour")
+        .show(ui, |ui, _| comments::figure_choice(ui, figure.color, "selected.text", &app.recent_colours));
+    let Some(colour) = colour.inner else { return };
+    if let Some(c) = colour.choice {
+        figure_colour(app, ctx, c);
+    }
+    if let Some(request) = colour.request {
+        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, c| {
+            figure_colour(app, ctx, Some(comments::to_rgb(c)));
+        });
+    }
+}
+
+/// Give the figures of the selected measurements this colour (`None`: each its line's), as one undo step.
+fn figure_colour(app: &mut PdfCraftApp, ctx: &egui::Context, color: Option<pdfcraft_engine::Rgb>) {
+    app.restyle_selection(
+        ctx,
+        |_| true,
+        |c| c.figure.is_some_and(|f| f.color != color),
+        |page, index| Edit::TextColorAnnotation { page, index, color },
+    );
+}
+
+/// The colour, opacity, fill, text and thickness of what is selected; each change goes to all of it.
 fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usize, usize), props: &pdfcraft_engine::CommentProps, dots: bool) {
-    let line = comments::palette(ui, tl!("Colour"), props.color, "selected.colour", &app.recent_colours);
+    let line = comments::labelled_palette(
+        ui,
+        if props.font_size.is_some() { tl!("Text colour") } else { tl!("Colour") },
+        props.color,
+        "selected.colour",
+        &app.recent_colours,
+    );
     if let Some(c) = line.picked {
         app.colour_selection(ctx, c, |_| true);
     }
@@ -147,6 +190,7 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
             }
         }
     }
+    text(app, ui, ctx, at, props);
     if let Some(width) = props.width
         && let Some(width) = slider(ui, ("width", at), if dots { tl!("Dot size") } else { tl!("Line thickness") }, width, 0.25..=12.0, "")
     {

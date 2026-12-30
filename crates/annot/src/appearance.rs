@@ -1030,10 +1030,11 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
     if let Some(value) = context.dict.get(b"PCMeasureValue").and_then(Object::as_string) {
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
-            let size = 10.0;
+            let figure = crate::figure::figure_of(context.dict).unwrap_or_default();
+            let size = figure.size;
             let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
-            let y = context.rect[3] - 12.0;
-            let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
+            let y = context.rect[3] - crate::figure::drop_of(size);
+            let col = figure.color.or(context.stroke).unwrap_or([0.0, 0.47, 0.84]);
             // The value is as strong as the line, however faint the fill.
             if context.parts.fill != context.parts.line {
                 let mut gs = Dict::new();

@@ -171,6 +171,8 @@ fn select_after_edit(
         // A group moved together stays selected (its positions don't change), so it
         // can be moved or copied again; anything else in a batch clears the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::MoveAnnotation { .. })) => {}
+        // So does one given another look together: its colour, then its opacity, then its text size.
+        Edit::Batch { edits, .. } if edits.iter().all(restyles) => {}
         // Set Page Boxes over pages with different /UserUnit is a batch too; like one SetPageBox it keeps the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::SetPageBox { .. })) => {}
         Edit::Batch { .. } => view.session.comments.clear_selection(),
@@ -1987,6 +1989,20 @@ fn places_fill_text(edit: &Edit, draft: &crate::fill_sign::TypeBox) -> bool {
     })
 }
 
+/// Whether `edit` only changes how a comment looks, so the comments stay where they are listed.
+fn restyles(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::StyleAnnotation { .. }
+            | Edit::FillAnnotation { .. }
+            | Edit::PartOpacity { .. }
+            | Edit::FontSizeAnnotation { .. }
+            | Edit::TextColorAnnotation { .. }
+            | Edit::BorderColorAnnotation { .. }
+            | Edit::BorderShapeAnnotation { .. }
+    )
+}
+
 fn comment_page(edit: &Edit) -> Option<usize> {
     match edit {
         Edit::AddAnnotation(a) => Some(a.page),
@@ -2004,6 +2020,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::FillAnnotation { page, .. }
         | Edit::PartOpacity { page, .. }
         | Edit::FontSizeAnnotation { page, .. }
+        | Edit::TextColorAnnotation { page, .. }
         | Edit::BorderColorAnnotation { page, .. }
         | Edit::BorderShapeAnnotation { page, .. }
         | Edit::SetAnnotationInfo { page, .. } => Some(*page),

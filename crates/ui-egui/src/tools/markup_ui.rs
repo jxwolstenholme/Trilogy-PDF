@@ -264,7 +264,13 @@ fn tool_list(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// The look of the comment tool in hand, and keeping it as a tool of the set.
 fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, tool: CommentTool) {
     let style = app.comment_prefs.style(tool);
-    let line = comments::colours::palette(ui, tl!("Colour"), Some(style.color), "markup.colour", &app.recent_colours);
+    let line = comments::colours::labelled_palette(
+        ui,
+        if app.comment_prefs.font_size(tool).is_some() { tl!("Text colour") } else { tl!("Colour") },
+        Some(style.color),
+        "markup.colour",
+        &app.recent_colours,
+    );
     if let Some(c) = line.picked {
         app.comment_prefs.set_color(tool, c);
     }
@@ -272,6 +278,13 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, tool: CommentTool) {
         app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, c| {
             app.comment_prefs.set_color(tool, comments::colours::to_rgb(c));
         });
+    }
+    if let Some(mut size) = app.comment_prefs.font_size(tool) {
+        let before = size;
+        SliderField::new(tl!("Text size"), Bind::bound(&mut size), comments::TEXT_SIZES).unit("pt").show(ui);
+        if (size - before).abs() > f64::EPSILON {
+            app.comment_prefs.set_font_size(tool, size.round());
+        }
     }
     let filled = tool.has_fill() && style.fill.is_some();
     let fill_opacity = style.fill_opacity.unwrap_or(style.opacity);

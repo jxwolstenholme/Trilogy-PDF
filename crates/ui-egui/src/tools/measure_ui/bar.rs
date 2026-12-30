@@ -57,7 +57,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     let selecting = app.quick_tool == QuickTool::Select;
     let state = &mut app.views[index].session.measure;
-    let (mut picked, mut scales) = (None, false);
+    let recent = &app.recent_colours;
+    let (mut picked, mut scales, mut colour) = (None, false, None);
     Bar::new(tl!("Measuring tools"), BarKind::Tool).show(ui, |ui, _| {
         IconButton::command(IconId::new("mouse_pointer_2"), "view.select_tool")
             .label(tl!("Select and edit"))
@@ -85,16 +86,16 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             .show(ui);
         crate::comments::popover_from(
             ui,
-            tl!("Opacity of new measurements"),
+            tl!("Look of new measurements"),
             |ui| {
-                let button = IconButton::new(IconId::new("blend")).label(tl!("Opacity of new measurements"));
+                let button = IconButton::new(IconId::new("settings-2")).label(tl!("Look of new measurements"));
                 button
-                    .tooltip(tl!("How far the drawing shows through what you measure next. Select a measurement to change its own."))
+                    .tooltip(tl!("The colour, opacity, thickness and text of what you measure next. Select a measurement to change its own."))
                     .show(ui)
                     .response
             },
             |ui| {
-                panel::opacity_controls(ui, state, current);
+                colour = panel::look_controls(ui, state, current, recent, "measure.bar").or(colour.take());
                 false
             },
         );
@@ -104,6 +105,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         };
         scales = Button::new(scale).tooltip(tl!("Set the drawing scale of this page in the Measure panel.")).show(ui).clicked();
     });
+    if let Some(request) = colour {
+        panel::ask_colour(app, index, request);
+    }
     if let Some(tool) = picked {
         panel::start(app, index, tool);
     }

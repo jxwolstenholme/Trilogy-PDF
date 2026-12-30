@@ -171,7 +171,7 @@ fn opacity_is_set_before_drawing_and_changed_afterwards_with_the_fill_keeping_it
     let mut h = opened(sheet(""), true);
     set_tool(&mut h, "measure");
     assert!(h.execute("measure.rectangle"));
-    h.get_by_label("Opacity of new measurements").click();
+    h.get_by_label("Look of new measurements").click();
     h.run_steps(6);
     assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Fill opacity").count(), 2, "on the toolbar and in the panel");
     h.key_press(egui::Key::Escape);
@@ -209,4 +209,46 @@ fn opacity_is_set_before_drawing_and_changed_afterwards_with_the_fill_keeping_it
     assert!(h.execute("edit.undo"));
     h.run_steps(4);
     assert!(near(look(&h, 0).0, 0.6) && near(look(&h, 1).0, 1.0), "one step");
+}
+
+/// The text of a measurement: how big it is written, and the colour it has of its own.
+#[test]
+fn a_figures_size_and_colour_are_set_before_drawing_and_changed_afterwards() {
+    let mut h = opened(sheet(""), true);
+    set_tool(&mut h, "measure");
+    assert!(h.execute("measure.rectangle"));
+    h.state_mut().views[0].session.measure.figure = pdfcraft_engine::FigureStyle { size: 24.0, color: Some([1.0, 0.0, 0.0]) };
+    h.run_steps(4);
+    click(&mut h, [56.0, 56.0]);
+    click(&mut h, [156.0, 156.0]);
+    let id = h.state().active_ids().unwrap().1;
+    let props = |h: &App, index: usize| h.state().session.get(id).unwrap().comment_props(0, index).unwrap();
+    let figure = props(&h, 0).figure.unwrap();
+    assert_eq!((figure.size, figure.color), (24.0, Some([1.0, 0.0, 0.0])));
+
+    // With a text box beside it, both are written bigger at once; the box keeps its colour when the figure's changes.
+    let text = Shape::TextBox { rect: [200.0, 60.0, 300.0, 140.0], font_size: 12.0 };
+    let text = NewAnnotation { page: 0, shape: text, style: Style::default(), contents: "Note".into(), author: String::new() };
+    h.state_mut().session.apply(id, Edit::AddAnnotation(text)).unwrap();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Text size").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(6);
+    let big = props(&h, 0).figure.unwrap().size;
+    assert!(big > 24.0 && props(&h, 1).font_size == Some(big), "{big} {:?}", props(&h, 1).font_size);
+    let words = props(&h, 1).color;
+    h.get_by_label("Same as line").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(6);
+    assert_eq!(props(&h, 0).figure.unwrap().color, None);
+    assert_eq!(props(&h, 1).color, words);
+    assert!(h.execute("edit.undo") && h.execute("edit.undo"));
+    h.run_steps(4);
+    assert_eq!(props(&h, 0).figure.unwrap().size, 24.0, "one step each");
+    assert_eq!(props(&h, 1).font_size, Some(12.0));
 }

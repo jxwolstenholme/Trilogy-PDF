@@ -336,7 +336,7 @@ pub(crate) fn relabel(doc: &mut Document, (r, mut d): (ObjRef, Dict), label: &st
     }
     d.set(b"PCMeasureValue".to_vec(), PdfString::text(label));
     // One another program made has no room for the caption yet.
-    if let Some(rect) = widened(doc, &d, label, if old.is_empty() { 16.0 } else { 0.0 }) {
+    if let Some(rect) = widened(doc, &d, label, if old.is_empty() { pdfcraft_annot::figure_room(&d) } else { 0.0 }) {
         d.set(b"Rect".to_vec(), rect);
     }
     if let Some(date) = &meta.date {
@@ -352,7 +352,7 @@ pub(crate) fn widened(doc: &Document, d: &Dict, label: &str, above: f64) -> Opti
     let rect = doc.resolve(d.get(b"Rect")?);
     let v: Vec<f64> = rect.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
     let [x0, y0, x1, y1] = v.as_slice() else { return None };
-    let half = (label.len() as f64 * 6.0).max(40.0) / 2.0;
+    let half = pdfcraft_annot::figure_width(d, label) / 2.0;
     let cx = (x0 + x1) * 0.5;
     Some(nums([x0.min(cx - half), *y0, x1.max(cx + half), y1 + above]))
 }

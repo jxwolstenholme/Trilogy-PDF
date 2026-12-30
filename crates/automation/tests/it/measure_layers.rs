@@ -136,3 +136,34 @@ fn an_area_takes_an_opacity_for_its_line_and_its_fill() {
     assert!(a.call("measure_distance", &line).is_err(), "a length has no fill");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_value_takes_a_text_size_and_colour_and_keeps_them() {
+    let dir = workdir("figure-text");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let ends = json!([shown(60.0, 60.0), shown(150.0, 60.0)]);
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":ends,"font_size":20,"text_color":"#ff0000"}));
+    let line = |a: &mut Automation| ok(a, "comment_list", json!({"doc":doc}))["comments"][0].clone();
+    let text = |c: &serde_json::Value| (c["font_size"].as_f64().unwrap(), c["text_color"].as_str().map(str::to_owned));
+    let first = line(&mut a);
+    assert_eq!(text(&first), (20.0, Some("#FF0000".into())));
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"font_size":36}));
+    let bigger = line(&mut a);
+    assert_eq!(text(&bigger), (36.0, Some("#FF0000".into())));
+    // The page is turned, so what is above the line in the file is beside it as shown.
+    let height = |c: &serde_json::Value| c["rect"][2].as_f64().unwrap() - c["rect"][0].as_f64().unwrap();
+    assert!(height(&bigger) > height(&first), "room for the bigger value");
+    // Moving an end draws it again as it was, and going back to a size gives back its room.
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"points":[shown(60.0, 60.0), shown(180.0, 60.0)]}));
+    let moved = line(&mut a);
+    assert_eq!(text(&moved), text(&bigger));
+    assert!(height(&moved) > height(&first), "it still has its room");
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"font_size":20,"text_color":"line"}));
+    let back = line(&mut a);
+    assert_eq!(text(&back), (20.0, None));
+    assert!((height(&back) - height(&first)).abs() < 0.1, "{back} {first}");
+    assert!(a.call("measure_count", &json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0)],"font_size":20})).is_err(), "a count has no text");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -10,7 +10,7 @@ use craft::ui::{
     primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
 };
 use pdfcraft_engine::{
-    Document, Edit, Style,
+    Document, Edit, FigureStyle, Style,
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 
@@ -197,6 +197,8 @@ pub struct MeasureView {
     pub fill: bool,
     /// How opaque that tint is, in percent.
     pub fill_opacity: f64,
+    /// How the figures of new measurements are written.
+    pub figure: FigureStyle,
     /// The depth of the next volume, in the scale's unit.
     pub depth: f64,
     /// The next area or volume is taken away from its layer's total.
@@ -309,6 +311,7 @@ impl Default for MeasureView {
             opacity: 100.0,
             fill: true,
             fill_opacity: 20.0,
+            figure: FigureStyle::default(),
             depth: 1.0,
             deduct: false,
             scale_scope: ScaleScope::This,
@@ -936,7 +939,7 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
 
 /// How the lines of the next measurement are drawn.
 fn line_style(state: &MeasureView) -> Style {
-    Style { color: state.color, width: state.width, opacity: state.opacity / 100.0, ..Style::default() }
+    Style { color: state.color, width: state.width, opacity: state.opacity / 100.0, figure: state.figure, ..Style::default() }
 }
 
 /// How the next area is drawn.
