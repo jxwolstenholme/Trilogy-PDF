@@ -82,7 +82,7 @@ fn measure_schema() -> Value {
 
 /// [`measure_schema`] with more properties.
 fn measure_schema_with(extra: Value, required: &[&str]) -> Value {
-    let mut all = json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"label":{"type":"string","maxLength":512},"author":{"type":"string","maxLength":512},"layer":layer_name(),"color":color(),"width":{"type":"number","minimum":0.1,"maximum":100,"description":"Line width in points; a count's dots are this wide."}});
+    let mut all = json!({"doc":doc(),"page":{"type":"integer","minimum":1},"points":measure_points(),"label":{"type":"string","maxLength":512},"author":{"type":"string","maxLength":512},"layer":layer_name(),"color":color(),"opacity":{"type":"number","minimum":0,"maximum":1,"description":"How opaque the line, dots and value are (default 1)."},"width":{"type":"number","minimum":0.1,"maximum":100,"description":"Line width in points; a count's dots are this wide."}});
     if let (Some(all), Value::Object(extra)) = (all.as_object_mut(), extra) {
         all.extend(extra);
     }
@@ -92,6 +92,16 @@ fn measure_schema_with(extra: Value, required: &[&str]) -> Value {
 /// Whether an area or volume is taken away from its layer's total.
 fn deduct() -> Value {
     json!({"type":"boolean","description":"Take it away from its layer's total, as an opening is: its value is below zero."})
+}
+
+/// What a measured area is filled with.
+fn area_fill() -> Value {
+    json!({"type":"string","description":"Fill the area with this colour: #RRGGBB or a colour name. Without it, only the outline is drawn."})
+}
+
+/// How opaque that fill is.
+fn area_fill_opacity() -> Value {
+    json!({"type":"number","minimum":0,"maximum":1,"description":"How opaque the fill is (default 0.2)."})
 }
 
 /// A text of an area's details.
@@ -1074,9 +1084,9 @@ pub fn tools() -> Vec<ToolDef> {
         t("measure_perimeter", "Measure perimeter", "Add an undoable connected-line length annotation. To include a closing edge, repeat the first point at the end.")
             .cmd("measure.perimeter").with(measure_schema()),
         t("measure_area", "Measure area", "Add an undoable area annotation from a simple polygon. The last edge closes automatically.")
-            .cmd("measure.area").with(measure_schema_with(json!({"deduct":deduct()}), &["doc", "page", "points"])),
+            .cmd("measure.area").with(measure_schema_with(json!({"deduct":deduct(),"fill":area_fill(),"fill_opacity":area_fill_opacity()}), &["doc", "page", "points"])),
         t("measure_volume", "Measure volume", "Add an undoable volume annotation: an area, from a simple polygon, through a depth.")
-            .cmd("measure.volume").with(measure_schema_with(json!({"depth":{"type":"number","exclusiveMinimum":0,"description":"In the scale's distance unit."},"deduct":deduct()}), &["doc", "page", "points", "depth"])),
+            .cmd("measure.volume").with(measure_schema_with(json!({"depth":{"type":"number","exclusiveMinimum":0,"description":"In the scale's distance unit."},"deduct":deduct(),"fill":area_fill(),"fill_opacity":area_fill_opacity()}), &["doc", "page", "points", "depth"])),
         t("measure_count", "Count items", "Add an undoable count annotation: a dot at each point, and how many there are.")
             .cmd("measure.count").with(measure_schema()),
         t("measure_totals", "Total the measurements", "What the saved lengths, areas, volumes and counts add up to, by layer and kind, with deducted areas taken away. Each total is also given in the other system (ft^2 for m^2).")

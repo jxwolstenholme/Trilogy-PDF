@@ -72,9 +72,15 @@ Choose **Select and edit** and click a measurement. An area can be clicked anywh
 - **Area, volume**: drag a corner (see below).
 - **Count**: drag a dot to move it. **Carry on counting** in the panel adds to the same count: click new items, click a dot again to take it away, then press Enter.
 - **Radius, diameter**: move or delete it, and measure again to change its size.
-- Drag the line itself to move the whole measurement, and press Delete to remove it. **Selected on the page** in the panel changes its colour, thickness and fill.
+- Drag the line itself to move the whole measurement, and press Delete to remove it. **Selected on the page** in the panel changes its colour, opacity, thickness and fill.
 
 A volume keeps the depth it was measured with, and **Deduct from the total** can't be changed later: draw it again for those.
+
+### See the drawing through an area
+
+The **Opacity** button on the measuring toolbar sets how the next ones look; the same sliders are under **New measurements** in the panel. **Fill opacity** is how strongly an area's tint covers the drawing (20% to start with), and **Line opacity** is for its outline and its figure. Lengths and counts have one **Opacity**.
+
+For one that is already drawn, select it and use the same sliders under **Selected on the page**. With several selected, the change goes to all of them.
 
 ### Correct an area
 
@@ -139,9 +145,9 @@ Layers and measurements are saved in the PDF itself in the standard way, so they
 
 **Draw a cloud** has three buttons. Drag out a **Rectangular cloud** or an **Oval cloud**, or click the corners of a **Cloud of any shape** and press Enter. They are under **Draw** in the comment tools too.
 
-To change a markup later, choose the **Select** tool and click it. Drag it to move it, drag its handles to resize or reshape it, and use **Selected on the page** in the panel for its colour, thickness, fill and words. Delete removes it.
+To change a markup later, choose the **Select** tool and click it. Drag it to move it, drag its handles to resize or reshape it, and use **Selected on the page** in the panel for its colour, opacity, thickness and fill. Delete removes it.
 
-Change the colour, thickness or fill of the tool in hand and use **Add to my tools** to keep it. **Save tool set…** writes your tools to a file; colleagues use **Load tool set…** so everyone marks up the same way.
+Change the colour, opacity, thickness or fill of the tool in hand and use **Add to my tools** to keep it. **Save tool set…** writes your tools to a file; colleagues use **Load tool set…** so everyone marks up the same way.
 
 ## Company stamps
 

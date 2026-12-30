@@ -13,6 +13,7 @@ use pdfcraft_engine::Edit;
 use pdfcraft_render::Annotation;
 
 use crate::PdfCraftApp;
+use crate::comment_props::has_own_fill;
 use crate::comments::{self, is_count};
 
 /// How a comment is changed on the page.
@@ -36,10 +37,11 @@ fn slider(
     label: &'static str,
     value: f64,
     range: std::ops::RangeInclusive<f64>,
+    unit: &'static str,
 ) -> Option<f64> {
     let id = ui.scope_id().with(at);
     let mut shown = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
-    let out = SliderField::new(label, Bind::bound(&mut shown), range).show(ui);
+    let out = SliderField::new(label, Bind::bound(&mut shown), range).unit(unit).show(ui);
     let mut done = None;
     let mut dropped = false;
     for event in out.events.iter() {
@@ -102,7 +104,7 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The colour, fill and thickness of what is selected; each change goes to all of it.
+/// The colour, opacity, fill and thickness of what is selected; each change goes to all of it.
 fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usize, usize), props: &pdfcraft_engine::CommentProps, dots: bool) {
     let line = comments::palette(ui, tl!("Colour"), props.color, "selected.colour", &app.recent_colours);
     if let Some(c) = line.picked {
@@ -112,6 +114,12 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, c| {
             app.colour_selection(ctx, comments::to_rgb(c), |_| true);
         });
+    }
+    // The line of a filled shape and its fill each have their own; text and what has no fill are as faint throughout.
+    let filled = has_own_fill(props);
+    let whole = if filled { tl!("Line opacity") } else { tl!("Opacity") };
+    if let Some(percent) = slider(ui, ("opacity", at), whole, props.opacity * 100.0, 10.0..=100.0, "%") {
+        app.line_opacity_selection(ctx, percent / 100.0);
     }
     if props.fillable {
         let fill = Field::new(tl!("Fill"))
@@ -129,7 +137,7 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         }
         if props.fill.is_some() {
             let percent = props.fill_opacity.unwrap_or(props.opacity) * 100.0;
-            if let Some(strength) = slider(ui, ("fill", at), tl!("Fill strength (%)"), percent, 5.0..=100.0) {
+            if let Some(strength) = slider(ui, ("fill", at), tl!("Fill opacity"), percent, 5.0..=100.0, "%") {
                 app.restyle_selection(
                     ctx,
                     |_| true,
@@ -140,7 +148,7 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         }
     }
     if let Some(width) = props.width
-        && let Some(width) = slider(ui, ("width", at), if dots { tl!("Dot size") } else { tl!("Line thickness") }, width, 0.25..=12.0)
+        && let Some(width) = slider(ui, ("width", at), if dots { tl!("Dot size") } else { tl!("Line thickness") }, width, 0.25..=12.0, "")
     {
         app.restyle_selection(
             ctx,

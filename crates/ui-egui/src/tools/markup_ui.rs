@@ -273,6 +273,18 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, tool: CommentTool) {
             app.comment_prefs.set_color(tool, comments::colours::to_rgb(c));
         });
     }
+    let filled = tool.has_fill() && style.fill.is_some();
+    let fill_opacity = style.fill_opacity.unwrap_or(style.opacity);
+    let mut percent = style.opacity * 100.0;
+    let before = percent;
+    let label = if filled { tl!("Line opacity") } else { tl!("Opacity") };
+    SliderField::new(label, Bind::bound(&mut percent), 10.0..=100.0).unit("%").show(ui);
+    if (percent - before).abs() > f64::EPSILON {
+        app.comment_prefs.set_opacity(tool, percent / 100.0);
+        // The fill stays as it is; without one, a fill chosen later starts out like the line.
+        let text = style.text_opacity.filter(|_| filled);
+        app.comment_prefs.set_part_opacity(tool, filled.then_some(fill_opacity), text);
+    }
     if tool.has_fill() {
         let fill = Field::new(tl!("Fill"))
             .id_salt("markup-fill")
@@ -288,9 +300,9 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, tool: CommentTool) {
             }
         }
         if style.fill.is_some() {
-            let mut percent = style.fill_opacity.unwrap_or(style.opacity) * 100.0;
+            let mut percent = fill_opacity * 100.0;
             let before = percent;
-            SliderField::new(tl!("Fill strength (%)"), Bind::bound(&mut percent), 5.0..=100.0).show(ui);
+            SliderField::new(tl!("Fill opacity"), Bind::bound(&mut percent), 5.0..=100.0).unit("%").show(ui);
             if (percent - before).abs() > f64::EPSILON {
                 app.comment_prefs.set_part_opacity(tool, Some(percent / 100.0), style.text_opacity);
             }

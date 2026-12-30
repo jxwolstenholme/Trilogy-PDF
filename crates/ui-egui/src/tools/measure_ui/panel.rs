@@ -148,7 +148,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     Section::new(tl!("Totals by layer")).show(ui, |ui, _| totals_section(ui, state, doc, &mut asked));
     Section::new(tl!("Measurements in this file")).show(ui, |ui, _| listing_section(ui, state, &mut asked));
-    Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
+    // With something selected the look above is the selection's; a second one here would be mistaken for it.
+    if current.is_some() || chosen.is_empty() {
+        Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
+    }
     if state.snap_enabled {
         Section::new(tl!("Snapping")).initially_open(false).show(ui, |ui, _| snap_section(ui, state));
     }
@@ -852,6 +855,19 @@ fn next_measurement(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, 
     Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
 }
 
+/// How opaque the next measurements are; the toolbar offers it too.
+pub(super) fn opacity_controls(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>) {
+    let areas = current.is_none_or(|t| t.kind().is_polygon());
+    let opacity = if areas && state.fill { tl!("Line opacity") } else { tl!("Opacity") };
+    SliderField::new(opacity, Bind::bound(&mut state.opacity), 10.0..=100.0).unit("%").show(ui);
+    if areas {
+        Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
+        if state.fill {
+            SliderField::new(tl!("Fill opacity"), Bind::bound(&mut state.fill_opacity), 5.0..=100.0).unit("%").show(ui);
+        }
+    }
+}
+
 /// The label and look the next measurements take.
 fn new_section(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>, recent: &crate::comments::RecentColours, asked: &mut Asked) {
     Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
@@ -862,10 +878,8 @@ fn new_section(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>
         state.color = colour;
     }
     asked.colour = pick.request;
+    opacity_controls(ui, state, current);
     SliderField::new(tl!("Line thickness"), Bind::bound(&mut state.width), 0.25..=8.0).show(ui);
-    if current.is_none_or(|t| t.kind().is_polygon()) {
-        Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
-    }
 }
 
 /// A layer to pick or name, offering the document's own and `usual`. Empty is no layer.

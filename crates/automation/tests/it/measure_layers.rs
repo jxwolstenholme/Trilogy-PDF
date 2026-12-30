@@ -121,3 +121,18 @@ fn clouds_are_added_in_a_rectangle() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_area_takes_an_opacity_for_its_line_and_its_fill() {
+    let dir = workdir("area-opacity");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let corners = json!([shown(60.0, 60.0), shown(150.0, 60.0), shown(150.0, 150.0)]);
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":corners,"opacity":0.5,"fill":"#00ff00","fill_opacity":0.3}));
+    let area = ok(&mut a, "comment_list", json!({"doc":doc}))["comments"][0].clone();
+    assert!((area["fill_opacity"].as_f64().unwrap() - 0.3).abs() < 1e-6 && (area["opacity"].as_f64().unwrap() - 0.5).abs() < 1e-6, "{area}");
+    let line = json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0), shown(150.0, 60.0)],"fill":"#00ff00"});
+    assert!(a.call("measure_distance", &line).is_err(), "a length has no fill");
+    let _ = std::fs::remove_dir_all(dir);
+}

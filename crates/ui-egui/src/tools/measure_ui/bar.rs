@@ -56,7 +56,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         _ => None,
     };
     let selecting = app.quick_tool == QuickTool::Select;
-    let snap = &mut app.views[index].session.measure.snap_enabled;
+    let state = &mut app.views[index].session.measure;
     let (mut picked, mut scales) = (None, false);
     Bar::new(tl!("Measuring tools"), BarKind::Tool).show(ui, |ui, _| {
         IconButton::command(IconId::new("mouse_pointer_2"), "view.select_tool")
@@ -78,11 +78,26 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         }
         Divider::vertical().show(ui);
-        ToggleButton::new(tl!("Snap to the drawing"), Bind::bound(snap))
+        ToggleButton::new(tl!("Snap to the drawing"), Bind::bound(&mut state.snap_enabled))
             .icon(IconId::new("measure-snap"))
             .icon_only()
             .tooltip(tl!("Snap to the ends, middles and crossings of the lines on the drawing."))
             .show(ui);
+        crate::comments::popover_from(
+            ui,
+            tl!("Opacity of new measurements"),
+            |ui| {
+                let button = IconButton::new(IconId::new("blend")).label(tl!("Opacity of new measurements"));
+                button
+                    .tooltip(tl!("How far the drawing shows through what you measure next. Select a measurement to change its own."))
+                    .show(ui)
+                    .response
+            },
+            |ui| {
+                panel::opacity_controls(ui, state, current);
+                false
+            },
+        );
         let scale = match &scale {
             Some(scale) => crate::i18n::fmt(tl!("Scale {scale}"), &[("scale", scale)]),
             None => tl!("No scale set").to_owned(),

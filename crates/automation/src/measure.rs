@@ -44,7 +44,10 @@ fn extras(a: &Args) -> Result<Extras> {
     Ok(Extras { depth: a.opt_num("depth")?, deduct: a.opt_bool("deduct")?.unwrap_or(false), cutouts: Vec::new() })
 }
 
-/// How a measurement is drawn: the `color` and `width` given, over [`Style::default`]'s blue line.
+/// How opaque an area's fill is when the call doesn't say, so that the drawing shows through it.
+const FILL_OPACITY: f64 = 0.2;
+
+/// How a measurement is drawn: the `color`, `width`, opacity and fill given, over [`Style::default`]'s blue line.
 /// A count's dots are its line's width across.
 fn measure_style(a: &Args, kind: Kind) -> Result<Style> {
     let mut style = Style { color: [0.0, 0.47, 0.84], ..Style::default() };
@@ -59,6 +62,22 @@ fn measure_style(a: &Args, kind: Kind) -> Result<Style> {
             return Err(ToolError::InvalidArgs("width must be 0.1 to 100 points".into()));
         }
         style.width = w;
+    }
+    let part = |key: &str| match a.opt_num(key)? {
+        Some(o) if !(0.0..=1.0).contains(&o) => Err(ToolError::InvalidArgs(format!("{key} must be 0 to 1"))),
+        o => Ok(o),
+    };
+    style.opacity = part("opacity")?.unwrap_or(1.0);
+    let (fill, tint) = (a.opt_str("fill")?, part("fill_opacity")?);
+    if (fill.is_some() || tint.is_some()) && !kind.is_polygon() {
+        return Err(ToolError::InvalidArgs("fill and fill_opacity apply to an area or a volume".into()));
+    }
+    if tint.is_some() && fill.is_none() {
+        return Err(ToolError::InvalidArgs("fill_opacity needs a fill".into()));
+    }
+    if let Some(fill) = fill {
+        style.fill = Some(crate::comments::parse_color(fill)?);
+        style.fill_opacity = Some(tint.unwrap_or(FILL_OPACITY));
     }
     Ok(style)
 }

@@ -165,3 +165,48 @@ fn clouds_are_dragged_out_as_rectangles_and_ovals_and_resized() {
     let after = first(&h);
     assert!(after.cloudy && after.rect[2] > r[2] + 30.0, "{after:?}");
 }
+
+#[test]
+fn opacity_is_set_before_drawing_and_changed_afterwards_with_the_fill_keeping_its_own() {
+    let mut h = opened(sheet(""), true);
+    set_tool(&mut h, "measure");
+    assert!(h.execute("measure.rectangle"));
+    h.get_by_label("Opacity of new measurements").click();
+    h.run_steps(6);
+    assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Fill opacity").count(), 2, "on the toolbar and in the panel");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.state_mut().views[0].session.measure.opacity = 60.0;
+    h.state_mut().views[0].session.measure.fill_opacity = 40.0;
+    h.run_steps(4);
+    click(&mut h, [56.0, 56.0]);
+    click(&mut h, [156.0, 156.0]);
+    let id = h.state().active_ids().unwrap().1;
+    let look = |h: &App, index: usize| {
+        let p = h.state().session.get(id).unwrap().comment_props(0, index).unwrap();
+        (p.opacity, p.fill_opacity)
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    let (line, fill) = look(&h, 0);
+    assert!(near(line, 0.6) && near(fill.unwrap(), 0.4), "{line} {fill:?}");
+
+    // A cloud beside it, with no fill. Both are changed at once.
+    let cloud = Shape::CloudBox { rect: [200.0, 60.0, 300.0, 140.0], round: false };
+    let cloud = NewAnnotation { page: 0, shape: cloud, style: Style::default(), contents: String::new(), author: String::new() };
+    h.state_mut().session.apply(id, Edit::AddAnnotation(cloud)).unwrap();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(4);
+    let slider = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Line opacity");
+    slider.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Home);
+    h.run_steps(6);
+    let (line, fill) = look(&h, 0);
+    assert!(line < 0.2 && near(fill.unwrap(), 0.4), "the fill keeps its own: {line} {fill:?}");
+    assert!(look(&h, 1).0 < 0.2, "the cloud too");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(near(look(&h, 0).0, 0.6) && near(look(&h, 1).0, 1.0), "one step");
+}

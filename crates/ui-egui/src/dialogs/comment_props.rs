@@ -475,14 +475,40 @@ impl PdfCraftApp {
         takes: impl Fn(&CommentProps) -> bool,
         edit: impl Fn(usize, usize) -> Edit,
     ) {
+        self.restyle_selection_with(ctx, only, takes, |page, index, _| vec![edit(page, index)]);
+    }
+
+    /// Give the selected comments' lines this opacity (0–1), as one undo step. A filled shape's fill keeps its own;
+    /// text and anything without a fill take it throughout.
+    pub(crate) fn line_opacity_selection(&mut self, ctx: &egui::Context, opacity: f64) {
+        self.restyle_selection_with(
+            ctx,
+            |_| true,
+            |_| true,
+            |page, index, c| {
+                let whole = Edit::StyleAnnotation { page, index, color: None, opacity: Some(opacity), width: None, endings: None };
+                let fill = c.fill_opacity.filter(|_| has_own_fill(c)).map(|o| Edit::PartOpacity { page, index, fill: Some(o), text: None });
+                std::iter::once(whole).chain(fill).collect()
+            },
+        );
+    }
+
+    /// [`Self::restyle_selection`] with several edits for a comment, made from its properties.
+    fn restyle_selection_with(
+        &mut self,
+        ctx: &egui::Context,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+        takes: impl Fn(&CommentProps) -> bool,
+        edit: impl Fn(usize, usize, &CommentProps) -> Vec<Edit>,
+    ) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let keys = self.views.get(i).map(|v| v.session.comments.selection()).unwrap_or_default();
         let mut edits: Vec<Edit> = keys
             .into_iter()
             .filter(|(p, ix)| doc.info.annotations.iter().any(|a| a.page == *p && a.index == *ix && !a.is_reply() && only(a)))
-            .filter(|(p, ix)| doc.comment_props(*p, *ix).is_some_and(|c| c.restylable && !c.locked && takes(&c)))
-            .map(|(page, index)| edit(page, index))
+            .filter_map(|(p, ix)| Some((p, ix, doc.comment_props(p, ix).filter(|c| c.restylable && !c.locked && takes(c))?)))
+            .flat_map(|(page, index, c)| edit(page, index, &c))
             .collect();
         match edits.len() {
             0 => {}
@@ -583,6 +609,11 @@ pub fn parts_shown(p: &CommentProps) -> (bool, bool) {
     let fill = p.fill_opacity.is_some() && p.fill.is_some();
     let text = p.text_opacity.is_some() && (fill || has_border(p));
     (fill, text)
+}
+
+/// Whether the comment is a filled shape, whose line and fill are each as opaque as they are set.
+pub(crate) fn has_own_fill(p: &CommentProps) -> bool {
+    p.fillable && p.fill.is_some() && p.font_size.is_none()
 }
 
 /// A text box's, typewriter text's or callout's border is drawn.
