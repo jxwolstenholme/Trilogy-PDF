@@ -1500,6 +1500,9 @@ pub(crate) fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta
             }
         }
         ensure_ending_room(d);
+        if width.is_some() {
+            crate::figure::refit(d);
+        }
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)

@@ -54,13 +54,13 @@ pub use modify::{
 pub use recolour::{Tone, recolour};
 pub use threed::{Activation as Activation3d, MAX_MODEL_BYTES, ModelFormat, NewModel3d, PosterPicture, add_3d_model, check_model};
 pub use types::{
-    AttachIcon, BorderShape, FIGURE_SIZE, FigureStyle, FillMark, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, NoteIcon, OverlayFont,
-    OverlayLook, ReviewState, Rgb, Shape, StampGroup, StampKind, Style, StyleChange, TextReplacement, rect_quad,
+    AttachIcon, BorderShape, FIGURE_SIZE, FigureBox, FigureStyle, FillMark, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, NoteIcon,
+    OverlayFont, OverlayLook, ReviewState, Rgb, Shape, StampGroup, StampKind, Style, StyleChange, TextReplacement, rect_quad,
 };
 pub use word_stamps::{readable_ink, stamp_contrast, stamp_line_fits, words_stamp_size};
 
 mod figure;
-pub use figure::{figure_room, figure_width, set_text_color, write_figure};
+pub use figure::{figure_rect, figure_room, figure_width, figures, place_figure, put_figure_back, set_text_color, write_figure};
 
 pub mod appearance;
 pub mod links;

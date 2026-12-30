@@ -673,19 +673,57 @@ pub struct Style {
 /// The size a measurement's figure is written in until another is chosen.
 pub const FIGURE_SIZE: f64 = 10.0;
 
-/// How a measurement's figure is written beside its line (PdfCraft's `/PCMeasureTextSize` and
-/// `/PCMeasureTextColor`, each absent for the default).
+/// How a measurement's figure is written beside its line (PdfCraft's `/PCMeasureTextSize`,
+/// `/PCMeasureTextColor`, `/PCMeasureTextAngle`, `/PCMeasureTextTurn` and `/PCMeasureTextOffset`, each absent for the
+/// default).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FigureStyle {
     /// In points.
     pub size: f64,
     /// `None`: the line's colour.
     pub color: Option<Rgb>,
+    /// How far it is turned anticlockwise from level on the page as shown, in degrees: over -180 to 180.
+    pub angle: f64,
+    /// The `/Rotate` of the page it was written for, 0, 90, 180 or 270: it is level, and above what is measured, there.
+    pub turn: u16,
+    /// Where its middle was put, from the middle of what is measured, in user space. `None`: its usual place above.
+    pub offset: Option<[f64; 2]>,
+}
+
+/// Where a figure is on its page, in user space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigureBox {
+    pub center: [f64; 2],
+    /// Half its length along its writing, and half its height.
+    pub half: [f64; 2],
+    /// How far it is turned anticlockwise in user space, in degrees.
+    pub angle: f64,
+}
+
+impl FigureBox {
+    /// The user-space point `along` its writing and `up` across it from its middle.
+    pub fn at(&self, along: f64, up: f64) -> [f64; 2] {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        [self.center[0] + along * cos - up * sin, self.center[1] + along * sin + up * cos]
+    }
+
+    /// Its corners, from the start of its foot anticlockwise.
+    pub fn corners(&self) -> [[f64; 2]; 4] {
+        let [w, h] = self.half;
+        [self.at(-w, -h), self.at(w, -h), self.at(w, h), self.at(-w, h)]
+    }
+
+    /// Whether the user-space point `p` is on it or within `slack` of it.
+    pub fn contains(&self, p: [f64; 2], slack: f64) -> bool {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let (dx, dy) = (p[0] - self.center[0], p[1] - self.center[1]);
+        (dx * cos + dy * sin).abs() <= self.half[0] + slack && (dy * cos - dx * sin).abs() <= self.half[1] + slack
+    }
 }
 
 impl Default for FigureStyle {
     fn default() -> Self {
-        Self { size: FIGURE_SIZE, color: None }
+        Self { size: FIGURE_SIZE, color: None, angle: 0.0, turn: 0, offset: None }
     }
 }
 

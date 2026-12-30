@@ -1998,6 +1998,8 @@ fn restyles(edit: &Edit) -> bool {
             | Edit::PartOpacity { .. }
             | Edit::FontSizeAnnotation { .. }
             | Edit::TextColorAnnotation { .. }
+            | Edit::PlaceFigure { .. }
+            | Edit::PutFigureBack { .. }
             | Edit::BorderColorAnnotation { .. }
             | Edit::BorderShapeAnnotation { .. }
     )
@@ -2021,6 +2023,8 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::PartOpacity { page, .. }
         | Edit::FontSizeAnnotation { page, .. }
         | Edit::TextColorAnnotation { page, .. }
+        | Edit::PlaceFigure { page, .. }
+        | Edit::PutFigureBack { page, .. }
         | Edit::BorderColorAnnotation { page, .. }
         | Edit::BorderShapeAnnotation { page, .. }
         | Edit::SetAnnotationInfo { page, .. } => Some(*page),

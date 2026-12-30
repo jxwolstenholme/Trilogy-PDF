@@ -1045,7 +1045,11 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
                 drawing.resources.set(b"ExtGState".to_vec(), Object::Dict(states));
                 out.extend_from_slice(b"/GSValue gs ");
             }
-            out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
+            let place = match crate::figure::text_matrix(context.dict, &value) {
+                Some(m) => format!("{} Tm", m.map(n).join(" ")),
+                None => format!("{} {} Td", n(x), n(y)),
+            };
+            out.extend(format!("{}BT /Helv {} Tf {place} ", rg(col), n(size)).bytes());
             // WinAnsi bytes (e.g. 0xB2 for "²") go into the stream as-is, not through UTF-8.
             out.extend(literal(&win_ansi(&value)));
             out.extend_from_slice(b" Tj ET\n");

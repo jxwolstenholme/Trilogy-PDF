@@ -82,6 +82,8 @@ The **Look of new measurements** button on the measuring toolbar sets how the ne
 
 **Text size** is how big the figure is written, in points on the page (10 to start with; an A1 sheet usually needs more). **Text colour** is the figure's own, or **Same as line**. Select several measurements to change them all at once. A count has no figure on the page.
 
+**Move or turn the figure**: with **Select and edit**, drag the figure itself to where it reads best. Click it once and a round handle shows above it: drag that to turn it (it settles at level and upright, and holding Shift turns it in steps of 15°). **Text angle** under **Selected on the page** sets the angle exactly, and **Put the text back** returns it to its usual place. The figure keeps its place beside the measurement when you move that. New figures are level on turned sheets too; for one measured with an older version, use **Put the text back**.
+
 For one that is already drawn, select it and use the same sliders under **Selected on the page**. With several selected, the change goes to all of them.
 
 ### Correct an area

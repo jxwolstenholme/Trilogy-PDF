@@ -30,6 +30,7 @@ use egui::{pos2, vec2};
 mod bridge;
 pub(crate) mod colours;
 mod composer;
+pub(crate) mod figures;
 mod geometry;
 mod menu;
 mod overlay;

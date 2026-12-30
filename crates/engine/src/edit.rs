@@ -365,6 +365,19 @@ pub enum Edit {
         index: usize,
         color: Option<Rgb>,
     },
+    /// Move the middle of a measurement's figure to `center` (user space), turn it to `angle` degrees
+    /// anticlockwise from level on the page as shown, or both.
+    PlaceFigure {
+        page: usize,
+        index: usize,
+        center: Option<[f64; 2]>,
+        angle: Option<f64>,
+    },
+    /// Put a measurement's figure back in its usual place, level.
+    PutFigureBack {
+        page: usize,
+        index: usize,
+    },
     /// Give a text box, typewriter text or callout a border colour of its own (`None`: the
     /// text's again).
     BorderColorAnnotation {

@@ -74,13 +74,16 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let reading = a.contents.clone().filter(|_| comments::is_measurement(a)).filter(|t| !t.is_empty());
         reading.unwrap_or_else(|| tl!(crate::comments_panel::kind_label(a)).to_owned())
     };
+    let figured = count == 1 && editable && props.figure.is_some() && !props.locked;
     let hint = if count > 1 { tl!("What you change here applies to all of them.") } else { how(a) };
     let counted = count == 1 && editable && !a.locked && is_count(a);
     let changes = editable && props.restylable && !props.locked;
     let ctx = ui.ctx().clone();
     let mut resume = false;
     Section::new(tl!("Selected on the page")).show(ui, |ui, _| {
-        Notice::new(Tone::Info, title.clone()).lines([hint]).show(ui);
+        Notice::new(Tone::Info, title.clone())
+            .lines(std::iter::once(hint).chain(figured.then(|| tl!("Drag its text to move it, or the round handle above the text to turn it."))))
+            .show(ui);
         if counted {
             resume = Button::new(tl!("Carry on counting")).show(ui).clicked();
         }
@@ -117,6 +120,9 @@ fn text(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         );
     }
     let Some(figure) = props.figure else { return };
+    let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
+    let turned = doc.and_then(|d| d.info.pages.get(at.0)).map_or(0, |p| p.rotation);
+    let shown = figure.shown_angle(turned.into());
     let colour = Field::new(tl!("Text colour"))
         .id_salt("selected-text-colour")
         .show(ui, |ui, _| comments::figure_choice(ui, figure.color, "selected.text", &app.recent_colours));
@@ -128,6 +134,14 @@ fn text(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, c| {
             figure_colour(app, ctx, Some(comments::to_rgb(c)));
         });
+    }
+    if let Some(angle) = slider(ui, ("angle", at), tl!("Text angle"), shown, -180.0..=180.0, "°") {
+        let edit = |page, index| Edit::PlaceFigure { page, index, center: None, angle: Some(angle.round()) };
+        app.restyle_selection(ctx, |_| true, |c| c.figure.is_some(), edit);
+    }
+    let moved = figure.offset.is_some() || shown != 0.0;
+    if Button::new(tl!("Put the text back")).enabled(moved).tooltip(tl!("Back to its usual place above the measurement, level.")).show(ui).clicked() {
+        app.restyle_selection(ctx, |_| true, |c| c.figure.is_some(), |page, index| Edit::PutFigureBack { page, index });
     }
 }
 

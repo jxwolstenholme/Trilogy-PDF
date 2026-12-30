@@ -349,6 +349,10 @@ pub(crate) fn relabel(doc: &mut Document, (r, mut d): (ObjRef, Dict), label: &st
 
 /// An annotation's rectangle, wide enough for the caption `label` and `above` taller.
 pub(crate) fn widened(doc: &Document, d: &Dict, label: &str, above: f64) -> Option<Object> {
+    // A figure moved or turned by hand has its own place beside what is measured.
+    if let Some(rect) = pdfcraft_annot::figure_rect(d, label) {
+        return Some(nums(rect));
+    }
     let rect = doc.resolve(d.get(b"Rect")?);
     let v: Vec<f64> = rect.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
     let [x0, y0, x1, y1] = v.as_slice() else { return None };

@@ -217,7 +217,7 @@ fn a_figures_size_and_colour_are_set_before_drawing_and_changed_afterwards() {
     let mut h = opened(sheet(""), true);
     set_tool(&mut h, "measure");
     assert!(h.execute("measure.rectangle"));
-    h.state_mut().views[0].session.measure.figure = pdfcraft_engine::FigureStyle { size: 24.0, color: Some([1.0, 0.0, 0.0]) };
+    h.state_mut().views[0].session.measure.figure = pdfcraft_engine::FigureStyle { size: 24.0, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
     h.run_steps(4);
     click(&mut h, [56.0, 56.0]);
     click(&mut h, [156.0, 156.0]);
@@ -251,4 +251,54 @@ fn a_figures_size_and_colour_are_set_before_drawing_and_changed_afterwards() {
     h.run_steps(4);
     assert_eq!(props(&h, 0).figure.unwrap().size, 24.0, "one step each");
     assert_eq!(props(&h, 1).font_size, Some(12.0));
+}
+
+/// The text of a measurement, dragged where it reads best and turned by its handle, stays there beside the measurement.
+#[test]
+fn a_figure_is_dragged_and_turned_on_the_page_and_put_back() {
+    let mut h = with(vec![measured(Kind::Distance, vec![[56.0, 100.0], [156.0, 100.0]])]);
+    set_tool(&mut h, "measure");
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    let id = h.state().active_ids().unwrap().1;
+    let figure = |h: &App| h.state().session.get(id).unwrap().figure_boxes(0)[0].1;
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.5;
+    let screen = |p: [f64; 2]| p.map(|v| v as f32);
+    let usual = figure(&h);
+    click(&mut h, screen(usual.center));
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 0)), "a click on it selects the measurement");
+    assert_eq!(figure(&h), usual, "and moves nothing");
+
+    drag(&mut h, screen(usual.center), [220.0, 160.0]);
+    assert!(near(figure(&h).center, [220.0, 160.0]), "{:?}", figure(&h));
+    assert_eq!(saved(&h)[0].points[0], [56.0, 100.0], "the line stays");
+
+    // The handle is straight above it: brought round to its left, the text reads upwards.
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let up = 20.0 * 400.0 / r.width();
+    let foot = figure(&h).at(0.0, figure(&h).half[1]);
+    drag(&mut h, [foot[0] as f32, foot[1] as f32 + up], [180.0, 161.0]);
+    assert_eq!(figure(&h).angle, 90.0);
+    assert!(near(figure(&h).center, [220.0, 160.0]), "it turns about its middle");
+
+    // The measurement takes it along.
+    drag(&mut h, [80.0, 100.0], [100.0, 120.0]);
+    assert!(near(figure(&h).center, [240.0, 180.0]), "{:?}", figure(&h));
+
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Text angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(6);
+    assert_eq!(figure(&h).angle.abs(), 180.0);
+    h.get_by_label("Put the text back").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(6);
+    assert!(near(figure(&h).center, [usual.center[0] + 20.0, usual.center[1] + 20.0]) && figure(&h).angle == 0.0, "{:?}", figure(&h));
+    // One step each: put back, turned, moved with the line, turned, dragged.
+    for _ in 0..5 {
+        assert!(h.execute("edit.undo"));
+        h.run_steps(4);
+    }
+    assert_eq!(figure(&h), usual);
 }

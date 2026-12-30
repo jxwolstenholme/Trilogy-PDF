@@ -207,6 +207,10 @@ impl Automation {
                 members.entry((p.page, p.index)).or_default().push(m);
             }
         }
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        // Where the values of the measurements are.
+        let pages: std::collections::BTreeSet<usize> = all.iter().map(|c| c.page).filter(|p| only.is_none_or(|o| o == *p)).collect();
+        let figures: HashMap<_, _> = pages.iter().flat_map(|&p| doc.figure_boxes(p).into_iter().map(move |(i, at)| ((p, i), at))).collect();
         let view = |c: &Annotation| -> Value {
             let group: Vec<Value> = members
                 .get(&(c.page, c.index))
@@ -251,6 +255,11 @@ impl Automation {
                     v["font_size"] = json!(figure.size);
                     if let Some(c) = figure.color {
                         v["text_color"] = json!(hex(c.map(|v| v as f32)));
+                    }
+                    v["text_angle"] = json!(round(figure.shown_angle(doc.info.pages.get(c.page).map_or(0, |p| i64::from(p.rotation)))));
+                    if let (Some(at), Some(page)) = (figures.get(&(c.page, c.index)), doc.info.pages.get(c.page)) {
+                        let [x, y] = page.user_to_view(at.center[0] as f32, at.center[1] as f32);
+                        v["text_position"] = json!([round(f64::from(x)), round(f64::from(y))]);
                     }
                 }
             }
@@ -872,9 +881,17 @@ impl Automation {
                 .collect::<Result<Vec<_>>>()?;
             edits.push(Edit::ReshapeAnnotation { page, index, points });
         }
+        // Last: where the text goes is measured from the line as it now is.
+        if a.opt_bool("text_reset")?.unwrap_or(false) {
+            edits.push(Edit::PutFigureBack { page, index });
+        }
+        let (center, angle) = (a.nums::<2>("text_position")?.map(|[x, y]| to_user(&info, x, y)), a.opt_num("text_angle")?);
+        if center.is_some() || angle.is_some() {
+            edits.push(Edit::PlaceFigure { page, index, center, angle });
+        }
         if edits.is_empty() {
             return Err(ToolError::InvalidArgs(
-                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, text_color, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
+                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, text_color, border_color, border_shape, font_size, text_position, text_angle, text_reset, rect, move, points, find or quads".into(),
             ));
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Edit comment".into(), edits } };

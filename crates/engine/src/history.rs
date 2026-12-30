@@ -79,6 +79,8 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::PartOpacity { .. }
         | Edit::FontSizeAnnotation { .. }
         | Edit::TextColorAnnotation { .. }
+        | Edit::PlaceFigure { .. }
+        | Edit::PutFigureBack { .. }
         | Edit::BorderColorAnnotation { .. }
         | Edit::BorderShapeAnnotation { .. }
         | Edit::RescaleMeasurements { .. }

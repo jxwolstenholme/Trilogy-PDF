@@ -340,12 +340,14 @@ pub(crate) fn page_tool<'a>(
                         .primary()
                         .and_then(|(page, index)| session.signature_drag.aspect_ratio(page, index).map(|r| (page, index, r)));
                     let view = &mut session.comments;
+                    view.figures.refresh(cx.doc, cx.pages.iter().map(|p| p.page));
                     let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
                     let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
                         .image_aspect(aspect)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                         .outcome(&mut session.pending_edit, &mut view.notice)
-                        .saying_why(&mut view.stays);
+                        .saying_why(&mut view.stays)
+                        .figures(&mut view.figures);
                     let annotate = match snap {
                         Some(snap) => annotate.caret_snap(snap),
                         None => annotate,

@@ -11,6 +11,7 @@ use craft::ui::primitives::Draw;
 use egui::Pos2;
 
 use super::bridge::{self, PageMap};
+use super::figures::FigureView;
 use super::state::{Composer, ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, CommentView, DocInfo, Edit, MAX_LINE_WIDTH, QuickTool};
 use crate::canvas::page_parts::{Owner, PagePress};
@@ -53,6 +54,7 @@ pub(crate) struct CommentsTool<'a> {
     hidden: bool,
     caret: Option<CaretSnap>,
     image_aspect: Option<(craft::review::AnnotationId, f64)>,
+    figures: Option<&'a mut FigureView>,
 }
 
 impl<'a> CommentsTool<'a> {
@@ -82,6 +84,21 @@ impl<'a> CommentsTool<'a> {
             hidden: false,
             caret: None,
             image_aspect: None,
+            figures: None,
+        }
+    }
+
+    /// The measurements' figures, which Select moves and turns.
+    pub(crate) fn figures(mut self, figures: &'a mut FigureView) -> Self {
+        self.figures = (self.quick == QuickTool::Select && self.allowed && !self.hidden).then_some(figures);
+        self
+    }
+
+    /// The one comment selected, when it is alone.
+    fn alone(&self) -> Option<(usize, usize)> {
+        match self.annotate.selected.as_slice() {
+            [id] => Some(bridge::key_of(*id)),
+            _ => None,
         }
     }
 
@@ -281,6 +298,18 @@ impl CanvasTool for CommentsTool<'_> {
             }
             return ToolAction::Done;
         }
+        // A lone press on a measurement's figure picks the measurement and takes its figure along.
+        let alone = self.alone();
+        if pointer.button == PointerButton::Primary
+            && pointer.clicks < 2
+            && !(pointer.mods.shift || pointer.mods.cmd)
+            && let Some((page, index)) = self.figures.as_deref_mut().and_then(|f| f.press(&self.map, alone, pointer.pos))
+        {
+            self.annotate.page = page;
+            self.annotate.annotations = self.annotations(page);
+            self.annotate.selected = vec![bridge::id_of(page, index)];
+            return ToolAction::Claimed;
+        }
         // A markup tool or Replace Text marks the text its drag selects (`page_after_text`): the text takes the press
         // first. Under Select the comments come first, and a press no comment takes goes on to the text.
         if matches!(self.quick, QuickTool::Comment(_))
@@ -325,6 +354,10 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(figures) = self.figures.as_deref_mut().filter(|f| f.holds()) {
+            figures.drag(&self.map, pointer.pos, cx.slop, pointer.mods.shift);
+            return;
+        }
         if self.annotating() {
             self.annotate.drag(pointer, cx);
             if let (Some(why), Some(notice)) = (self.stays.as_deref_mut().and_then(Option::take), self.notice.as_deref_mut()) {
@@ -336,6 +369,10 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(figures) = self.figures.as_deref_mut().filter(|f| f.holds()) {
+            figures.release(&self.map);
+            return;
+        }
         if self.annotating() {
             self.annotate.release(pointer, cx);
         } else if let Some(beneath) = self.beneath.as_mut() {
@@ -352,6 +389,10 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if let Some(figures) = self.figures.as_deref_mut().filter(|f| f.holds()) {
+            figures.cancel();
+            return;
+        }
         if self.annotating() {
             self.annotate.cancel(reason, cx);
         } else if let Some(beneath) = self.beneath.as_mut() {
@@ -403,6 +444,12 @@ impl CanvasTool for CommentsTool<'_> {
         if self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some()) {
             return Cursor::System(CursorIcon::Grabbing);
         }
+        if let Some(figures) = self.figures.as_deref()
+            && !self.annotating()
+            && let Some(cursor) = figures.cursor(&self.map, self.alone(), cx.pointer.map(|p| p.pos))
+        {
+            return cursor;
+        }
         let own = self.annotate.cursor(cx);
         if self.annotating() {
             return own;
@@ -426,6 +473,9 @@ impl CanvasTool for CommentsTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.annotate.paint(draw, cx);
+        if let Some(figures) = self.figures.as_deref().filter(|_| !self.annotating()) {
+            figures.paint(draw, cx, &self.map, self.alone());
+        }
         if let (Some(paste), Some(pointer)) = (self.paste.as_ref(), cx.pointer)
             && let Some(page) = self.page_under(pointer.pos)
         {
@@ -514,6 +564,7 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
         }
         edits.extend(bridge::edit(after, map, view, info, prefs));
     }
+    edits.extend(view.figures.take_edit());
     match edits.len() {
         0 => None,
         1 => edits.pop(),

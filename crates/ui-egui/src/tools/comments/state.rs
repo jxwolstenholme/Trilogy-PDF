@@ -147,6 +147,8 @@ impl CommentView {
 pub struct CommentView {
     /// The annotation tool on the page: its selection, drawing and in-flight edit.
     pub tool: AnnotateTool,
+    /// The figures of the measurements in view, and the one being moved or turned.
+    pub(crate) figures: super::figures::FigureView,
     /// The comment tool in hand, which says what a shape that several tools draw is to be (a rectangle, or a cloud in one).
     pub(crate) drawing: Option<CommentTool>,
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
@@ -357,7 +359,11 @@ impl CommentView {
     /// Drops from the selection what went out of sight with a layer that was switched off, so that Delete takes nothing that
     /// can't be seen. One that is picked in a list while its layer is off stays selected.
     pub(crate) fn layers_changed(&mut self, info: &DocInfo, shown: u64) {
-        if self.layers.replace(shown).is_none_or(|before| before == shown) || self.tool.selected.is_empty() {
+        if self.layers.replace(shown).is_none_or(|before| before == shown) {
+            return;
+        }
+        self.figures.forget();
+        if self.tool.selected.is_empty() {
             return;
         }
         let hidden = |key: (usize, usize)| info.annotations.iter().any(|a| (a.page, a.index) == key && a.on_hidden_layer(info));
