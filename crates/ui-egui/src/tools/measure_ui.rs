@@ -10,7 +10,7 @@ use craft::ui::{
     primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
 };
 use pdfcraft_engine::{
-    Document, Edit, Style,
+    Document, Edit, FigureStyle, Style,
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 
@@ -191,8 +191,14 @@ pub struct MeasureView {
     pub layer: String,
     pub color: [f64; 3],
     pub width: f64,
+    /// How opaque the lines, dots and figures of new measurements are, in percent.
+    pub opacity: f64,
     /// Tint what an area or a volume covers.
     pub fill: bool,
+    /// How opaque that tint is, in percent.
+    pub fill_opacity: f64,
+    /// How the figures of new measurements are written.
+    pub figure: FigureStyle,
     /// The depth of the next volume, in the scale's unit.
     pub depth: f64,
     /// The next area or volume is taken away from its layer's total.
@@ -302,7 +308,10 @@ impl Default for MeasureView {
             layer: DEFAULT_LAYER.into(),
             color: [0.0, 0.47, 0.84],
             width: 1.5,
+            opacity: 100.0,
             fill: true,
+            fill_opacity: 20.0,
+            figure: FigureStyle::default(),
             depth: 1.0,
             deduct: false,
             scale_scope: ScaleScope::This,
@@ -912,8 +921,8 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     }
     let style = match kind {
         kind if kind.is_polygon() => area_style(state),
-        Kind::Count => Style { color: state.color, width: measure::COUNT_DOT, ..Style::default() },
-        _ => Style { color: state.color, width: state.width, ..Style::default() },
+        Kind::Count => Style { width: measure::COUNT_DOT, ..line_style(state) },
+        _ => line_style(state),
     };
     *pending = Some(Edit::AddMeasurement(NewMeasurement {
         page,
@@ -928,10 +937,15 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     state.cancel();
 }
 
+/// How the lines of the next measurement are drawn.
+fn line_style(state: &MeasureView) -> Style {
+    Style { color: state.color, width: state.width, opacity: state.opacity / 100.0, figure: state.figure, ..Style::default() }
+}
+
 /// How the next area is drawn.
 fn area_style(state: &MeasureView) -> Style {
-    let tint = state.fill.then_some((state.color, FILL_OPACITY));
-    Style { color: state.color, width: state.width, fill: tint.map(|t| t.0), fill_opacity: tint.map(|t| t.1), ..Style::default() }
+    let tint = state.fill.then_some((state.color, state.fill_opacity / 100.0));
+    Style { fill: tint.map(|t| t.0), fill_opacity: tint.map(|t| t.1), ..line_style(state) }
 }
 
 /// Bring the saved measurements and their totals up to date after an edit.
@@ -965,9 +979,6 @@ fn cut_target<'a>(state: &'a MeasureView, doc: &Document, page: usize, points: &
         .filter(|m| m.page == page && m.reading.kind.is_polygon() && !hidden(m) && falls_in(m))
         .max_by_key(|m| (state.cut_area == Some((m.page, m.index)), m.layer.as_deref() == Some(state.layer.trim()), m.index))
 }
-
-/// How strongly an area's tint covers the drawing under it.
-const FILL_OPACITY: f64 = 0.2;
 
 #[cfg(test)]
 mod tests {

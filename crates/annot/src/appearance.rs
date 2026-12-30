@@ -1030,10 +1030,11 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
     if let Some(value) = context.dict.get(b"PCMeasureValue").and_then(Object::as_string) {
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
-            let size = 10.0;
+            let figure = crate::figure::figure_of(context.dict).unwrap_or_default();
+            let size = figure.size;
             let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
-            let y = context.rect[3] - 12.0;
-            let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
+            let y = context.rect[3] - crate::figure::drop_of(size);
+            let col = figure.color.or(context.stroke).unwrap_or([0.0, 0.47, 0.84]);
             // The value is as strong as the line, however faint the fill.
             if context.parts.fill != context.parts.line {
                 let mut gs = Dict::new();
@@ -1044,7 +1045,11 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
                 drawing.resources.set(b"ExtGState".to_vec(), Object::Dict(states));
                 out.extend_from_slice(b"/GSValue gs ");
             }
-            out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
+            let place = match crate::figure::text_matrix(context.dict, &value) {
+                Some(m) => format!("{} Tm", m.map(n).join(" ")),
+                None => format!("{} {} Td", n(x), n(y)),
+            };
+            out.extend(format!("{}BT /Helv {} Tf {place} ", rg(col), n(size)).bytes());
             // WinAnsi bytes (e.g. 0xB2 for "²") go into the stream as-is, not through UTF-8.
             out.extend(literal(&win_ansi(&value)));
             out.extend_from_slice(b" Tj ET\n");

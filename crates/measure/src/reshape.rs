@@ -130,7 +130,7 @@ pub fn set_outline(doc: &mut Document, page: usize, index: usize, points: &[Poin
     let (r, mut d) = crate::annot(doc, page, index)?;
     mark(&mut d, AWAY, away.then_some(1));
     // The new box has no room for the caption yet.
-    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
+    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, pdfcraft_annot::figure_room(&d)) {
         d.set(b"Rect".to_vec(), rect);
     }
     crate::extras::restate(doc, (r, d), &info, &scale, &extras, meta)
@@ -177,7 +177,7 @@ fn set_length(doc: &mut Document, (page, index): (usize, usize), (d, kind): (&Di
     let (r, mut d) = crate::annot(doc, page, index)?;
     mark(&mut d, AWAY, away.then_some(1));
     mark(&mut d, FROM, first.filter(|first| *first > 0).and_then(|first| i64::try_from(first).ok()));
-    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
+    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, pdfcraft_annot::figure_room(&d)) {
         d.set(b"Rect".to_vec(), rect);
     }
     crate::extras::restate(doc, (r, d), &info, &scale, &Extras::default(), meta)
@@ -207,7 +207,7 @@ fn set_angle(doc: &mut Document, (page, index): (usize, usize), d: &Dict, points
     let path = angle::path(&drawn)?;
     pdfcraft_annot::set_measured_points(doc, page, index, &path, meta).map_err(|e| invalid(&e.to_string()))?;
     let (r, mut d) = crate::annot(doc, page, index)?;
-    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, 16.0) {
+    if let Some(rect) = crate::extras::widened(doc, &d, &info.label, pdfcraft_annot::figure_room(&d)) {
         d.set(b"Rect".to_vec(), rect);
     }
     crate::extras::relabel(doc, (r, d), &info.label, meta)

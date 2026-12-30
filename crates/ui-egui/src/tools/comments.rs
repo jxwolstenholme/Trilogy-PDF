@@ -30,6 +30,7 @@ use egui::{pos2, vec2};
 mod bridge;
 pub(crate) mod colours;
 mod composer;
+pub(crate) mod figures;
 mod geometry;
 mod menu;
 mod overlay;
@@ -42,7 +43,7 @@ use bridge::hover_tip;
 /// The comment thread of the annotation at `(page, index)`: the key the Comments panel files it under.
 pub use bridge::thread_id;
 pub(crate) use bridge::{PageMap, delete_selected, id_of, is_measurement, key_of, kind_of, parts, pdf_date_seconds, rgb8};
-pub(crate) use colours::{RecentColours, border_choice, fill_choice, palette, to_rgb};
+pub(crate) use colours::{RecentColours, border_choice, figure_choice, fill_choice, labelled_palette, palette, to_rgb};
 pub(crate) use composer::composer;
 pub(crate) use geometry::caret_snap;
 #[cfg(test)]
@@ -65,6 +66,8 @@ pub const MAX_LINE_WIDTH: f64 = 100.0;
 /// The font sizes a text box or callout default may take (Comment Properties' range).
 const MIN_FONT_SIZE: f64 = 1.0;
 const MAX_FONT_SIZE: f64 = 400.0;
+/// The text sizes a slider offers, in points; a bigger one is typed in Comment Properties.
+pub(crate) const TEXT_SIZES: std::ops::RangeInclusive<f64> = 4.0..=96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommentTool {

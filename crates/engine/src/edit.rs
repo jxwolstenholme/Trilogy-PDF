@@ -352,11 +352,31 @@ pub enum Edit {
         fill: Option<f64>,
         text: Option<f64>,
     },
-    /// Change the font size (pt) of a text box, typewriter text or callout.
+    /// Change the font size (pt) of a text box, typewriter text, callout or measurement's figure.
     FontSizeAnnotation {
         page: usize,
         index: usize,
         size: f64,
+    },
+    /// Give a measurement's figure a colour of its own (`None`: its line's again), or a
+    /// text box, typewriter text or callout another colour, as `StyleAnnotation` does.
+    TextColorAnnotation {
+        page: usize,
+        index: usize,
+        color: Option<Rgb>,
+    },
+    /// Move the middle of a measurement's figure to `center` (user space), turn it to `angle` degrees
+    /// anticlockwise from level on the page as shown, or both.
+    PlaceFigure {
+        page: usize,
+        index: usize,
+        center: Option<[f64; 2]>,
+        angle: Option<f64>,
+    },
+    /// Put a measurement's figure back in its usual place, level.
+    PutFigureBack {
+        page: usize,
+        index: usize,
     },
     /// Give a text box, typewriter text or callout a border colour of its own (`None`: the
     /// text's again).

@@ -632,9 +632,16 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
+    // Level on the page as it is shown.
+    let turn = page(doc, new.page)?.rotation(doc).rem_euclid(360);
+    let figure = match new.kind {
+        Kind::Count => pdfcraft_annot::FigureStyle::default(),
+        _ => pdfcraft_annot::FigureStyle { turn: u16::try_from(turn).unwrap_or(0), ..new.style.figure },
+    };
+    pdfcraft_annot::write_figure(&mut d, figure);
     // Leave room for the readable numeric caption above the geometry; a count draws none.
     if new.kind != Kind::Count
-        && let Some(rect) = extras::widened(doc, &d, &info.label, 16.0)
+        && let Some(rect) = extras::widened(doc, &d, &info.label, pdfcraft_annot::figure_room(&d))
     {
         d.set(b"Rect".to_vec(), rect);
     }

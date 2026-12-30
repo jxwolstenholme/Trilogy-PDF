@@ -56,8 +56,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         _ => None,
     };
     let selecting = app.quick_tool == QuickTool::Select;
-    let snap = &mut app.views[index].session.measure.snap_enabled;
-    let (mut picked, mut scales) = (None, false);
+    let state = &mut app.views[index].session.measure;
+    let recent = &app.recent_colours;
+    let (mut picked, mut scales, mut colour) = (None, false, None);
     Bar::new(tl!("Measuring tools"), BarKind::Tool).show(ui, |ui, _| {
         IconButton::command(IconId::new("mouse_pointer_2"), "view.select_tool")
             .label(tl!("Select and edit"))
@@ -78,17 +79,35 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         }
         Divider::vertical().show(ui);
-        ToggleButton::new(tl!("Snap to the drawing"), Bind::bound(snap))
+        ToggleButton::new(tl!("Snap to the drawing"), Bind::bound(&mut state.snap_enabled))
             .icon(IconId::new("measure-snap"))
             .icon_only()
             .tooltip(tl!("Snap to the ends, middles and crossings of the lines on the drawing."))
             .show(ui);
+        crate::comments::popover_from(
+            ui,
+            tl!("Look of new measurements"),
+            |ui| {
+                let button = IconButton::new(IconId::new("settings-2")).label(tl!("Look of new measurements"));
+                button
+                    .tooltip(tl!("The colour, opacity, thickness and text of what you measure next. Select a measurement to change its own."))
+                    .show(ui)
+                    .response
+            },
+            |ui| {
+                colour = panel::look_controls(ui, state, current, recent, "measure.bar").or(colour.take());
+                false
+            },
+        );
         let scale = match &scale {
             Some(scale) => crate::i18n::fmt(tl!("Scale {scale}"), &[("scale", scale)]),
             None => tl!("No scale set").to_owned(),
         };
         scales = Button::new(scale).tooltip(tl!("Set the drawing scale of this page in the Measure panel.")).show(ui).clicked();
     });
+    if let Some(request) = colour {
+        panel::ask_colour(app, index, request);
+    }
     if let Some(tool) = picked {
         panel::start(app, index, tool);
     }

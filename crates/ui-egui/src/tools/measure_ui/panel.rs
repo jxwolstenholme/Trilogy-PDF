@@ -90,7 +90,7 @@ struct Asked {
     page: Option<usize>,
     /// What is cut out of the area at (page, index) from now on.
     cutouts: Option<(usize, usize, Vec<Vec<measure::Point>>)>,
-    colour: Option<ColorRequest>,
+    colour: Option<(Paint, ColorRequest)>,
     export: bool,
     export_totals: bool,
 }
@@ -148,7 +148,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     Section::new(tl!("Totals by layer")).show(ui, |ui, _| totals_section(ui, state, doc, &mut asked));
     Section::new(tl!("Measurements in this file")).show(ui, |ui, _| listing_section(ui, state, &mut asked));
-    Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
+    // With something selected the look above is the selection's; a second one here would be mistaken for it.
+    if current.is_some() || chosen.is_empty() {
+        Section::new(tl!("New measurements")).show(ui, |ui, _| new_section(ui, state, current, &app.recent_colours, &mut asked));
+    }
     if state.snap_enabled {
         Section::new(tl!("Snapping")).initially_open(false).show(ui, |ui, _| snap_section(ui, state));
     }
@@ -215,11 +218,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         start(app, index, tool);
     }
     if let Some(request) = asked.colour {
-        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
-            if let Some(view) = app.views.get_mut(index) {
-                view.session.measure.color = crate::comments::colours::to_rgb(colour);
-            }
-        });
+        ask_colour(app, index, request);
     }
     if asked.suggest {
         app.run_command(ui.ctx(), "measure.suggest_scales");
@@ -852,20 +851,76 @@ fn next_measurement(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, 
     Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
 }
 
+/// What of the next measurements a colour is picked for.
+#[derive(Clone, Copy)]
+pub(super) enum Paint {
+    Line,
+    Figure,
+}
+
+/// Open the colour picker for the next measurements of the tab `index`.
+pub(super) fn ask_colour(app: &mut PdfCraftApp, index: usize, (paint, request): (Paint, ColorRequest)) {
+    app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
+        let Some(view) = app.views.get_mut(index) else { return };
+        let colour = crate::comments::colours::to_rgb(colour);
+        match paint {
+            Paint::Line => view.session.measure.color = colour,
+            Paint::Figure => view.session.measure.figure.color = Some(colour),
+        }
+    });
+}
+
+/// How the next measurements are drawn; the toolbar offers it too, and `key` tells the two places apart.
+pub(super) fn look_controls(
+    ui: &mut egui::Ui,
+    state: &mut MeasureView,
+    current: Option<Tool>,
+    recent: &crate::comments::RecentColours,
+    key: &str,
+) -> Option<(Paint, ColorRequest)> {
+    let pick = crate::comments::colours::labelled_palette(ui, tl!("Colour"), Some(state.color), &format!("{key}.colour"), recent);
+    if let Some(colour) = pick.picked {
+        state.color = colour;
+    }
+    let mut asked = pick.request.map(|r| (Paint::Line, r));
+    opacity_controls(ui, state, current);
+    SliderField::new(tl!("Line thickness"), Bind::bound(&mut state.width), 0.25..=8.0).show(ui);
+    // A count is dots alone.
+    if current != Some(Tool::Count) {
+        let mut size = state.figure.size;
+        SliderField::new(tl!("Text size"), Bind::bound(&mut size), crate::comments::TEXT_SIZES).unit("pt").show(ui);
+        state.figure.size = size.round();
+        let colour = Field::new(tl!("Text colour"))
+            .id_salt(format!("{key}-text-colour"))
+            .show(ui, |ui, _| crate::comments::figure_choice(ui, state.figure.color, &format!("{key}.text"), recent));
+        if let Some(colour) = colour.inner {
+            if let Some(c) = colour.choice {
+                state.figure.color = c;
+            }
+            asked = asked.or(colour.request.map(|r| (Paint::Figure, r)));
+        }
+    }
+    asked
+}
+
+fn opacity_controls(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>) {
+    let areas = current.is_none_or(|t| t.kind().is_polygon());
+    let opacity = if areas && state.fill { tl!("Line opacity") } else { tl!("Opacity") };
+    SliderField::new(opacity, Bind::bound(&mut state.opacity), 10.0..=100.0).unit("%").show(ui);
+    if areas {
+        Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
+        if state.fill {
+            SliderField::new(tl!("Fill opacity"), Bind::bound(&mut state.fill_opacity), 5.0..=100.0).unit("%").show(ui);
+        }
+    }
+}
+
 /// The label and look the next measurements take.
 fn new_section(ui: &mut egui::Ui, state: &mut MeasureView, current: Option<Tool>, recent: &crate::comments::RecentColours, asked: &mut Asked) {
     Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
         TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
     });
-    let pick = crate::comments::colours::palette(ui, tl!("Colour"), Some(state.color), "measure.colour", recent);
-    if let Some(colour) = pick.picked {
-        state.color = colour;
-    }
-    asked.colour = pick.request;
-    SliderField::new(tl!("Line thickness"), Bind::bound(&mut state.width), 0.25..=8.0).show(ui);
-    if current.is_none_or(|t| t.kind().is_polygon()) {
-        Checkbox::new(Bind::bound(&mut state.fill)).label(tl!("Tint measured areas")).show(ui);
-    }
+    asked.colour = look_controls(ui, state, current, recent, "measure");
 }
 
 /// A layer to pick or name, offering the document's own and `usual`. Empty is no layer.

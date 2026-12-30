@@ -60,6 +60,7 @@ fn recolour_unlocked(doc: &mut Document, r: ObjRef, colour: Rgb) -> Result<(), A
         if flags & FLAG_LOCKED != 0 {
             d.set(b"F".to_vec(), Object::Int(flags & !FLAG_LOCKED));
         }
+        crate::figure::follow_line(d);
         if !neutral(&fill) {
             d.set(b"IC".to_vec(), Object::Array(Tone::Light.of(colour).map(Object::Real).to_vec()));
         }

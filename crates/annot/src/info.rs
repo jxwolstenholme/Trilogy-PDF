@@ -3,7 +3,7 @@ use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
 use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
 use super::text_style;
-use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
+use super::types::{BorderShape, FLAG_LOCKED, FigureStyle, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -375,6 +375,8 @@ pub struct Props {
     pub fill_opacity: Option<f64>,
     /// How opaque a text box's, typewriter text's or callout's text is drawn.
     pub text_opacity: Option<f64>,
+    /// How a measurement's figure is written (`None` for what has none).
+    pub figure: Option<FigureStyle>,
 }
 
 /// The current properties of the comment at `(page, index)`.
@@ -420,6 +422,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         border_shape: (subtype == "FreeText" && !d.contains(b"CL")).then(|| BorderShape::of(d)),
         fill_opacity: fillable(&subtype).then(|| appearance::part_opacity(d).fill),
         text_opacity: (subtype == "FreeText").then(|| appearance::part_opacity(d).text),
+        figure: crate::figure::figure_of(d),
         subtype,
         endings: line_endings_of(d),
     })
@@ -449,7 +452,7 @@ fn summary_color(doc: &Document, d: &Dict) -> Option<[f32; 3]> {
 
 /// The colour array at `key` as RGB, read as the appearance builder draws it: grey and CMYK are
 /// converted, and a four-entry array with a non-number in it is CMYK with that entry 0.
-fn drawn_color(d: &Dict, key: &[u8]) -> Option<Rgb> {
+pub(crate) fn drawn_color(d: &Dict, key: &[u8]) -> Option<Rgb> {
     let rgb = appearance::color(d, key).flatten()?;
     finite(&rgb).then(|| rgb.map(|x| x.clamp(0.0, 1.0)))
 }

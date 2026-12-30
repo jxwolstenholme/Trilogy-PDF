@@ -104,6 +104,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Lock comment",
     "Unlock comment",
     "Move comment",
+    "Move measurement text",
     "Reshape comment",
     "Open comment pop-up",
     "Close comment pop-up",
@@ -284,6 +285,7 @@ impl Edit {
             Edit::LockAnnotation { locked: true, .. } => Label::of("Lock comment"),
             Edit::LockAnnotation { .. } => Label::of("Unlock comment"),
             Edit::MoveAnnotation { .. } => Label::of("Move comment"),
+            Edit::PlaceFigure { .. } | Edit::PutFigureBack { .. } => Label::of("Move measurement text"),
             Edit::ReshapeAnnotation { .. } | Edit::ReshapeArea { .. } => Label::of("Reshape comment"),
             Edit::SetAnnotationPopup { rect: Some(_), .. } => Label::of("Move comment pop-up"),
             Edit::SetAnnotationPopup { open: Some(true), .. } => Label::of("Open comment pop-up"),
@@ -294,6 +296,7 @@ impl Edit {
             | Edit::FillAnnotation { .. }
             | Edit::PartOpacity { .. }
             | Edit::FontSizeAnnotation { .. }
+            | Edit::TextColorAnnotation { .. }
             | Edit::BorderColorAnnotation { .. }
             | Edit::BorderShapeAnnotation { .. }
             | Edit::SetAnnotationInfo { .. } => Label::of("Change comment properties"),

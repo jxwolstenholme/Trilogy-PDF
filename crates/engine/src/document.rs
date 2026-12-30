@@ -885,6 +885,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_annot::props(&e.cos, page, index))
     }
 
+    /// Where the figures of the measurements on `page` that can be moved are, each by its position in `/Annots`.
+    pub fn figure_boxes(&self, page: usize) -> Vec<(usize, pdfcraft_annot::FigureBox)> {
+        self.editor.as_ref().map(|e| pdfcraft_annot::figures(&e.cos, page)).unwrap_or_default()
+    }
+
     /// A form field's Appearance-tab look (borders, colours, font).
     pub fn field_look(&self, name: &str) -> Option<pdfcraft_forms::Look> {
         let e = self.editor.as_ref()?;

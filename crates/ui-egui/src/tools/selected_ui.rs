@@ -13,6 +13,7 @@ use pdfcraft_engine::Edit;
 use pdfcraft_render::Annotation;
 
 use crate::PdfCraftApp;
+use crate::comment_props::has_own_fill;
 use crate::comments::{self, is_count};
 
 /// How a comment is changed on the page.
@@ -36,10 +37,11 @@ fn slider(
     label: &'static str,
     value: f64,
     range: std::ops::RangeInclusive<f64>,
+    unit: &'static str,
 ) -> Option<f64> {
     let id = ui.scope_id().with(at);
     let mut shown = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
-    let out = SliderField::new(label, Bind::bound(&mut shown), range).show(ui);
+    let out = SliderField::new(label, Bind::bound(&mut shown), range).unit(unit).show(ui);
     let mut done = None;
     let mut dropped = false;
     for event in out.events.iter() {
@@ -72,13 +74,16 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let reading = a.contents.clone().filter(|_| comments::is_measurement(a)).filter(|t| !t.is_empty());
         reading.unwrap_or_else(|| tl!(crate::comments_panel::kind_label(a)).to_owned())
     };
+    let figured = count == 1 && editable && props.figure.is_some() && !props.locked;
     let hint = if count > 1 { tl!("What you change here applies to all of them.") } else { how(a) };
     let counted = count == 1 && editable && !a.locked && is_count(a);
     let changes = editable && props.restylable && !props.locked;
     let ctx = ui.ctx().clone();
     let mut resume = false;
     Section::new(tl!("Selected on the page")).show(ui, |ui, _| {
-        Notice::new(Tone::Info, title.clone()).lines([hint]).show(ui);
+        Notice::new(Tone::Info, title.clone())
+            .lines(std::iter::once(hint).chain(figured.then(|| tl!("Drag its text to move it, or the round handle above the text to turn it."))))
+            .show(ui);
         if counted {
             resume = Button::new(tl!("Carry on counting")).show(ui).clicked();
         }
@@ -102,9 +107,63 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The colour, fill and thickness of what is selected; each change goes to all of it.
+/// The size and colour of the text of what is selected: a measurement's figure, or a text box's words, whose colour is
+/// the comment's own.
+fn text(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usize, usize), props: &pdfcraft_engine::CommentProps) {
+    let Some(size) = props.figure.map(|f| f.size).or(props.font_size) else { return };
+    if let Some(size) = slider(ui, ("text", at), tl!("Text size"), size, comments::TEXT_SIZES, "pt") {
+        app.restyle_selection(
+            ctx,
+            |_| true,
+            |c| c.figure.is_some() || c.font_size.is_some(),
+            |page, index| Edit::FontSizeAnnotation { page, index, size: size.round() },
+        );
+    }
+    let Some(figure) = props.figure else { return };
+    let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
+    let turned = doc.and_then(|d| d.info.pages.get(at.0)).map_or(0, |p| p.rotation);
+    let shown = figure.shown_angle(turned.into());
+    let colour = Field::new(tl!("Text colour"))
+        .id_salt("selected-text-colour")
+        .show(ui, |ui, _| comments::figure_choice(ui, figure.color, "selected.text", &app.recent_colours));
+    let Some(colour) = colour.inner else { return };
+    if let Some(c) = colour.choice {
+        figure_colour(app, ctx, c);
+    }
+    if let Some(request) = colour.request {
+        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, c| {
+            figure_colour(app, ctx, Some(comments::to_rgb(c)));
+        });
+    }
+    if let Some(angle) = slider(ui, ("angle", at), tl!("Text angle"), shown, -180.0..=180.0, "°") {
+        let edit = |page, index| Edit::PlaceFigure { page, index, center: None, angle: Some(angle.round()) };
+        app.restyle_selection(ctx, |_| true, |c| c.figure.is_some(), edit);
+    }
+    let moved = figure.offset.is_some() || shown != 0.0;
+    if Button::new(tl!("Put the text back")).enabled(moved).tooltip(tl!("Back to its usual place above the measurement, level.")).show(ui).clicked() {
+        app.restyle_selection(ctx, |_| true, |c| c.figure.is_some(), |page, index| Edit::PutFigureBack { page, index });
+    }
+}
+
+/// Give the figures of the selected measurements this colour (`None`: each its line's), as one undo step.
+fn figure_colour(app: &mut PdfCraftApp, ctx: &egui::Context, color: Option<pdfcraft_engine::Rgb>) {
+    app.restyle_selection(
+        ctx,
+        |_| true,
+        |c| c.figure.is_some_and(|f| f.color != color),
+        |page, index| Edit::TextColorAnnotation { page, index, color },
+    );
+}
+
+/// The colour, opacity, fill, text and thickness of what is selected; each change goes to all of it.
 fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usize, usize), props: &pdfcraft_engine::CommentProps, dots: bool) {
-    let line = comments::palette(ui, tl!("Colour"), props.color, "selected.colour", &app.recent_colours);
+    let line = comments::labelled_palette(
+        ui,
+        if props.font_size.is_some() { tl!("Text colour") } else { tl!("Colour") },
+        props.color,
+        "selected.colour",
+        &app.recent_colours,
+    );
     if let Some(c) = line.picked {
         app.colour_selection(ctx, c, |_| true);
     }
@@ -112,6 +171,12 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         app.open_colour_picker(crate::colour_picker::PickerHost::App, request, |app: &mut PdfCraftApp, ctx: &egui::Context, c| {
             app.colour_selection(ctx, comments::to_rgb(c), |_| true);
         });
+    }
+    // The line of a filled shape and its fill each have their own; text and what has no fill are as faint throughout.
+    let filled = has_own_fill(props);
+    let whole = if filled { tl!("Line opacity") } else { tl!("Opacity") };
+    if let Some(percent) = slider(ui, ("opacity", at), whole, props.opacity * 100.0, 10.0..=100.0, "%") {
+        app.line_opacity_selection(ctx, percent / 100.0);
     }
     if props.fillable {
         let fill = Field::new(tl!("Fill"))
@@ -129,7 +194,7 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
         }
         if props.fill.is_some() {
             let percent = props.fill_opacity.unwrap_or(props.opacity) * 100.0;
-            if let Some(strength) = slider(ui, ("fill", at), tl!("Fill strength (%)"), percent, 5.0..=100.0) {
+            if let Some(strength) = slider(ui, ("fill", at), tl!("Fill opacity"), percent, 5.0..=100.0, "%") {
                 app.restyle_selection(
                     ctx,
                     |_| true,
@@ -139,8 +204,9 @@ fn look(app: &mut PdfCraftApp, ui: &mut egui::Ui, ctx: &egui::Context, at: (usiz
             }
         }
     }
+    text(app, ui, ctx, at, props);
     if let Some(width) = props.width
-        && let Some(width) = slider(ui, ("width", at), if dots { tl!("Dot size") } else { tl!("Line thickness") }, width, 0.25..=12.0)
+        && let Some(width) = slider(ui, ("width", at), if dots { tl!("Dot size") } else { tl!("Line thickness") }, width, 0.25..=12.0, "")
     {
         app.restyle_selection(
             ctx,

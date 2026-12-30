@@ -121,3 +121,89 @@ fn clouds_are_added_in_a_rectangle() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_area_takes_an_opacity_for_its_line_and_its_fill() {
+    let dir = workdir("area-opacity");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let corners = json!([shown(60.0, 60.0), shown(150.0, 60.0), shown(150.0, 150.0)]);
+    ok(&mut a, "measure_area", json!({"doc":doc,"page":1,"points":corners,"opacity":0.5,"fill":"#00ff00","fill_opacity":0.3}));
+    let area = ok(&mut a, "comment_list", json!({"doc":doc}))["comments"][0].clone();
+    assert!((area["fill_opacity"].as_f64().unwrap() - 0.3).abs() < 1e-6 && (area["opacity"].as_f64().unwrap() - 0.5).abs() < 1e-6, "{area}");
+    let line = json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0), shown(150.0, 60.0)],"fill":"#00ff00"});
+    assert!(a.call("measure_distance", &line).is_err(), "a length has no fill");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_value_takes_a_text_size_and_colour_and_keeps_them() {
+    let dir = workdir("figure-text");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    let ends = json!([shown(60.0, 60.0), shown(150.0, 60.0)]);
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":ends,"font_size":20,"text_color":"#ff0000"}));
+    let line = |a: &mut Automation| ok(a, "comment_list", json!({"doc":doc}))["comments"][0].clone();
+    let text = |c: &serde_json::Value| (c["font_size"].as_f64().unwrap(), c["text_color"].as_str().map(str::to_owned));
+    let first = line(&mut a);
+    assert_eq!(text(&first), (20.0, Some("#FF0000".into())));
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"font_size":36}));
+    let bigger = line(&mut a);
+    assert_eq!(text(&bigger), (36.0, Some("#FF0000".into())));
+    // The value is level above the line as the page is shown, though the page is turned.
+    let height = |c: &serde_json::Value| {
+        let top = c["points"].as_array().unwrap().iter().map(|p| p[1].as_f64().unwrap()).fold(f64::MAX, f64::min);
+        top - c["rect"][1].as_f64().unwrap()
+    };
+    assert!(height(&bigger) > height(&first), "room for the bigger value");
+    // Moving an end draws it again as it was, and going back to a size gives back its room.
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"points":[shown(60.0, 60.0), shown(180.0, 60.0)]}));
+    let moved = line(&mut a);
+    assert_eq!(text(&moved), text(&bigger));
+    assert!(height(&moved) > height(&first), "it still has its room");
+    ok(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":first["index"],"font_size":20,"text_color":"line"}));
+    let back = line(&mut a);
+    assert_eq!(text(&back), (20.0, None));
+    assert!((height(&back) - height(&first)).abs() < 0.1, "{back} {first}");
+    assert!(a.call("measure_count", &json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0)],"font_size":20})).is_err(), "a count has no text");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_value_is_level_on_a_turned_page_and_keeps_the_place_and_angle_it_is_given() {
+    let dir = workdir("figure-place");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"plan.pdf"}))["doc"].clone();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"units_per_point":0.1,"unit":"m"}));
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0), shown(150.0, 60.0)]}));
+    let line = |a: &mut Automation| ok(a, "comment_list", json!({"doc":doc}))["comments"][0].clone();
+    let nums = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+    let first = line(&mut a);
+    let (usual, top) = (nums(&first["text_position"]), nums(&first["points"][0])[1].min(nums(&first["points"][1])[1]));
+    assert!(first["text_angle"] == 0.0 && usual[1] < top, "level, above the line: {first}");
+
+    let mut edit = |change: serde_json::Value| {
+        let mut args = json!({"doc":doc,"page":1,"index":first["index"]});
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        ok(&mut a, "comment_edit", args);
+        line(&mut a)
+    };
+    let near = |c: &serde_json::Value, at: [f64; 2]| nums(&c["text_position"]).iter().zip(at).all(|(a, b)| (a - b).abs() < 0.1);
+    let to = [usual[0] + 60.0, usual[1] + 50.0];
+    let placed = edit(json!({"text_position":to,"text_angle":30}));
+    assert!(near(&placed, to) && placed["text_angle"] == 30.0, "{placed}");
+    let rect = nums(&placed["rect"]);
+    assert!(rect[0] < to[0] && to[0] < rect[2] && rect[1] < to[1] && to[1] < rect[3], "the text is not cut off: {placed}");
+    // Turned again it stays where it is; moved and written bigger, it goes along and stays turned.
+    assert!(near(&edit(json!({"text_angle":-45})), to));
+    let moved = edit(json!({"move":[10, 5],"font_size":20}));
+    assert!(near(&moved, [to[0] + 10.0, to[1] + 5.0]) && moved["text_angle"] == -45.0, "{moved}");
+    let back = edit(json!({"text_reset":true,"font_size":10}));
+    assert!(near(&back, [usual[0] + 10.0, usual[1] + 5.0]) && back["text_angle"] == 0.0, "{back}");
+    let count = json!({"doc":doc,"page":1,"points":[shown(60.0, 60.0)]});
+    ok(&mut a, "measure_count", count);
+    assert!(a.call("comment_edit", &json!({"doc":doc,"page":1,"index":2,"text_angle":10})).is_err(), "a count has no text");
+    let _ = std::fs::remove_dir_all(dir);
+}

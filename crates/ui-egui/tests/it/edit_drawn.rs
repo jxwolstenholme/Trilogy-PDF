@@ -165,3 +165,140 @@ fn clouds_are_dragged_out_as_rectangles_and_ovals_and_resized() {
     let after = first(&h);
     assert!(after.cloudy && after.rect[2] > r[2] + 30.0, "{after:?}");
 }
+
+#[test]
+fn opacity_is_set_before_drawing_and_changed_afterwards_with_the_fill_keeping_its_own() {
+    let mut h = opened(sheet(""), true);
+    set_tool(&mut h, "measure");
+    assert!(h.execute("measure.rectangle"));
+    h.get_by_label("Look of new measurements").click();
+    h.run_steps(6);
+    assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Slider, "Fill opacity").count(), 2, "on the toolbar and in the panel");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.state_mut().views[0].session.measure.opacity = 60.0;
+    h.state_mut().views[0].session.measure.fill_opacity = 40.0;
+    h.run_steps(4);
+    click(&mut h, [56.0, 56.0]);
+    click(&mut h, [156.0, 156.0]);
+    let id = h.state().active_ids().unwrap().1;
+    let look = |h: &App, index: usize| {
+        let p = h.state().session.get(id).unwrap().comment_props(0, index).unwrap();
+        (p.opacity, p.fill_opacity)
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+    let (line, fill) = look(&h, 0);
+    assert!(near(line, 0.6) && near(fill.unwrap(), 0.4), "{line} {fill:?}");
+
+    // A cloud beside it, with no fill. Both are changed at once.
+    let cloud = Shape::CloudBox { rect: [200.0, 60.0, 300.0, 140.0], round: false };
+    let cloud = NewAnnotation { page: 0, shape: cloud, style: Style::default(), contents: String::new(), author: String::new() };
+    h.state_mut().session.apply(id, Edit::AddAnnotation(cloud)).unwrap();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(4);
+    let slider = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Line opacity");
+    slider.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Home);
+    h.run_steps(6);
+    let (line, fill) = look(&h, 0);
+    assert!(line < 0.2 && near(fill.unwrap(), 0.4), "the fill keeps its own: {line} {fill:?}");
+    assert!(look(&h, 1).0 < 0.2, "the cloud too");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(near(look(&h, 0).0, 0.6) && near(look(&h, 1).0, 1.0), "one step");
+}
+
+/// The text of a measurement: how big it is written, and the colour it has of its own.
+#[test]
+fn a_figures_size_and_colour_are_set_before_drawing_and_changed_afterwards() {
+    let mut h = opened(sheet(""), true);
+    set_tool(&mut h, "measure");
+    assert!(h.execute("measure.rectangle"));
+    h.state_mut().views[0].session.measure.figure = pdfcraft_engine::FigureStyle { size: 24.0, color: Some([1.0, 0.0, 0.0]), ..Default::default() };
+    h.run_steps(4);
+    click(&mut h, [56.0, 56.0]);
+    click(&mut h, [156.0, 156.0]);
+    let id = h.state().active_ids().unwrap().1;
+    let props = |h: &App, index: usize| h.state().session.get(id).unwrap().comment_props(0, index).unwrap();
+    let figure = props(&h, 0).figure.unwrap();
+    assert_eq!((figure.size, figure.color), (24.0, Some([1.0, 0.0, 0.0])));
+
+    // With a text box beside it, both are written bigger at once; the box keeps its colour when the figure's changes.
+    let text = Shape::TextBox { rect: [200.0, 60.0, 300.0, 140.0], font_size: 12.0 };
+    let text = NewAnnotation { page: 0, shape: text, style: Style::default(), contents: "Note".into(), author: String::new() };
+    h.state_mut().session.apply(id, Edit::AddAnnotation(text)).unwrap();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Text size").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(6);
+    let big = props(&h, 0).figure.unwrap().size;
+    assert!(big > 24.0 && props(&h, 1).font_size == Some(big), "{big} {:?}", props(&h, 1).font_size);
+    let words = props(&h, 1).color;
+    h.get_by_label("Same as line").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(6);
+    assert_eq!(props(&h, 0).figure.unwrap().color, None);
+    assert_eq!(props(&h, 1).color, words);
+    assert!(h.execute("edit.undo") && h.execute("edit.undo"));
+    h.run_steps(4);
+    assert_eq!(props(&h, 0).figure.unwrap().size, 24.0, "one step each");
+    assert_eq!(props(&h, 1).font_size, Some(12.0));
+}
+
+/// The text of a measurement, dragged where it reads best and turned by its handle, stays there beside the measurement.
+#[test]
+fn a_figure_is_dragged_and_turned_on_the_page_and_put_back() {
+    let mut h = with(vec![measured(Kind::Distance, vec![[56.0, 100.0], [156.0, 100.0]])]);
+    set_tool(&mut h, "measure");
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.run_steps(4);
+    let id = h.state().active_ids().unwrap().1;
+    let figure = |h: &App| h.state().session.get(id).unwrap().figure_boxes(0)[0].1;
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.5;
+    let screen = |p: [f64; 2]| p.map(|v| v as f32);
+    let usual = figure(&h);
+    click(&mut h, screen(usual.center));
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 0)), "a click on it selects the measurement");
+    assert_eq!(figure(&h), usual, "and moves nothing");
+
+    drag(&mut h, screen(usual.center), [220.0, 160.0]);
+    assert!(near(figure(&h).center, [220.0, 160.0]), "{:?}", figure(&h));
+    assert_eq!(saved(&h)[0].points[0], [56.0, 100.0], "the line stays");
+
+    // The handle is straight above it: brought round to its left, the text reads upwards.
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let up = 20.0 * 400.0 / r.width();
+    let foot = figure(&h).at(0.0, figure(&h).half[1]);
+    drag(&mut h, [foot[0] as f32, foot[1] as f32 + up], [180.0, 161.0]);
+    assert_eq!(figure(&h).angle, 90.0);
+    assert!(near(figure(&h).center, [220.0, 160.0]), "it turns about its middle");
+
+    // The measurement takes it along.
+    drag(&mut h, [80.0, 100.0], [100.0, 120.0]);
+    assert!(near(figure(&h).center, [240.0, 180.0]), "{:?}", figure(&h));
+
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Text angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(6);
+    assert_eq!(figure(&h).angle.abs(), 180.0);
+    h.get_by_label("Put the text back").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(6);
+    assert!(near(figure(&h).center, [usual.center[0] + 20.0, usual.center[1] + 20.0]) && figure(&h).angle == 0.0, "{:?}", figure(&h));
+    // One step each: put back, turned, moved with the line, turned, dragged.
+    for _ in 0..5 {
+        assert!(h.execute("edit.undo"));
+        h.run_steps(4);
+    }
+    assert_eq!(figure(&h), usual);
+}

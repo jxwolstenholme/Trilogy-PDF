@@ -1500,6 +1500,9 @@ pub(crate) fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta
             }
         }
         ensure_ending_room(d);
+        if width.is_some() {
+            crate::figure::refit(d);
+        }
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
@@ -1536,18 +1539,21 @@ pub fn set_border_color(doc: &mut Document, page: usize, index: usize, color: Op
     redraw_or_restore(doc, r, before)
 }
 
-/// Change the font size of a text box, typewriter text or callout (`/DA` keeps its colour; the
+/// Change the font size of a measurement's figure, or of a text box, typewriter text or callout (`/DA` keeps its colour; the
 /// rich-text strings follow) and redraw it. The box grows to hold the wrapped text at the new
 /// size and never shrinks, so a box the user drew large stays large. Sizes are 1 to 400 pt.
 pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"FreeText") {
-        return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
-    }
-    if !size.is_finite() || !(1.0..=400.0).contains(&size) {
+    if !crate::figure::SIZES.contains(&size) {
         return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
+    }
+    if let Some(done) = crate::figure::set_size(doc, r, size, meta) {
+        return done;
+    }
+    if d.name(b"Subtype") != Some(b"FreeText") {
+        return Err(AnnotError::Invalid("only text boxes, typewriter text, callouts and measurements have a font size".into()));
     }
     refuse_foreign_text(doc, &d)?;
     let snug = is_snug(doc, &d);
@@ -1686,11 +1692,11 @@ fn ensure_ending_room(d: &mut Dict) {
     }
 }
 
-fn four(v: &[f64]) -> Option<[f64; 4]> {
+pub(crate) fn four(v: &[f64]) -> Option<[f64; 4]> {
     Some([*v.first()?, *v.get(1)?, *v.get(2)?, *v.get(3)?])
 }
 
-fn pair_points(d: &Dict, key: &[u8]) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn pair_points(d: &Dict, key: &[u8]) -> Option<Vec<[f64; 2]>> {
     let v: Vec<f64> = d.get(key)?.as_array()?.iter().filter_map(|o| o.as_f64()).collect();
     if v.len() < 4 || !v.len().is_multiple_of(2) || v.iter().any(|x| !x.is_finite()) {
         return None;
